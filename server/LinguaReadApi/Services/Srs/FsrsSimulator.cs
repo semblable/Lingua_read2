@@ -135,6 +135,7 @@ namespace LinguaReadApi.Services.Srs
     /// </summary>
     public static class FsrsSimulator
     {
+        private const double ReviewRoomTolerance = 1e-9;
         public const int MaxSimulatedDeckSize = 10_000;
         public const int DefaultSeed = 42;
         public static readonly double[] TradeoffRetentionTargets = { 0.75, 0.80, 0.85, 0.90, 0.95 };
@@ -582,7 +583,7 @@ namespace LinguaReadApi.Services.Srs
 
             int remainingNewCards = untouchedNewCount;
             double pendingReviewWork = 0.0;
-            double reviewRoundingRemainder = 0.0;
+            double sampledRoundingRemainder = 0.0;
             int lastExactMemorizedDay = -1;
             long totalReviews = 0;
             long totalNewCards = 0;
@@ -602,21 +603,26 @@ namespace LinguaReadApi.Services.Srs
                 }
 
                 double reviewRoom = maxReviewsPerDay;
+                int exactReviews = 0;
                 while (reviewRoom > 0 && overdueQueue.TryPeek(out int cardIdx))
                 {
-                    double reviewWeight = cardIdx < startedActiveCount ? startedCardWeight : 1.0;
-                    double workToFinish = reviewWeight - pendingReviewWork;
-                    // A sampled card represents several reviews. Use today's capacity and carry
-                    // the unfinished group's progress forward when it spans a day boundary.
-                    if (workToFinish > reviewRoom + 1e-9)
+                    bool isSampledReview = startedCardWeight > 1.0 && cardIdx < startedActiveCount;
+                    double workToFinish = isSampledReview ? startedCardWeight - pendingReviewWork : 1.0;
+                    if (workToFinish > reviewRoom + ReviewRoomTolerance)
                     {
-                        pendingReviewWork += reviewRoom;
-                        reviewRoom = 0;
+                        // A sampled group can span days. An individual review needs a full slot.
+                        if (isSampledReview)
+                        {
+                            pendingReviewWork += reviewRoom;
+                            reviewRoom = 0;
+                        }
                         break;
                     }
 
                     pendingReviewWork = 0;
                     reviewRoom = Math.Max(0, reviewRoom - workToFinish);
+                    if (!isSampledReview)
+                        exactReviews++;
                     overdueQueue.Dequeue();
                     SimulateSingleReview(
                         ref simCards[cardIdx],
@@ -632,12 +638,15 @@ namespace LinguaReadApi.Services.Srs
                         dueByDay);
                 }
 
-                // Carry fractional reviews across days so rounding preserves the total workload.
-                double estimatedReviews = maxReviewsPerDay - reviewRoom + reviewRoundingRemainder;
-                int reportedReviews = Math.Clamp((int)Math.Round(estimatedReviews), 0, maxReviewsPerDay);
-                reviewRoundingRemainder = estimatedReviews - reportedReviews;
+                // Round sampled work separately so fractional carry cannot change exact review counts.
+                int sampledCapacity = maxReviewsPerDay - exactReviews;
+                double estimatedSampledReviews = sampledCapacity - reviewRoom + sampledRoundingRemainder;
+                int reportedSampledReviews = Math.Clamp((int)Math.Round(estimatedSampledReviews), 0, sampledCapacity);
+                sampledRoundingRemainder = estimatedSampledReviews - reportedSampledReviews;
+                int reportedReviews = exactReviews + reportedSampledReviews;
 
-                int newToIntroduce = Math.Min(newCardsPerDay, maxReviewsPerDay - reportedReviews);
+                int remainingWholeSlots = (int)Math.Floor(reviewRoom + ReviewRoomTolerance);
+                int newToIntroduce = Math.Min(newCardsPerDay, Math.Min(remainingWholeSlots, maxReviewsPerDay - reportedReviews));
                 if (!unlimitedNewCards)
                 {
                     newToIntroduce = Math.Min(newToIntroduce, remainingNewCards);

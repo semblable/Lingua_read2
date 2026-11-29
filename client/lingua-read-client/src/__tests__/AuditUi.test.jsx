@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import Navigation from '../components/Navigation';
 import CreateFolderModal from '../components/library/CreateFolderModal';
 import RenameFolderModal from '../components/library/RenameFolderModal';
@@ -21,6 +21,23 @@ test('mobile navigation collapses after selecting a page and includes Goals', as
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
   fireEvent.click(screen.getByRole('link', { name: 'Goals' }));
   await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'false'));
+});
+
+test('SRS navigation opens Statistics with the SRS tab selected in the URL', () => {
+  function CurrentLocation() {
+    const { pathname, search } = useLocation();
+    return <output aria-label="Current location">{pathname}{search}</output>;
+  }
+
+  render(<MemoryRouter><Navigation /><CurrentLocation /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'SRS' }));
+
+  const srsStatistics = screen.getAllByRole('link', { name: 'Statistics' })
+    .find(link => link.getAttribute('href') === '/statistics?tab=srs');
+  expect(srsStatistics).toBeInTheDocument();
+  fireEvent.click(srsStatistics);
+
+  expect(screen.getByLabelText('Current location')).toHaveTextContent('/statistics?tab=srs');
 });
 
 test.each(['create', 'rename'])('folder %s exposes native, named color buttons with selection state', (kind) => {

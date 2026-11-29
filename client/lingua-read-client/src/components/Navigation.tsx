@@ -42,7 +42,9 @@ const Navigation = () => {
                 <NavDropdown title="SRS" id="srs-dropdown">
                   <LinkContainer to="/srs"><NavDropdown.Item>Card Review</NavDropdown.Item></LinkContainer>
                   <LinkContainer to="/srs/story"><NavDropdown.Item>Story Review</NavDropdown.Item></LinkContainer>
-                  <LinkContainer to="/statistics?tab=srs"><NavDropdown.Item>Statistics</NavDropdown.Item></LinkContainer>
+                  <LinkContainer to={{ pathname: '/statistics', search: '?tab=srs' }}>
+                    <NavDropdown.Item>Statistics</NavDropdown.Item>
+                  </LinkContainer>
                 </NavDropdown>
               </>
             )}

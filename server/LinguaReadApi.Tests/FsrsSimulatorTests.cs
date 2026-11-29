@@ -431,6 +431,37 @@ public class FsrsSimulatorTests
         Assert.Equal(startedOnly.EndMemorizedCards + 1.0, result.EndMemorizedCards, 8);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Simulate_FractionalStartedWork_DoesNotConsumeAnExactReview(int startedDueDay)
+    {
+        var farFuture = new SimInputCard(false, true, FixedNowUtc, FixedNowUtc.AddDays(50), 50, 50, 4);
+        var started = Enumerable.Repeat(farFuture, FsrsSimulator.MaxSimulatedDeckSize).ToArray();
+        started[0] = farFuture with { NextReviewAt = FixedNowUtc.AddDays(startedDueDay) };
+        var profile = new SimGradeProfile
+        {
+            HardPct = 0, GoodPct = 1, EasyPct = 0,
+            LearnAgainPct = 1, LearnHardPct = 0, LearnGoodPct = 0, LearnEasyPct = 0,
+        };
+        var request = new SrsSimulationRequestDto
+        {
+            Days = 3,
+            NewCardsPerDay = 1,
+            MaxReviewsPerDay = 2,
+            UnlimitedNewCards = false,
+        };
+
+        var result = FsrsSimulator.Simulate(started, profile, request, nowUtc: FixedNowUtc,
+            avgReviewDurationMs: 30_000, untouchedNewCountOverride: 1, totalStartedCountOverride: 15_000);
+
+        Assert.Equal(startedDueDay == 0 ? new[] { 2, 0, 1 } : new[] { 0, 2, 1 },
+            result.DailyProjection.Select(day => day.Reviews));
+        Assert.Equal(startedDueDay == 0 ? new[] { 0, 1, 0 } : new[] { 1, 0, 0 },
+            result.DailyProjection.Select(day => day.NewCards));
+        Assert.Equal(0.7, result.MinutesPerDayEstimate);
+    }
+
     [Fact]
     public void Simulate_SampledSaturatedBacklog_NeverExceedsDailyCaps()
     {

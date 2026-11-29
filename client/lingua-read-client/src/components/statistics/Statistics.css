@@ -14,6 +14,7 @@
   border-color: var(--theme-border-color, var(--border-color));
   border-radius: var(--radius-md);
   color: var(--theme-text, var(--font-color));
+  padding-inline-end: 2.25rem;
   width: auto;
 }
 
@@ -132,13 +133,6 @@ body:is(.dark-theme, .classic-dark-theme) .stats-card { --text-muted: #d2d8de; }
   border-inline-start-width: 5px;
 }
 
-.stats-data-alternative summary { cursor: pointer; overflow-wrap: anywhere; }
-.stats-data-alternative .table-responsive { max-height: 24rem; margin-top: 0.5rem; }
-.stats-data-alternative :is(th, td, caption) {
-  color: var(--theme-text, var(--font-color));
-  background-color: var(--theme-surface-bg);
-  border-color: var(--theme-border-color, var(--border-color));
-}
 .stats-heatmap-inspector { display: grid; gap: 0.5rem; }
 .stats-heatmap-inspector .form-control { max-width: 16rem; }
 

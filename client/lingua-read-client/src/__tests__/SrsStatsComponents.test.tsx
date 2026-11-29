@@ -351,7 +351,6 @@ describe('SrsFsrsSimulatorCard', () => {
         <SrsFsrsSimulatorCard
           languageId={1}
           defaultRetention={0.9}
-          avgReviewDurationMs={6000}
         />
       </MemoryRouter>
     );
@@ -430,6 +429,20 @@ describe('SrsFsrsSimulatorCard', () => {
     expect(
       await screen.findByText('Simulation server is currently busy. Please wait a moment and try again.')
     ).toBeInTheDocument();
+  });
+
+  test('displays the workload time estimate even when every card is new', async () => {
+    mockedSimulateSrsWorkload.mockResolvedValue({
+      averageDailyReviews: 0,
+      peakDailyReviews: 0,
+      minutesPerDayEstimate: 10,
+      dailyProjection: [{ dayIndex: 0, date: '2026-11-25', reviews: 0, newCards: 20, memorizedCards: 20 }],
+    });
+    renderSimulator();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Simulator' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run Simulation' }));
+
+    expect(await screen.findByText('(~10.0 min/day)')).toBeInTheDocument();
   });
 
   test('keeps New Cards / Day enabled while unlimitedNewCards is on and sends updated newCardsPerDay', async () => {

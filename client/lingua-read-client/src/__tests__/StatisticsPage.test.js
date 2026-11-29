@@ -212,11 +212,15 @@ describe('Statistics page', () => {
     baseSrsHookValue.refetch.mockClear();
   });
 
-  test('renders the loading screen while the hook reports loading', () => {
+  test('renders the reading loading state inside the selected tab panel', () => {
     mockHookFn.mockReturnValue({ ...baseHookValue, loading: true });
-    const { container } = renderStatistics();
-    expect(container.querySelector('.spinner-border')).toBeInTheDocument();
-    expect(screen.getByText(/Loading your statistics/i)).toBeInTheDocument();
+    renderStatistics();
+
+    const tabs = screen.getByRole('tablist', { name: 'Statistics sections' });
+    expect(within(tabs).getByRole('tab', { name: 'Reading & Vocabulary' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(tabs).getByRole('tab', { name: 'SRS / Flashcards' })).toBeEnabled();
+    const readingPanel = screen.getByRole('tabpanel', { name: 'Reading & Vocabulary' });
+    expect(within(readingPanel).getByRole('status')).toHaveTextContent('Loading your statistics...');
   });
 
   test('renders the main content when data is loaded', () => {
@@ -349,6 +353,26 @@ describe('Statistics page', () => {
     expect(readingTab).toHaveFocus();
     expect(readingTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'stats-tabpanel-reading');
+  });
+
+  test('keeps keyboard focus on the tabs when switching to reading while it is loading', () => {
+    mockHookFn.mockReturnValue({ ...baseHookValue, loading: true });
+    renderStatistics(['/statistics?tab=srs']);
+
+    const readingTab = screen.getByRole('tab', { name: 'Reading & Vocabulary' });
+    const srsTab = screen.getByRole('tab', { name: 'SRS / Flashcards' });
+    srsTab.focus();
+    fireEvent.keyDown(srsTab, { key: 'ArrowLeft' });
+
+    expect(readingTab).toHaveFocus();
+    expect(readingTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel', { name: 'Reading & Vocabulary' })).toHaveTextContent('Loading your statistics...');
+
+    fireEvent.keyDown(readingTab, { key: 'ArrowRight' });
+
+    expect(srsTab).toHaveFocus();
+    expect(srsTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel', { name: 'SRS / Flashcards' })).toHaveTextContent("Today's Summary");
   });
 
   test('preserves ?tab=srs&languageId=1 when handling location.state.refreshStats', () => {

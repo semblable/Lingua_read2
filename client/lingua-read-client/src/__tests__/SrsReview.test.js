@@ -1018,6 +1018,26 @@ describe('SrsReview', () => {
   });
 
   describe('stats link, heatmap language switching, and card info modal integration', () => {
+    it('offers exact forecast counts for every displayed day, including overdue cards', async () => {
+      getSrsForecast.mockResolvedValue(Array.from({ length: 14 }, (_, index) => ({
+        date: `2026-11-${String(index + 12).padStart(2, '0')}`,
+        count: 9,
+        learningCount: 2,
+        youngCount: 3,
+        matureCount: 4,
+        overdueCount: index === 0 ? 1 : 0
+      })));
+
+      renderComponent();
+      await selectSpanish();
+
+      fireEvent.click(await screen.findByText('View data table: Upcoming reviews'));
+      const table = screen.getByRole('table', { name: 'Upcoming reviews' });
+      expect(within(table).getAllByRole('rowheader')).toHaveLength(14);
+      const firstDay = within(table).getByRole('row', { name: '2026-11-12 9 2 3 4 1' });
+      expect(firstDay).toBeInTheDocument();
+    });
+
     it('passes the selected language to getSrsHeatmap and links Full SRS Statistics to /statistics?tab=srs&languageId=1', async () => {
       renderComponent();
       await selectSpanish();

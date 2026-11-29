@@ -151,10 +151,6 @@ namespace LinguaReadApi.Services.Srs
             public bool IsRelearning;
         }
 
-        private readonly record struct SimRunOutput(
-            SrsSimulationResultDto Result,
-            double AvgDailyTotalCards);
-
         /// <summary>
         /// Simulates daily review workload and expected memorized vocabulary over
         /// <paramref name="request"/>.<see cref="SrsSimulationRequestDto.Days"/> days.
@@ -180,6 +176,7 @@ namespace LinguaReadApi.Services.Srs
             var (startedDeck, totalStarted, untouchedNewCount, wasSampled) =
                 PrepareDeck(cards, untouchedNewCountOverride, totalStartedCountOverride);
             var fsrs = new FsrsAlgorithm(parameters ?? FsrsParameters.Default);
+            double startedCardWeight = wasSampled ? totalStarted / (double)MaxSimulatedDeckSize : 1.0;
 
             int days = Math.Clamp(request.Days, 1, 365);
             double desiredRetention = double.IsFinite(request.DesiredRetention)
@@ -199,18 +196,15 @@ namespace LinguaReadApi.Services.Srs
             var scratchBuffer = AllocateScratchBuffer(
                 startedDeck,
                 untouchedNewCount,
-                totalStarted,
-                wasSampled,
                 days,
                 newCardsPerDay,
                 maxReviewsPerDay,
                 request.UnlimitedNewCards);
 
-            var primaryRun = RunCore(
+            var result = RunCore(
                 startedDeck,
-                totalStarted,
                 untouchedNewCount,
-                wasSampled,
+                startedCardWeight,
                 gradeProfile,
                 fsrs,
                 scratchBuffer,
@@ -224,17 +218,16 @@ namespace LinguaReadApi.Services.Srs
                 tzOffset,
                 clampedDayStart,
                 effectiveNowUtc,
+                sanitizedAvgDurationMs,
                 computeDailyProjection: true,
                 cancellationToken);
 
-            var result = primaryRun.Result;
             if (request.IncludeTradeoffCurve)
             {
                 result.TradeoffCurve = RunTradeoffCurveCore(
                     startedDeck,
-                    totalStarted,
                     untouchedNewCount,
-                    wasSampled,
+                    startedCardWeight,
                     gradeProfile,
                     fsrs,
                     scratchBuffer,
@@ -249,7 +242,7 @@ namespace LinguaReadApi.Services.Srs
                     effectiveNowUtc,
                     sanitizedAvgDurationMs,
                     primaryRetention: desiredRetention,
-                    primaryRun: primaryRun,
+                    primaryRun: result,
                     cancellationToken);
             }
 
@@ -281,6 +274,7 @@ namespace LinguaReadApi.Services.Srs
             var (startedDeck, totalStarted, untouchedNewCount, wasSampled) =
                 PrepareDeck(cards, untouchedNewCountOverride, totalStartedCountOverride);
             var fsrs = new FsrsAlgorithm(parameters ?? FsrsParameters.Default);
+            double startedCardWeight = wasSampled ? totalStarted / (double)MaxSimulatedDeckSize : 1.0;
 
             int days = Math.Clamp(request.Days, 1, 365);
             int newCardsPerDay = Math.Clamp(request.NewCardsPerDay, 0, 500);
@@ -297,8 +291,6 @@ namespace LinguaReadApi.Services.Srs
             var scratchBuffer = AllocateScratchBuffer(
                 startedDeck,
                 untouchedNewCount,
-                totalStarted,
-                wasSampled,
                 days,
                 newCardsPerDay,
                 maxReviewsPerDay,
@@ -306,9 +298,8 @@ namespace LinguaReadApi.Services.Srs
 
             return RunTradeoffCurveCore(
                 startedDeck,
-                totalStarted,
                 untouchedNewCount,
-                wasSampled,
+                startedCardWeight,
                 gradeProfile,
                 fsrs,
                 scratchBuffer,
@@ -329,9 +320,8 @@ namespace LinguaReadApi.Services.Srs
 
         private static List<SrsRetentionTradeoffPointDto> RunTradeoffCurveCore(
             IReadOnlyList<SimInputCard> startedDeck,
-            int totalStarted,
             int untouchedNewCount,
-            bool wasSampled,
+            double startedCardWeight,
             SimGradeProfile gradeProfile,
             FsrsAlgorithm fsrs,
             SimCard[] scratchBuffer,
@@ -346,7 +336,7 @@ namespace LinguaReadApi.Services.Srs
             DateTime effectiveNowUtc,
             double? avgReviewDurationMs,
             double? primaryRetention,
-            SimRunOutput? primaryRun,
+            SrsSimulationResultDto? primaryRun,
             CancellationToken cancellationToken)
         {
             var points = new List<SrsRetentionTradeoffPointDto>(TradeoffRetentionTargets.Length);
@@ -354,7 +344,7 @@ namespace LinguaReadApi.Services.Srs
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                SimRunOutput run;
+                SrsSimulationResultDto run;
                 if (primaryRun is { } existing && primaryRetention.HasValue && Math.Abs(target - primaryRetention.Value) < 1e-9)
                 {
                     run = existing;
@@ -363,9 +353,8 @@ namespace LinguaReadApi.Services.Srs
                 {
                     run = RunCore(
                         startedDeck,
-                        totalStarted,
                         untouchedNewCount,
-                        wasSampled,
+                        startedCardWeight,
                         gradeProfile,
                         fsrs,
                         scratchBuffer,
@@ -379,6 +368,7 @@ namespace LinguaReadApi.Services.Srs
                         tzOffsetMinutes,
                         dayStartHour,
                         effectiveNowUtc,
+                        avgReviewDurationMs,
                         computeDailyProjection: false,
                         cancellationToken);
                 }
@@ -386,11 +376,9 @@ namespace LinguaReadApi.Services.Srs
                 points.Add(new SrsRetentionTradeoffPointDto
                 {
                     DesiredRetention = target,
-                    AvgDailyReviews = run.Result.AverageDailyReviews,
-                    EndMemorizedCards = run.Result.EndMemorizedCards,
-                    MinutesPerDayEstimate = avgReviewDurationMs.HasValue
-                        ? Math.Round(run.AvgDailyTotalCards * avgReviewDurationMs.Value / 60_000.0, 1)
-                        : null,
+                    AvgDailyReviews = run.AverageDailyReviews,
+                    EndMemorizedCards = run.EndMemorizedCards,
+                    MinutesPerDayEstimate = run.MinutesPerDayEstimate,
                 });
             }
 
@@ -477,8 +465,6 @@ namespace LinguaReadApi.Services.Srs
         private static SimCard[] AllocateScratchBuffer(
             IReadOnlyList<SimInputCard> startedDeck,
             int untouchedNewCount,
-            int totalStarted,
-            bool wasSampled,
             int days,
             int newCardsPerDay,
             int maxReviewsPerDay,
@@ -493,32 +479,19 @@ namespace LinguaReadApi.Services.Srs
                 }
             }
 
-            double scale = wasSampled ? totalStarted / (double)MaxSimulatedDeckSize : 1.0;
-            int effectiveNewPerDay = Math.Min(newCardsPerDay, maxReviewsPerDay);
-
-            long rawBound = effectiveNewPerDay == 0
-                ? 0L
-                : wasSampled
-                    ? (long)Math.Ceiling(days * (effectiveNewPerDay / scale)) + 1L
-                    : (long)days * effectiveNewPerDay;
-
+            int maxNewSlots = days * Math.Min(newCardsPerDay, maxReviewsPerDay);
             if (!unlimitedNewCards)
             {
-                long finiteLimit = wasSampled
-                    ? (long)Math.Ceiling(untouchedNewCount / scale) + 1L
-                    : untouchedNewCount;
-                rawBound = Math.Min(rawBound, finiteLimit);
+                maxNewSlots = Math.Min(maxNewSlots, untouchedNewCount);
             }
 
-            int maxNewSlots = (int)Math.Clamp(rawBound, 0L, int.MaxValue - existingActiveCount);
             return new SimCard[existingActiveCount + maxNewSlots];
         }
 
-        private static SimRunOutput RunCore(
+        private static SrsSimulationResultDto RunCore(
             IReadOnlyList<SimInputCard> startedDeck,
-            int totalStarted,
             int untouchedNewCount,
-            bool wasSampled,
+            double startedCardWeight,
             SimGradeProfile gradeProfile,
             FsrsAlgorithm fsrs,
             SimCard[] simCards,
@@ -532,11 +505,11 @@ namespace LinguaReadApi.Services.Srs
             int tzOffsetMinutes,
             int dayStartHour,
             DateTime effectiveNowUtc,
+            double? avgReviewDurationMs,
             bool computeDailyProjection,
             CancellationToken cancellationToken)
         {
             DateOnly startDay = SrsDay.UserDay(effectiveNowUtc, tzOffsetMinutes, dayStartHour);
-            double scale = wasSampled ? totalStarted / (double)MaxSimulatedDeckSize : 1.0;
 
             var dueByDay = new List<int>?[days];
             var overdueQueue = new Queue<int>();
@@ -601,14 +574,15 @@ namespace LinguaReadApi.Services.Srs
                 }
             }
 
+            int startedActiveCount = activeCount;
             var rng = new Random(DefaultSeed);
             var dailyReviews = computeDailyProjection ? new int[days] : null;
             var dailyNewCards = computeDailyProjection ? new int[days] : null;
             var dailyMemorized = computeDailyProjection ? new double[days] : null;
 
-            double remainingNewReal = untouchedNewCount;
-            double reviewQuotaFrac = 0.0;
-            double newQuotaFrac = 0.0;
+            int remainingNewCards = untouchedNewCount;
+            double pendingReviewWork = 0.0;
+            double reviewRoundingRemainder = 0.0;
             int lastExactMemorizedDay = -1;
             long totalReviews = 0;
             long totalNewCards = 0;
@@ -619,33 +593,31 @@ namespace LinguaReadApi.Services.Srs
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                double availReviews = 0.0;
-                double availNew = 0.0;
-                int dayReviewCap;
-                int dayNewCap;
-                if (wasSampled)
+                if (dueByDay[d] is { } todayDue)
                 {
-                    availReviews = (maxReviewsPerDay / scale) + reviewQuotaFrac;
-                    dayReviewCap = (int)Math.Floor(availReviews);
+                    foreach (int cardIdx in todayDue)
+                        overdueQueue.Enqueue(cardIdx);
 
-                    availNew = (newCardsPerDay / scale) + newQuotaFrac;
-                    dayNewCap = (int)Math.Floor(availNew);
-                }
-                else
-                {
-                    dayReviewCap = maxReviewsPerDay;
-                    dayNewCap = newCardsPerDay;
+                    dueByDay[d] = null;
                 }
 
-                int initialOverdueCount = overdueQueue.Count;
-                var todayDue = dueByDay[d];
-                int todayDueCount = todayDue?.Count ?? 0;
-                int dueCount = initialOverdueCount + todayDueCount;
-
-                int reviewsDone = 0;
-                while (reviewsDone < dayReviewCap && overdueQueue.Count > 0)
+                double reviewRoom = maxReviewsPerDay;
+                while (reviewRoom > 0 && overdueQueue.TryPeek(out int cardIdx))
                 {
-                    int cardIdx = overdueQueue.Dequeue();
+                    double reviewWeight = cardIdx < startedActiveCount ? startedCardWeight : 1.0;
+                    double workToFinish = reviewWeight - pendingReviewWork;
+                    // A sampled card represents several reviews. Use today's capacity and carry
+                    // the unfinished group's progress forward when it spans a day boundary.
+                    if (workToFinish > reviewRoom + 1e-9)
+                    {
+                        pendingReviewWork += reviewRoom;
+                        reviewRoom = 0;
+                        break;
+                    }
+
+                    pendingReviewWork = 0;
+                    reviewRoom = Math.Max(0, reviewRoom - workToFinish);
+                    overdueQueue.Dequeue();
                     SimulateSingleReview(
                         ref simCards[cardIdx],
                         cardIdx,
@@ -658,51 +630,18 @@ namespace LinguaReadApi.Services.Srs
                         gradeProfile,
                         rng,
                         dueByDay);
-                    reviewsDone++;
                 }
 
-                if (todayDue != null)
-                {
-                    int todayIdx = 0;
-                    while (reviewsDone < dayReviewCap && todayIdx < todayDueCount)
-                    {
-                        int cardIdx = todayDue[todayIdx++];
-                        SimulateSingleReview(
-                            ref simCards[cardIdx],
-                            cardIdx,
-                            d,
-                            days,
-                            desiredRetention,
-                            maxIntervalDays,
-                            lapseMinIntervalDays,
-                            fsrs,
-                            gradeProfile,
-                            rng,
-                            dueByDay);
-                        reviewsDone++;
-                    }
+                // Carry fractional reviews across days so rounding preserves the total workload.
+                double estimatedReviews = maxReviewsPerDay - reviewRoom + reviewRoundingRemainder;
+                int reportedReviews = Math.Clamp((int)Math.Round(estimatedReviews), 0, maxReviewsPerDay);
+                reviewRoundingRemainder = estimatedReviews - reportedReviews;
 
-                    while (todayIdx < todayDueCount)
-                    {
-                        overdueQueue.Enqueue(todayDue[todayIdx++]);
-                    }
-                }
-
-                // Release today's bucket memory once processed.
-                dueByDay[d] = null!;
-
-                int remainingReviewRoom = Math.Max(0, dayReviewCap - reviewsDone);
-                int newToIntroduce = Math.Min(dayNewCap, remainingReviewRoom);
+                int newToIntroduce = Math.Min(newCardsPerDay, maxReviewsPerDay - reportedReviews);
                 if (!unlimitedNewCards)
                 {
-                    int maxAvailNew = wasSampled
-                        ? (int)Math.Floor(remainingNewReal / scale + 1e-9)
-                        : (int)remainingNewReal;
-                    newToIntroduce = Math.Min(newToIntroduce, Math.Max(0, maxAvailNew));
-                    if (newToIntroduce > 0)
-                    {
-                        remainingNewReal = Math.Max(0.0, remainingNewReal - (wasSampled ? newToIntroduce * scale : newToIntroduce));
-                    }
+                    newToIntroduce = Math.Min(newToIntroduce, remainingNewCards);
+                    remainingNewCards -= newToIntroduce;
                 }
 
                 for (int n = 0; n < newToIntroduce; n++)
@@ -729,40 +668,8 @@ namespace LinguaReadApi.Services.Srs
                     }
                 }
 
-                int reportedReviews;
-                int reportedNew;
-                if (wasSampled)
-                {
-                    reviewQuotaFrac = (reviewsDone + newToIntroduce) == dayReviewCap
-                        ? availReviews - dayReviewCap
-                        : 0.0;
-                    newQuotaFrac = newToIntroduce == dayNewCap
-                        ? availNew - dayNewCap
-                        : 0.0;
-
-                    if (reviewsDone == dayReviewCap && dueCount >= dayReviewCap && dayReviewCap > 0)
-                    {
-                        reportedReviews = maxReviewsPerDay;
-                        reportedNew = 0;
-                    }
-                    else
-                    {
-                        reportedReviews = Math.Min(maxReviewsPerDay, (int)Math.Round(reviewsDone * scale));
-                        reportedNew = Math.Min(newCardsPerDay, (int)Math.Round(newToIntroduce * scale));
-                        if (reportedReviews + reportedNew > maxReviewsPerDay)
-                        {
-                            reportedNew = Math.Max(0, maxReviewsPerDay - reportedReviews);
-                        }
-                    }
-                }
-                else
-                {
-                    reportedReviews = reviewsDone;
-                    reportedNew = newToIntroduce;
-                }
-
                 totalReviews += reportedReviews;
-                totalNewCards += reportedNew;
+                totalNewCards += newToIntroduce;
                 if (reportedReviews > peakReviews)
                 {
                     peakReviews = reportedReviews;
@@ -771,7 +678,7 @@ namespace LinguaReadApi.Services.Srs
                 if (computeDailyProjection)
                 {
                     dailyReviews![d] = reportedReviews;
-                    dailyNewCards![d] = reportedNew;
+                    dailyNewCards![d] = newToIntroduce;
 
                     bool interpolate = activeCount > MemorizedInterpolationCardThreshold
                         && days > MemorizedInterpolationDaysThreshold;
@@ -782,7 +689,7 @@ namespace LinguaReadApi.Services.Srs
 
                     if (evaluateExact)
                     {
-                        double sumR = ComputeExactMemorized(simCards, activeCount, d, fsrs) * scale;
+                        double sumR = ComputeExactMemorized(simCards, startedActiveCount, activeCount, startedCardWeight, d, fsrs);
                         dailyMemorized![d] = sumR;
 
                         if (lastExactMemorizedDay >= 0 && d - lastExactMemorizedDay > 1)
@@ -795,7 +702,7 @@ namespace LinguaReadApi.Services.Srs
                 }
                 else if (d == days - 1)
                 {
-                    endMemorized = ComputeExactMemorized(simCards, activeCount, d, fsrs) * scale;
+                    endMemorized = ComputeExactMemorized(simCards, startedActiveCount, activeCount, startedCardWeight, d, fsrs);
                 }
             }
 
@@ -821,17 +728,18 @@ namespace LinguaReadApi.Services.Srs
                 projection = new List<SrsSimulationDayDto>(0);
             }
 
-            var dto = new SrsSimulationResultDto
+            return new SrsSimulationResultDto
             {
                 DailyProjection = projection,
                 AverageDailyReviews = totalReviews / (double)days,
                 PeakDailyReviews = peakReviews,
                 EndMemorizedCards = endMemorized,
-                WasSampled = wasSampled,
+                MinutesPerDayEstimate = avgReviewDurationMs is { } durationMs
+                    ? Math.Round((totalReviews + totalNewCards) / (double)days * durationMs / 60_000.0, 1)
+                    : null,
+                WasSampled = startedCardWeight > 1.0,
                 UsedEmpiricalGrades = gradeProfile.UsedEmpiricalGrades,
             };
-
-            return new SimRunOutput(dto, (totalReviews + totalNewCards) / (double)days);
         }
 
         private static void SimulateSingleReview(
@@ -880,12 +788,21 @@ namespace LinguaReadApi.Services.Srs
             }
         }
 
-        private static double ComputeExactMemorized(SimCard[] simCards, int activeCount, int dayIndex, FsrsAlgorithm fsrs)
+        private static double ComputeExactMemorized(
+            SimCard[] simCards, int startedActiveCount, int activeCount, double startedCardWeight, int dayIndex, FsrsAlgorithm fsrs)
+        {
+            if (startedCardWeight == 1.0)
+                return SumRetrievability(simCards.AsSpan(0, activeCount), dayIndex, fsrs);
+
+            return SumRetrievability(simCards.AsSpan(0, startedActiveCount), dayIndex, fsrs) * startedCardWeight
+                + SumRetrievability(simCards.AsSpan(startedActiveCount, activeCount - startedActiveCount), dayIndex, fsrs);
+        }
+
+        private static double SumRetrievability(ReadOnlySpan<SimCard> simCards, int dayIndex, FsrsAlgorithm fsrs)
         {
             double sum = 0.0;
-            for (int i = 0; i < activeCount; i++)
+            foreach (ref readonly var card in simCards)
             {
-                ref readonly var card = ref simCards[i];
                 int elapsed = Math.Max(0, dayIndex - card.LastReviewDay);
                 sum += fsrs.Retrievability(elapsed, card.Stability);
             }

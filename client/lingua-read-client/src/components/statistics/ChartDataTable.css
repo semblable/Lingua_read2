@@ -1,0 +1,15 @@
+.stats-data-alternative summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.stats-data-alternative .table-responsive {
+  max-height: 24rem;
+  margin-top: 0.5rem;
+}
+
+.stats-data-alternative :is(th, td, caption) {
+  color: var(--theme-text, var(--font-color));
+  background-color: var(--theme-surface-bg);
+  border-color: var(--theme-border-color, var(--border-color));
+}

@@ -24,6 +24,7 @@ import {
 import ClozeReviewCard from '../components/srs/ClozeReviewCard';
 import SrsCardInfoModal from '../components/srs/SrsCardInfoModal';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
+import ChartDataTable from '../components/statistics/ChartDataTable';
 import { useCardReviewTimer } from '../hooks/useCardReviewTimer';
 import { formatDurationMs } from '../utils/srsStatistics';
 import { sentenceContainsTerm, splitSentenceAroundTerm } from '../utils/readerText';
@@ -749,14 +750,14 @@ const SrsReview = () => {
                 </div>
                 <Link
                   to={`/statistics?tab=srs${selectedLanguage ? `&languageId=${selectedLanguage}` : ''}`}
-                  className="btn btn-outline-primary btn-sm"
+                  className="btn btn-outline-primary btn-sm srs-full-stats-link"
                 >
                   Full SRS Statistics →
                 </Link>
               </div>
               <Row className="text-center g-2 mb-3">
                 <Col>
-                  <div className="srs-stat-value text-danger">{(stats.reviewableCount ?? stats.dueCount ?? 0).toLocaleString()}</div>
+                  <div className="srs-stat-value srs-stat-due">{(stats.reviewableCount ?? stats.dueCount ?? 0).toLocaleString()}</div>
                   <div className="srs-stat-label">
                     Due
                     {stats.dueReviewCount != null && stats.reviewableReviewCount != null && stats.dueReviewCount > stats.reviewableReviewCount ? (
@@ -764,10 +765,10 @@ const SrsReview = () => {
                     ) : ''}
                   </div>
                 </Col>
-                <Col><div className="srs-stat-value text-info">{(stats.newCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">New</div></Col>
-                <Col><div className="srs-stat-value text-warning">{(stats.learningCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">Learning</div></Col>
-                <Col><div className="srs-stat-value text-primary">{(stats.youngCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">Young</div></Col>
-                <Col><div className="srs-stat-value text-success">{(stats.matureCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">Mature</div></Col>
+                <Col><div className="srs-stat-value srs-stat-new">{(stats.newCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">New</div></Col>
+                <Col><div className="srs-stat-value srs-stat-learning">{(stats.learningCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">Learning</div></Col>
+                <Col><div className="srs-stat-value srs-stat-young">{(stats.youngCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">Young</div></Col>
+                <Col><div className="srs-stat-value srs-stat-mature">{(stats.matureCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">Mature</div></Col>
                 <Col><div className="srs-stat-value">{(stats.reviewedToday ?? 0).toLocaleString()}</div><div className="srs-stat-label">Today</div></Col>
               </Row>
               <div className="border-top pt-2">
@@ -826,7 +827,7 @@ const SrsReview = () => {
                     </Badge>
                   )}
                 </div>
-                <div className="srs-forecast-bars">
+                <div className="srs-forecast-bars" aria-hidden="true">
                   {forecast.map((day, idx) => {
                     const dayCount = day.count ?? 0;
                     const heightPct = dayCount > 0 ? Math.max((dayCount / maxCount) * 100, 6) : 0;
@@ -872,7 +873,10 @@ const SrsReview = () => {
                             </div>
                           )}
                         </div>
-                        <small className="srs-forecast-day-label text-muted text-truncate w-100 text-center">{dayStr}</small>
+                        <small className="srs-forecast-day-label text-muted">
+                          <span className={idx === 0 ? undefined : 'srs-forecast-weekday'}>{dayStr}</span>
+                          {idx > 0 && <span className="srs-forecast-date">{dateObj?.getDate()}</span>}
+                        </small>
                       </div>
                     );
                   })}
@@ -884,6 +888,22 @@ const SrsReview = () => {
                     <span><span className="srs-forecast-swatch srs-forecast-seg-mature" />Mature</span>
                   </div>
                 )}
+                <div className="small text-start">
+                  <ChartDataTable
+                    caption="Upcoming reviews"
+                    columns={[
+                      { key: 'date', label: 'Date' },
+                      { key: 'count', label: 'Due' },
+                      ...(anyBreakdown ? [
+                        { key: 'learningCount', label: 'Learning' },
+                        { key: 'youngCount', label: 'Young' },
+                        { key: 'matureCount', label: 'Mature' },
+                        { key: 'overdueCount', label: 'Overdue' },
+                      ] : []),
+                    ]}
+                    rows={forecast}
+                  />
+                </div>
               </Card.Body>
             </Card>
           );
@@ -916,7 +936,7 @@ const SrsReview = () => {
                         variant={(r.retentionRate ?? 0) >= 80 ? 'success' : (r.retentionRate ?? 0) >= 60 ? 'warning' : 'danger'}
                         style={{ height: '8px', flex: 1 }}
                       />
-                      <small className="ms-2 text-muted" style={{ width: '40px', textAlign: 'right' }}>{r.retentionRate}%</small>
+                      <small className="ms-2 text-muted text-end text-nowrap flex-shrink-0" style={{ minWidth: '6ch' }}>{r.retentionRate}%</small>
                     </div>
                   ))}
                   {(analytics.retentionByStatus?.length ?? 0) === 0 && (
@@ -943,7 +963,7 @@ const SrsReview = () => {
                       <div key={grade} className="d-flex align-items-center mb-1">
                         <small className="me-2" style={{ width: '45px', fontSize: '0.75rem' }}>{label}</small>
                         <ProgressBar now={pct} variant={variant} style={{ height: '8px', flex: 1 }} />
-                        <small className="ms-2 text-muted" style={{ width: '50px', textAlign: 'right' }}>{count} ({pct}%)</small>
+                        <small className="ms-2 text-muted text-end text-nowrap flex-shrink-0" style={{ minWidth: '10ch' }}>{count} ({pct}%)</small>
                       </div>
                     );
                   })}

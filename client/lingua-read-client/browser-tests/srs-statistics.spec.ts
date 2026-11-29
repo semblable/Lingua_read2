@@ -8,6 +8,7 @@ const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'];
 
 const SIMULATION_RESPONSE = {
   averageDailyReviews: 29.4,
+  minutesPerDayEstimate: 3.8,
   peakDailyReviews: 44,
   endMemorizedCards: 368.5,
   wasSampled: false,
@@ -233,6 +234,7 @@ test('SRS tablist keyboard navigation, Time mode, Simulator IDs, and Card Info m
 
   await page.getByRole('button', { name: 'Compare Retention Targets (75%–95%)' }).click();
   await expect(simulatorPanel.getByText(/Avg 29\.4\/day/)).toBeVisible();
+  await expect(simulatorPanel.getByText('(~3.8 min/day)')).toBeVisible();
   await expect(simulatorPanel.getByText('View data table: Simulated daily SRS workload')).toBeVisible();
   await expect(simulatorPanel.getByText('View data table: Retention vs workload tradeoff')).toBeVisible();
 

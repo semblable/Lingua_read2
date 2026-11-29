@@ -137,18 +137,6 @@ const Statistics = () => {
     );
   };
 
-  if (loading && activeTab === 'reading') {
-    return (
-      <Container className="mt-4">
-        {renderNetworkBanner()}
-        <div className="text-center py-5">
-          <Spinner animation="border" />
-          <p className="mt-3">Loading your statistics...</p>
-        </div>
-      </Container>
-    );
-  }
-
   return (
     <Container className="mt-4 pb-5">
       {renderNetworkBanner()}
@@ -230,6 +218,11 @@ const Statistics = () => {
             range={srsRange}
             selectedLanguageName={selectedLanguageName}
           />
+        ) : loading ? (
+          <div className="text-center py-5" role="status">
+            <Spinner animation="border" aria-hidden="true" />
+            <p className="mt-3">Loading your statistics...</p>
+          </div>
         ) : (
           <>
             {error && (
@@ -296,13 +289,15 @@ const Statistics = () => {
               readingActivity={readingActivity}
               listeningActivity={listeningActivity}
             />
-
-            <ManualEntryModal
-              show={showManualEntryModal}
-              onHide={() => setShowManualEntryModal(false)}
-              onSubmitSuccess={refetchActivity}
-            />
           </>
+        )}
+
+        {activeTab === 'reading' && (
+          <ManualEntryModal
+            show={showManualEntryModal}
+            onHide={() => setShowManualEntryModal(false)}
+            onSubmitSuccess={refetchActivity}
+          />
         )}
       </div>
     </Container>

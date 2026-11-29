@@ -233,6 +233,7 @@ public class FsrsSimulatorTests
 
         var withoutDuration = FsrsSimulator.Simulate(
             cards, SimGradeProfile.Default, request, nowUtc: FixedNowUtc, avgReviewDurationMs: null);
+        Assert.Null(withoutDuration.MinutesPerDayEstimate);
         Assert.All(withoutDuration.TradeoffCurve!, p => Assert.Null(p.MinutesPerDayEstimate));
 
         var disabledReq = new SrsSimulationRequestDto
@@ -242,6 +243,30 @@ public class FsrsSimulatorTests
         };
         var disabledRes = FsrsSimulator.Simulate(cards, SimGradeProfile.Default, disabledReq, nowUtc: FixedNowUtc);
         Assert.Null(disabledRes.TradeoffCurve);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Simulate_EstimatesTimeForNewCardsWithOrWithoutTradeoff(bool includeTradeoff)
+    {
+        var request = new SrsSimulationRequestDto
+        {
+            Days = 1,
+            NewCardsPerDay = 20,
+            IncludeTradeoffCurve = includeTradeoff,
+        };
+
+        var result = FsrsSimulator.Simulate(
+            Array.Empty<SimInputCard>(), SimGradeProfile.Default, request,
+            nowUtc: FixedNowUtc, avgReviewDurationMs: 30_000);
+
+        var day = Assert.Single(result.DailyProjection);
+        Assert.Equal(0, day.Reviews);
+        Assert.Equal(20, day.NewCards);
+        Assert.Equal(10.0, result.MinutesPerDayEstimate);
+        if (includeTradeoff)
+            Assert.All(result.TradeoffCurve!, point => Assert.Equal(result.MinutesPerDayEstimate, point.MinutesPerDayEstimate));
     }
 
     [Fact]
@@ -367,6 +392,43 @@ public class FsrsSimulatorTests
         Assert.Equal(directRes.AverageDailyReviews, overrideRes.AverageDailyReviews);
         Assert.Equal(directRes.EndMemorizedCards, overrideRes.EndMemorizedCards);
         Assert.Equal(300, directRes.DailyProjection.Sum(d => d.NewCards));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Simulate_SampledStartedDeck_IntroducesAndReviewsLastUntouchedCard(bool useCountOverrides)
+    {
+        const int startedCount = 12_000;
+        var farFuture = new SimInputCard(
+            IsLearning: false,
+            HasEverGraduated: true,
+            LastReviewedAt: FixedNowUtc,
+            NextReviewAt: FixedNowUtc.AddDays(50),
+            Interval: 50,
+            Stability: 50.0,
+            Difficulty: 4.0);
+        var started = Enumerable.Repeat(farFuture, startedCount).ToArray();
+        var untouched = BuildDeck(activeCount: 0, newCount: 1);
+        var request = new SrsSimulationRequestDto
+        {
+            Days = 3,
+            NewCardsPerDay = 1,
+            MaxReviewsPerDay = 1,
+            UnlimitedNewCards = false,
+        };
+
+        var result = useCountOverrides
+            ? FsrsSimulator.Simulate(started.Take(FsrsSimulator.MaxSimulatedDeckSize).ToArray(), SimGradeProfile.Default,
+                request, maxIntervalDays: 1, nowUtc: FixedNowUtc, untouchedNewCountOverride: 1, totalStartedCountOverride: startedCount)
+            : FsrsSimulator.Simulate(started.Concat(untouched).ToArray(), SimGradeProfile.Default,
+                request, maxIntervalDays: 1, nowUtc: FixedNowUtc);
+        var startedOnly = FsrsSimulator.Simulate(started, SimGradeProfile.Default, request, nowUtc: FixedNowUtc);
+
+        Assert.True(result.WasSampled);
+        Assert.Equal(new[] { 1, 0, 0 }, result.DailyProjection.Select(day => day.NewCards));
+        Assert.Equal(new[] { 0, 1, 1 }, result.DailyProjection.Select(day => day.Reviews));
+        Assert.Equal(startedOnly.EndMemorizedCards + 1.0, result.EndMemorizedCards, 8);
     }
 
     [Fact]

@@ -8392,6 +8392,8 @@ export interface components {
             peakDailyReviews?: number;
             /** Format: double */
             endMemorizedCards?: number;
+            /** Format: double */
+            minutesPerDayEstimate?: number | null;
             wasSampled?: boolean;
             usedEmpiricalGrades?: boolean;
             tradeoffCurve?: components["schemas"]["SrsRetentionTradeoffPointDto"][] | null;

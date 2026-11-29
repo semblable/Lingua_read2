@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import type { SrsDetailedStats } from '../../../utils/api/srs';
-import { formatSrsTooltipValue } from '../../../utils/srsStatistics';
+import { createSrsTooltipFormatter, formatPct } from '../../../utils/srsStatistics';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
 import { ChartCard, EmptyChart } from '../ChartCard';
 import ChartDataTable from '../ChartDataTable';
@@ -172,7 +172,6 @@ export function SrsCardCountsChart({ counts }: SrsCardCountsChartProps) {
               stroke="var(--font-color)"
               strokeWidth={1}
               isAnimationActive={!reducedMotion}
-              label={({ name, percent }) => `${name ?? ''} ${((percent ?? 0) * 100).toFixed(0)}%`}
             >
               {nonZeroSlices.map((slice) => (
                 <Cell
@@ -183,7 +182,10 @@ export function SrsCardCountsChart({ counts }: SrsCardCountsChartProps) {
                 />
               ))}
             </Pie>
-            <Tooltip formatter={(value, name) => formatSrsTooltipValue(value, name, 'cards')} />
+            <Tooltip formatter={createSrsTooltipFormatter((count) => {
+              const cards = `${count.toLocaleString()} cards`;
+              return totalAll > 0 ? `${cards} (${formatPct(count / totalAll * 100)})` : cards;
+            })} />
           </PieChart>
         </ResponsiveContainer>
       ) : (

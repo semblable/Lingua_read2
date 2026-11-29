@@ -183,7 +183,6 @@ const SrsStatsTab: React.FC<SrsStatsTabProps> = ({
           key={`${languageId}-${data.desiredRetention ?? 0.9}`}
           languageId={languageId}
           defaultRetention={data.desiredRetention}
-          avgReviewDurationMs={data.reviewsHistory?.avgMsPerTimedReview ?? null}
         />
       </div>
 

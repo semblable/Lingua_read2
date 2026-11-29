@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import './ChartDataTable.css';
 
 type Column = { key: string; label: string };
 type ChartRow = { [key: string]: string | number | null | undefined };

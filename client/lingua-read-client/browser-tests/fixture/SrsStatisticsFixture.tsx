@@ -574,7 +574,6 @@ export default function SrsStatisticsFixture() {
               <SrsFsrsSimulatorCard
                 languageId={21}
                 defaultRetention={SYNTHETIC_SRS_STATS.desiredRetention}
-                avgReviewDurationMs={SYNTHETIC_SRS_STATS.reviewsHistory?.avgMsPerTimedReview ?? null}
               />
             </div>
 

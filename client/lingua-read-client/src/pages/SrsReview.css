@@ -18,11 +18,28 @@
   letter-spacing: 0.02em;
 }
 
+.srs-full-stats-link {
+  --bs-btn-color: var(--link-color);
+  --bs-btn-border-color: var(--link-color);
+  --bs-btn-hover-color: var(--theme-surface-bg);
+  --bs-btn-hover-bg: var(--link-hover-color);
+  --bs-btn-hover-border-color: var(--link-hover-color);
+  --bs-btn-active-color: var(--theme-surface-bg);
+  --bs-btn-active-bg: var(--link-hover-color);
+  --bs-btn-active-border-color: var(--link-hover-color);
+}
+
 .srs-stat-value {
   font-size: 1.25rem;
   font-weight: 700;
   line-height: 1.2;
 }
+
+.srs-stat-due { color: var(--chart-srs-again); }
+.srs-stat-new { color: var(--chart-srs-new); }
+.srs-stat-learning { color: var(--chart-srs-learning); }
+.srs-stat-young { color: var(--chart-srs-young); }
+.srs-stat-mature { color: var(--chart-srs-mature); }
 
 .srs-stat-label {
   font-size: 0.7rem;
@@ -105,6 +122,28 @@
 .srs-forecast-day-label {
   font-size: 0.65rem;
   margin-top: 4px;
+}
+
+.srs-forecast-date {
+  display: none;
+}
+
+@media (max-width: 575.98px) {
+  .srs-forecast-bars {
+    gap: 2px;
+  }
+
+  .srs-forecast-col:first-child {
+    min-width: 2rem;
+  }
+
+  .srs-forecast-weekday {
+    display: none;
+  }
+
+  .srs-forecast-date {
+    display: inline;
+  }
 }
 
 .srs-forecast-legend {

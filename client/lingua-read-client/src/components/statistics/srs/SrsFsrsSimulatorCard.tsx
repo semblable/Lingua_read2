@@ -27,7 +27,6 @@ import ChartDataTable from '../ChartDataTable';
 interface SrsFsrsSimulatorCardProps {
   languageId: number | string;
   defaultRetention?: number;
-  avgReviewDurationMs?: number | null;
 }
 
 type SimProjectionRow = {
@@ -96,11 +95,11 @@ const formatTradeoffTooltip = (
   value: ValueType | undefined,
   name: NameType | undefined
 ): [string, string] => {
-  const label = String(name ?? '');
-  if (label.includes('Memorized')) {
+  const label = String(name ?? '').toLowerCase();
+  if (label.includes('memorized')) {
     return formatSrsTooltipValue(value, name, 'cards');
   }
-  if (label.includes('Minutes')) {
+  if (label.includes('minutes')) {
     return createSrsTooltipFormatter((v) => `${v.toFixed(1)} min/day`)(value, name);
   }
   return createSrsTooltipFormatter((v) => `${v.toFixed(1)}/day`)(value, name);
@@ -113,7 +112,6 @@ const formatTradeoffTooltip = (
 export const SrsFsrsSimulatorCard = ({
   languageId,
   defaultRetention = 0.9,
-  avgReviewDurationMs = null,
 }: SrsFsrsSimulatorCardProps) => {
   const reducedMotion = useReducedMotion();
 
@@ -245,14 +243,7 @@ export const SrsFsrsSimulatorCard = ({
     [tradeoffRows]
   );
 
-  const estimatedMinutesPerDay =
-    result &&
-    avgReviewDurationMs !== null &&
-    avgReviewDurationMs !== undefined &&
-    Number.isFinite(avgReviewDurationMs) &&
-    avgReviewDurationMs > 0
-      ? ((result.averageDailyReviews ?? 0) * avgReviewDurationMs) / 60_000
-      : null;
+  const estimatedMinutesPerDay = result?.minutesPerDayEstimate ?? null;
 
   return (
     <Card className="stats-card srs-simulator-card shadow-sm">
@@ -592,7 +583,7 @@ export const SrsFsrsSimulatorCard = ({
                         <XAxis dataKey="retentionLabel" tick={{ fontSize: 11 }} />
                         <YAxis yAxisId="reviews" allowDecimals={false} tick={{ fontSize: 10 }} />
                         <YAxis yAxisId="memorized" orientation="right" allowDecimals={false} tick={{ fontSize: 10 }} />
-                        {hasMinutesEstimate && <YAxis yAxisId="minutes" hide />}
+                        {hasMinutesEstimate && <YAxis yAxisId="minutes" width={0} hide />}
                         <Tooltip formatter={formatTradeoffTooltip} />
                         <Legend />
                         <Bar

@@ -54,6 +54,7 @@ namespace LinguaReadApi.Models
         public double AverageDailyReviews { get; set; }
         public int PeakDailyReviews { get; set; }
         public double EndMemorizedCards { get; set; }
+        public double? MinutesPerDayEstimate { get; set; }
         public bool WasSampled { get; set; }
         public bool UsedEmpiricalGrades { get; set; }
         public List<SrsRetentionTradeoffPointDto>? TradeoffCurve { get; set; }

@@ -19,6 +19,10 @@
 }
 
 /* Keep save progress out of the passage flow without reserving an empty bar. */
+.text-display-wrapper > .reader-save-pending:empty {
+  display: none;
+}
+
 .text-display-wrapper > .reader-save-pending:not(:empty) {
   position: fixed;
   inset-inline-start: var(--space-md);

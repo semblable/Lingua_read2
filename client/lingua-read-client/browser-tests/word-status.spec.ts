@@ -30,6 +30,7 @@ test('save feedback keeps hovered shortcut targets stationary through delayed an
   await page.clock.runFor(160);
   await expect(page.locator('.reader-save-feedback')).toContainText('saved');
   expect(await second.boundingBox()).toEqual(originalBounds);
+  await expect(page.locator('.text-display-wrapper > .reader-save-pending')).toHaveCSS('display', 'none');
 });
 
 test('real reader captures rapid different-word intents and does not retarget a delayed save', { tag: '@desktop-only' }, async ({ page, openLayout, statusNetwork }) => {

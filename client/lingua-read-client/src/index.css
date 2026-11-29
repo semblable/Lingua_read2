@@ -228,6 +228,22 @@
   /* Vibrant Purple */
   --translated-text-color-5: #076176;
   /* Vibrant Cyan */
+
+  /* SRS Chart Tokens - Light */
+  --chart-srs-new: #1d6fa5;
+  --chart-srs-learning: #9a5000;
+  --chart-srs-relearning: #c0392b;
+  --chart-srs-young: #0d7a64;
+  --chart-srs-mature: #167a3f;
+  --chart-srs-buried: #5b4b8a;
+  --chart-srs-suspended: #59626a;
+  --chart-srs-again: #c0392b;
+  --chart-srs-hard: #9a5000;
+  --chart-srs-good: #167a3f;
+  --chart-srs-easy: #1d6fa5;
+  --chart-srs-target: #4a4e69;
+  --chart-srs-cumulative: #6c3483;
+  --chart-srs-reading-credit: #0b6e82;
 }
 
 /* Dark theme class that can be applied to body */
@@ -242,6 +258,7 @@
   --theme-surface-bg: var(--ui-background-dark);
   --theme-border-color: var(--border-color-dark);
   --theme-text: var(--font-color-dark);
+  --bs-border-color: var(--border-color);
 
   --status-0-color: var(--status-0-color-dark);
   --status-1-color: var(--status-1-color-dark);
@@ -270,6 +287,22 @@
   /* Lighter Purple */
   --translated-text-color-5: #A0DFFF;
   /* Lighter Cyan */
+
+  /* SRS Chart Tokens - Dark */
+  --chart-srs-new: #79c0ff;
+  --chart-srs-learning: #f5b041;
+  --chart-srs-relearning: #ff9b8e;
+  --chart-srs-young: #45d9b8;
+  --chart-srs-mature: #58d68d;
+  --chart-srs-buried: #c0b2f7;
+  --chart-srs-suspended: #aebbc7;
+  --chart-srs-again: #ff9e93;
+  --chart-srs-hard: #f5b041;
+  --chart-srs-good: #6ee7a0;
+  --chart-srs-easy: #79c0ff;
+  --chart-srs-target: #e2e8f0;
+  --chart-srs-cumulative: #d2a8ff;
+  --chart-srs-reading-credit: #64dfdf;
 }
 
 /* Classic Dark theme class that can be applied to body */
@@ -284,6 +317,7 @@
   --theme-surface-bg: var(--classic-dark-surface-bg);
   --theme-border-color: var(--classic-dark-surface-border-color);
   --theme-text: var(--classic-dark-text);
+  --bs-border-color: var(--border-color);
 
   --status-0-color: var(--status-0-color-classic-dark);
   --status-1-color: var(--status-1-color-classic-dark);
@@ -322,6 +356,22 @@
   /* Brighter Purple */
   --translated-text-color-5: #B3E5FF;
   /* Brighter Cyan */
+
+  /* SRS Chart Tokens - Classic Dark */
+  --chart-srs-new: #7cc2ff;
+  --chart-srs-learning: #f7b955;
+  --chart-srs-relearning: #ff9e91;
+  --chart-srs-young: #4ee0bf;
+  --chart-srs-mature: #62dc95;
+  --chart-srs-buried: #c0b2f7;
+  --chart-srs-suspended: #b8c2cc;
+  --chart-srs-again: #ffa096;
+  --chart-srs-hard: #f7b955;
+  --chart-srs-good: #72ebaa;
+  --chart-srs-easy: #7cc2ff;
+  --chart-srs-target: #e5eaf0;
+  --chart-srs-cumulative: #d7b0ff;
+  --chart-srs-reading-credit: #6ce3e3;
 }
 
 /* Classic Dark Theme Overrides for elements to have light grey background */
@@ -1007,6 +1057,41 @@ html {
   /* Darker, less prominent for dark theme */
   border-color: var(--border-color-dark);
   opacity: 0.7;
+}
+
+.classic-dark-theme .form-control:disabled,
+.classic-dark-theme .form-select:disabled {
+  background-color: #2c313a;
+  color: #c5cbd3;
+  border-color: var(--classic-dark-surface-border-color);
+}
+
+:is(.dark-theme, .classic-dark-theme) .form-range::-webkit-slider-runnable-track {
+  background-color: color-mix(in srgb, var(--theme-text) 25%, var(--theme-surface-bg));
+  border: 1px solid var(--theme-border-color);
+}
+
+:is(.dark-theme, .classic-dark-theme) .form-range::-moz-range-track {
+  background-color: color-mix(in srgb, var(--theme-text) 25%, var(--theme-surface-bg));
+  border: 1px solid var(--theme-border-color);
+}
+
+:is(.dark-theme, .classic-dark-theme) .form-range::-webkit-slider-thumb {
+  background-color: var(--accent-color);
+}
+
+:is(.dark-theme, .classic-dark-theme) .form-range::-moz-range-thumb {
+  background-color: var(--accent-color);
+}
+
+.srs-card-info-table {
+  --bs-table-bg: var(--theme-surface-bg);
+  --bs-table-color: var(--theme-text, var(--font-color));
+  --bs-table-border-color: var(--theme-border-color, var(--border-color));
+  --bs-table-striped-bg: color-mix(in srgb, var(--theme-text, var(--font-color)) 5%, var(--theme-surface-bg));
+  --bs-table-striped-color: var(--theme-text, var(--font-color));
+  --bs-table-hover-bg: color-mix(in srgb, var(--theme-text, var(--font-color)) 10%, var(--theme-surface-bg));
+  --bs-table-hover-color: var(--theme-text, var(--font-color));
 }
 
 /* Themed Progress Bar */

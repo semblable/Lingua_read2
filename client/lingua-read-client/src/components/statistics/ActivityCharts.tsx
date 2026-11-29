@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, ButtonGroup, Card, Col, Row, Spinner } from 'react-bootstrap';
+import { Button, ButtonGroup, Col, Row, Spinner } from 'react-bootstrap';
 import {
   Area,
   AreaChart,
@@ -13,6 +13,7 @@ import {
   YAxis
 } from 'recharts';
 import { toCumulative } from '../../utils/statistics';
+import { ChartCard, EmptyChart } from './ChartCard';
 import ChartDataTable from './ChartDataTable';
 import { useReducedMotion } from '../../hooks/useReducedMotion';
 import type {
@@ -22,21 +23,6 @@ import type {
   DisplayStats,
   LanguageStatsRow
 } from '../../utils/statistics';
-
-const EmptyChart = ({ children }: { children: React.ReactNode }) => (
-  <div className="stats-empty-chart text-muted">{children}</div>
-);
-
-const ChartCard = ({ title, summary, data, children }: { title: React.ReactNode; summary?: React.ReactNode; data?: React.ReactNode; children: React.ReactNode }) => (
-  <Card className="stats-card h-100 shadow-sm">
-    <Card.Body>
-      <Card.Title className="stats-eyebrow mb-2">{title}</Card.Title>
-      {summary && <div className="small text-muted mb-3">{summary}</div>}
-      <div className="stats-chart">{children}</div>
-      {data}
-    </Card.Body>
-  </Card>
-);
 
 // Row shape used across reading/listening/known-words activity series. The
 // input variants carry one of wordsRead/minutesListened/knownWords; the

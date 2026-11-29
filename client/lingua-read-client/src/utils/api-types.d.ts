@@ -449,6 +449,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Auth/mpv-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Auth/mpv-token/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/bookmarks/{textId}": {
         parameters: {
             query?: never;
@@ -2952,6 +3018,172 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mpv/languages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["MpvLanguagesResponseDto"];
+                        "application/json": components["schemas"]["MpvLanguagesResponseDto"];
+                        "text/json": components["schemas"]["MpvLanguagesResponseDto"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mpv/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["MpvSessionRequestDto"];
+                    "text/json": components["schemas"]["MpvSessionRequestDto"];
+                    "application/*+json": components["schemas"]["MpvSessionRequestDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["MpvSessionResponseDto"];
+                        "application/json": components["schemas"]["MpvSessionResponseDto"];
+                        "text/json": components["schemas"]["MpvSessionResponseDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mpv/auto-translate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["MpvAutoTranslateRequestDto"];
+                    "text/json": components["schemas"]["MpvAutoTranslateRequestDto"];
+                    "application/*+json": components["schemas"]["MpvAutoTranslateRequestDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["MpvAutoTranslateResponseDto"];
+                        "application/json": components["schemas"]["MpvAutoTranslateResponseDto"];
+                        "text/json": components["schemas"]["MpvAutoTranslateResponseDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mpv/lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["MpvLookupRequestDto"];
+                    "text/json": components["schemas"]["MpvLookupRequestDto"];
+                    "application/*+json": components["schemas"]["MpvLookupRequestDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["MpvLookupResponseDto"];
+                        "application/json": components["schemas"]["MpvLookupResponseDto"];
+                        "text/json": components["schemas"]["MpvLookupResponseDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/NewsFeeds": {
         parameters: {
             query?: never;
@@ -4007,6 +4239,8 @@ export interface paths {
             parameters: {
                 query?: {
                     days?: number;
+                    languageId?: number;
+                    year?: number;
                     timezoneOffsetMinutes?: number;
                 };
                 header?: never;
@@ -4030,6 +4264,173 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/stats/detailed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    languageId?: number;
+                    range?: string;
+                    heatmapYear?: number;
+                    timezoneOffsetMinutes?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsDetailedStatsDto"];
+                        "application/json": components["schemas"]["SrsDetailedStatsDto"];
+                        "text/json": components["schemas"]["SrsDetailedStatsDto"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/cards/{cardId}/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    timezoneOffsetMinutes?: number;
+                };
+                header?: never;
+                path: {
+                    cardId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsCardInfoDto"];
+                        "application/json": components["schemas"]["SrsCardInfoDto"];
+                        "text/json": components["schemas"]["SrsCardInfoDto"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/words/{wordId}/card-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    timezoneOffsetMinutes?: number;
+                };
+                header?: never;
+                path: {
+                    wordId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsCardInfoDto"];
+                        "application/json": components["schemas"]["SrsCardInfoDto"];
+                        "text/json": components["schemas"]["SrsCardInfoDto"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/stats/simulate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsSimulationRequestDto"];
+                    "text/json": components["schemas"]["SrsSimulationRequestDto"];
+                    "application/*+json": components["schemas"]["SrsSimulationRequestDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsSimulationResultDto"];
+                        "application/json": components["schemas"]["SrsSimulationResultDto"];
+                        "text/json": components["schemas"]["SrsSimulationResultDto"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -7053,6 +7454,105 @@ export interface components {
             /** Format: int32 */
             targetFolderId?: number | null;
         };
+        MpvAutoTranslateRequestDto: {
+            /** Format: int32 */
+            textId?: number;
+            force?: boolean;
+        };
+        MpvAutoTranslateResponseDto: {
+            skipped?: boolean;
+            reason?: string | null;
+            /** Format: int32 */
+            translatedCount?: number;
+            capped?: boolean;
+            words?: components["schemas"]["MpvAutoTranslatedWordDto"][] | null;
+        };
+        MpvAutoTranslatedWordDto: {
+            term?: string | null;
+            /** Format: int32 */
+            wordId?: number;
+            /** Format: int32 */
+            status?: number;
+            translation?: string | null;
+        };
+        MpvCueInputDto: {
+            /** Format: double */
+            startSeconds?: number;
+            /** Format: double */
+            endSeconds?: number;
+            text?: string | null;
+        };
+        MpvCueResponseDto: {
+            /** Format: double */
+            startSeconds?: number;
+            /** Format: double */
+            endSeconds?: number;
+            text?: string | null;
+            tokens?: components["schemas"]["MpvCueTokenDto"][] | null;
+        };
+        MpvCueTokenDto: {
+            text?: string | null;
+            term?: string | null;
+            isWord?: boolean;
+            /** Format: int32 */
+            wordId?: number | null;
+            /** Format: int32 */
+            status?: number;
+            translation?: string | null;
+        };
+        MpvLanguageDto: {
+            /** Format: int32 */
+            languageId?: number;
+            name?: string | null;
+            code?: string | null;
+            parserType?: string | null;
+            rightToLeft?: boolean;
+        };
+        MpvLanguagesResponseDto: {
+            translationTargetLanguageCode?: string | null;
+            pauseOnWordClick?: boolean;
+            autoTranslateWords?: boolean;
+            autoTranslateOnOpen?: boolean;
+            /** Format: int32 */
+            autoTranslateWordStatus?: number;
+            wordTranslationProvider?: string | null;
+            /** Format: int32 */
+            defaultLanguageId?: number;
+            languages?: components["schemas"]["MpvLanguageDto"][] | null;
+        };
+        MpvLookupRequestDto: {
+            /** Format: int32 */
+            languageId?: number;
+            term?: string | null;
+            sentenceContext?: string | null;
+            targetLanguageCode?: string | null;
+            mode?: string | null;
+            includeSentenceTranslation?: boolean;
+        };
+        MpvLookupResponseDto: {
+            term?: string | null;
+            translation?: string | null;
+            provider?: string | null;
+            sentenceTranslation?: string | null;
+        };
+        MpvSessionRequestDto: {
+            /** Format: int32 */
+            languageId?: number;
+            title?: string | null;
+            cues?: components["schemas"]["MpvCueInputDto"][] | null;
+        };
+        MpvSessionResponseDto: {
+            /** Format: int32 */
+            textId?: number;
+            title?: string | null;
+            /** Format: int32 */
+            folderId?: number;
+            /** Format: int32 */
+            languageId?: number;
+            languageCode?: string | null;
+            studyRevision?: string | null;
+            cues?: components["schemas"]["MpvCueResponseDto"][] | null;
+        };
         NewTermDto: {
             term: string;
             translation?: string | null;
@@ -7323,6 +7823,23 @@ export interface components {
             totalCharacters?: number;
             detectionMethod?: string | null;
         };
+        SrsAddedCardsBucketDto: {
+            date?: string | null;
+            label?: string | null;
+            /** Format: int32 */
+            count?: number;
+            /** Format: int32 */
+            cumulative?: number;
+        };
+        SrsAddedCardsSectionDto: {
+            /** Format: int32 */
+            priorCount?: number;
+            /** Format: int32 */
+            totalAdded?: number;
+            /** Format: double */
+            avgPerDay?: number;
+            buckets?: components["schemas"]["SrsAddedCardsBucketDto"][] | null;
+        };
         SrsAnalyticsDto: {
             retentionByStatus?: components["schemas"]["RetentionByStatusDto"][] | null;
             accuracyTrend?: components["schemas"]["AccuracyTrendDto"][] | null;
@@ -7338,10 +7855,148 @@ export interface components {
             /** Format: double */
             avgReviewsPerDay?: number;
         };
+        SrsAnswerButtonGroupDto: {
+            /** Format: int32 */
+            again?: number;
+            /** Format: int32 */
+            hard?: number;
+            /** Format: int32 */
+            good?: number;
+            /** Format: int32 */
+            easy?: number;
+            /** Format: int32 */
+            total?: number;
+            /** Format: int32 */
+            passed?: number;
+            /** Format: double */
+            passRatePct?: number | null;
+        };
+        SrsAnswerButtonsDto: {
+            learning?: components["schemas"]["SrsAnswerButtonGroupDto"];
+            relearning?: components["schemas"]["SrsAnswerButtonGroupDto"];
+            young?: components["schemas"]["SrsAnswerButtonGroupDto"];
+            mature?: components["schemas"]["SrsAnswerButtonGroupDto"];
+        };
+        SrsCalendarHeatmapDto: {
+            /** Format: int32 */
+            selectedYear?: number | null;
+            availableYears?: number[] | null;
+            /** Format: int32 */
+            currentStreak?: number;
+            /** Format: int32 */
+            longestStreak?: number;
+            /** Format: double */
+            dailyAverage?: number;
+            /** Format: double */
+            percentDaysLearned?: number;
+            days?: components["schemas"]["SrsHeatmapDayDto"][] | null;
+        };
+        SrsCardCountsDto: {
+            /** Format: int32 */
+            new?: number;
+            /** Format: int32 */
+            learning?: number;
+            /** Format: int32 */
+            relearning?: number;
+            /** Format: int32 */
+            young?: number;
+            /** Format: int32 */
+            mature?: number;
+            /** Format: int32 */
+            buried?: number;
+            /** Format: int32 */
+            suspendedManual?: number;
+            /** Format: int32 */
+            suspendedLeech?: number;
+            /** Format: int32 */
+            suspendedByStatus?: number;
+            /** Format: int32 */
+            totalActive?: number;
+            /** Format: int32 */
+            totalAll?: number;
+        };
+        SrsCardInfoDto: {
+            /** Format: int32 */
+            srsCardReviewId?: number;
+            /** Format: int32 */
+            wordId?: number;
+            term?: string | null;
+            translation?: string | null;
+            /** Format: int32 */
+            languageId?: number;
+            languageName?: string | null;
+            /** Format: int32 */
+            wordStatus?: number;
+            state?: string | null;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            firstReviewedAt?: string | null;
+            /** Format: date-time */
+            lastReviewedAt?: string | null;
+            /** Format: date-time */
+            nextReviewAt?: string;
+            /** Format: int32 */
+            interval?: number;
+            /** Format: int32 */
+            repetitions?: number;
+            /** Format: int32 */
+            lapses?: number;
+            /** Format: double */
+            stability?: number | null;
+            /** Format: double */
+            difficulty?: number | null;
+            /** Format: double */
+            retrievability?: number | null;
+            isSuspended?: boolean;
+            suspendReason?: string | null;
+            /** Format: date-time */
+            buriedUntil?: string | null;
+            /** Format: int32 */
+            flag?: number;
+            tags?: string | null;
+            /** Format: int32 */
+            phraseCount?: number;
+            /** Format: int64 */
+            totalReviewDurationMs?: number;
+            /** Format: int32 */
+            timedReviewCount?: number;
+            /** Format: double */
+            avgReviewDurationMs?: number | null;
+            /** Format: int32 */
+            totalLogCount?: number;
+            history?: components["schemas"]["SrsCardReviewHistoryEntryDto"][] | null;
+        };
         SrsCardPatchDto: {
             /** Format: int32 */
             flag?: number | null;
             tags?: string | null;
+        };
+        SrsCardReviewHistoryEntryDto: {
+            /** Format: int32 */
+            srsReviewLogId?: number;
+            /** Format: date-time */
+            reviewedAt?: string;
+            /** Format: date */
+            studyDay?: string | null;
+            /** Format: int32 */
+            grade?: number;
+            /** Format: int32 */
+            kind?: number;
+            /** Format: int32 */
+            oldInterval?: number;
+            /** Format: int32 */
+            newInterval?: number | null;
+            /** Format: double */
+            oldStability?: number | null;
+            /** Format: double */
+            oldDifficulty?: number | null;
+            /** Format: int32 */
+            durationMs?: number | null;
+            /** Format: int32 */
+            wordStatusBefore?: number | null;
+            /** Format: int32 */
+            wordStatusAfter?: number | null;
         };
         SrsDeckSettingsDto: {
             /** Format: date */
@@ -7373,6 +8028,41 @@ export interface components {
             todayMaxReviews?: number | null;
             /** Format: date */
             studyDay?: string | null;
+        };
+        SrsDetailedStatsDto: {
+            todayDate?: string | null;
+            range?: string | null;
+            /** Format: int32 */
+            dayStartHour?: number;
+            /** Format: double */
+            desiredRetention?: number;
+            today?: components["schemas"]["SrsTodaySummaryDto"];
+            cardCounts?: components["schemas"]["SrsCardCountsDto"];
+            futureDue?: components["schemas"]["SrsFutureDueSectionDto"];
+            reviewsHistory?: components["schemas"]["SrsReviewsHistorySectionDto"];
+            calendarHeatmap?: components["schemas"]["SrsCalendarHeatmapDto"];
+            answerButtons?: components["schemas"]["SrsAnswerButtonsDto"];
+            trueRetention?: components["schemas"]["SrsTrueRetentionSectionDto"];
+            reviewIntervals?: components["schemas"]["SrsIntervalsSectionDto"];
+            hourlyBreakdown?: components["schemas"]["SrsHourlyBucketDto"][] | null;
+            addedCards?: components["schemas"]["SrsAddedCardsSectionDto"];
+            fsrs?: components["schemas"]["SrsFsrsStatsDto"];
+            leeches?: components["schemas"]["LeechCardDto"][] | null;
+            /** Format: int32 */
+            leechThreshold?: number;
+            /** Format: int32 */
+            cardsMaturedThisWeek?: number;
+        };
+        SrsDifficultyHistogramDto: {
+            /** Format: int32 */
+            measuredCardCount?: number;
+            /** Format: int32 */
+            unmeasuredCardCount?: number;
+            /** Format: double */
+            average?: number | null;
+            /** Format: double */
+            median?: number | null;
+            buckets?: components["schemas"]["SrsHistogramBucketDto"][] | null;
         };
         SrsDueCardDto: {
             /** Format: int32 */
@@ -7411,15 +8101,103 @@ export interface components {
             unknownWordsInPhrase?: number;
             clozeSentence?: string | null;
         };
+        SrsEstimatedKnowledgeDto: {
+            /** Format: double */
+            totalMemorizedCards?: number;
+            /** Format: double */
+            learningMemorizedCards?: number;
+            /** Format: double */
+            youngMemorizedCards?: number;
+            /** Format: double */
+            matureMemorizedCards?: number;
+            /** Format: int32 */
+            reviewedCardCount?: number;
+            /** Format: int32 */
+            estimatedCardCount?: number;
+            /** Format: double */
+            averageRetrievabilityPct?: number | null;
+            /** Format: double */
+            reviewBurdenPerDay?: number;
+            /** Format: double */
+            desiredRetention?: number;
+            usingCustomWeights?: boolean;
+        };
         SrsForecastDto: {
             date?: string | null;
             /** Format: int32 */
             count?: number;
+            /** Format: int32 */
+            overdueCount?: number;
+            /** Format: int32 */
+            learningCount?: number;
+            /** Format: int32 */
+            youngCount?: number;
+            /** Format: int32 */
+            matureCount?: number;
+            /** Format: int32 */
+            cumulativeCount?: number;
+        };
+        SrsFsrsStatsDto: {
+            estimatedKnowledge?: components["schemas"]["SrsEstimatedKnowledgeDto"];
+            difficulty?: components["schemas"]["SrsDifficultyHistogramDto"];
+            stability?: components["schemas"]["SrsStabilityHistogramDto"];
+            retrievability?: components["schemas"]["SrsRetrievabilityHistogramDto"];
+        };
+        SrsFutureDueSectionDto: {
+            /** Format: int32 */
+            horizonDays?: number;
+            /** Format: double */
+            averagePerDay?: number;
+            /** Format: int32 */
+            dueTomorrow?: number;
+            /** Format: int32 */
+            overdueTotal?: number;
+            /** Format: int32 */
+            dueBeyondHorizonCount?: number;
+            days?: components["schemas"]["SrsForecastDto"][] | null;
+        };
+        SrsHeatmapDayDto: {
+            date?: string | null;
+            /** Format: int32 */
+            reviewCount?: number;
+            /** Format: int64 */
+            durationMs?: number;
         };
         SrsHeatmapDto: {
             date?: string | null;
             /** Format: int32 */
             reviewCount?: number;
+        };
+        SrsHistogramBucketDto: {
+            label?: string | null;
+            /** Format: int32 */
+            count?: number;
+            isMature?: boolean;
+        };
+        SrsHourlyBucketDto: {
+            /** Format: int32 */
+            hour?: number;
+            /** Format: int32 */
+            graduatedReviews?: number;
+            /** Format: int32 */
+            passedReviews?: number;
+            /** Format: double */
+            passRatePct?: number | null;
+            /** Format: int32 */
+            allReviews?: number;
+        };
+        SrsIntervalsSectionDto: {
+            /** Format: int32 */
+            graduatedCardCount?: number;
+            /** Format: double */
+            averageDays?: number;
+            /** Format: double */
+            medianDays?: number;
+            /** Format: double */
+            p95Days?: number;
+            /** Format: int32 */
+            maxDays?: number;
+            buckets?: components["schemas"]["SrsHistogramBucketDto"][] | null;
         };
         SrsMicroContextDto: {
             /** Format: int32 */
@@ -7448,6 +8226,41 @@ export interface components {
             textTitle?: string | null;
             /** Format: date-time */
             createdAt?: string;
+        };
+        SrsRetentionTradeoffPointDto: {
+            /** Format: double */
+            desiredRetention?: number;
+            /** Format: double */
+            avgDailyReviews?: number;
+            /** Format: double */
+            endMemorizedCards?: number;
+            /** Format: double */
+            minutesPerDayEstimate?: number | null;
+        };
+        SrsRetentionTrendPointDto: {
+            date?: string | null;
+            label?: string | null;
+            /** Format: int32 */
+            totalReviews?: number;
+            /** Format: int32 */
+            passedReviews?: number;
+            /** Format: double */
+            retentionRatePct?: number | null;
+            /** Format: double */
+            youngRatePct?: number | null;
+            /** Format: double */
+            matureRatePct?: number | null;
+            /** Format: double */
+            rolling7dRatePct?: number | null;
+        };
+        SrsRetrievabilityHistogramDto: {
+            /** Format: int32 */
+            cardCount?: number;
+            /** Format: int32 */
+            estimatedCardCount?: number;
+            /** Format: double */
+            averagePct?: number | null;
+            buckets?: components["schemas"]["SrsHistogramBucketDto"][] | null;
         };
         SrsReviewLogDto: {
             /** Format: int32 */
@@ -7495,6 +8308,104 @@ export interface components {
             clientEventId?: string | null;
             /** Format: date-time */
             reviewedAt?: string | null;
+            /** Format: int32 */
+            durationMs?: number | null;
+        };
+        SrsReviewsHistoryBucketDto: {
+            date?: string | null;
+            label?: string | null;
+            /** Format: int32 */
+            learning?: number;
+            /** Format: int32 */
+            relearning?: number;
+            /** Format: int32 */
+            young?: number;
+            /** Format: int32 */
+            mature?: number;
+            /** Format: int32 */
+            readingCredit?: number;
+            /** Format: int32 */
+            total?: number;
+            /** Format: int32 */
+            cumulative?: number;
+            /** Format: int64 */
+            durationMs?: number;
+            /** Format: int32 */
+            timedCount?: number;
+        };
+        SrsReviewsHistorySectionDto: {
+            bucketType?: string | null;
+            /** Format: int32 */
+            daysStudied?: number;
+            /** Format: int32 */
+            totalDays?: number;
+            /** Format: double */
+            percentDaysStudied?: number;
+            /** Format: int32 */
+            totalReviews?: number;
+            /** Format: double */
+            avgPerCalendarDay?: number;
+            /** Format: double */
+            avgPerStudyDay?: number;
+            /** Format: int64 */
+            totalDurationMs?: number;
+            /** Format: int32 */
+            timedReviewsCount?: number;
+            /** Format: double */
+            avgDurationPerStudyDayMs?: number | null;
+            /** Format: double */
+            avgMsPerTimedReview?: number | null;
+            buckets?: components["schemas"]["SrsReviewsHistoryBucketDto"][] | null;
+        };
+        SrsSimulationDayDto: {
+            /** Format: int32 */
+            dayIndex?: number;
+            date?: string | null;
+            /** Format: int32 */
+            reviews?: number;
+            /** Format: int32 */
+            newCards?: number;
+            /** Format: double */
+            memorizedCards?: number;
+        };
+        SrsSimulationRequestDto: {
+            /** Format: int32 */
+            languageId?: number | null;
+            /** Format: int32 */
+            days?: number;
+            /** Format: double */
+            desiredRetention?: number;
+            /** Format: int32 */
+            newCardsPerDay?: number;
+            /** Format: int32 */
+            maxReviewsPerDay?: number;
+            unlimitedNewCards?: boolean;
+            includeTradeoffCurve?: boolean;
+            /** Format: int32 */
+            timezoneOffsetMinutes?: number;
+        };
+        SrsSimulationResultDto: {
+            dailyProjection?: components["schemas"]["SrsSimulationDayDto"][] | null;
+            /** Format: double */
+            averageDailyReviews?: number;
+            /** Format: int32 */
+            peakDailyReviews?: number;
+            /** Format: double */
+            endMemorizedCards?: number;
+            wasSampled?: boolean;
+            usedEmpiricalGrades?: boolean;
+            tradeoffCurve?: components["schemas"]["SrsRetentionTradeoffPointDto"][] | null;
+        };
+        SrsStabilityHistogramDto: {
+            /** Format: int32 */
+            measuredCardCount?: number;
+            /** Format: int32 */
+            unmeasuredCardCount?: number;
+            /** Format: double */
+            averageDays?: number | null;
+            /** Format: double */
+            medianDays?: number | null;
+            buckets?: components["schemas"]["SrsHistogramBucketDto"][] | null;
         };
         SrsStatsDto: {
             /** Format: int32 */
@@ -7540,6 +8451,24 @@ export interface components {
             longestStreak?: number;
             /** Format: double */
             retentionRate?: number;
+            /** Format: int32 */
+            suspendedCards?: number;
+            /** Format: int32 */
+            statusSuspendedCards?: number;
+            /** Format: int32 */
+            buriedCards?: number;
+            /** Format: double */
+            desiredRetention?: number;
+            /** Format: int32 */
+            reviewsTodayCount?: number;
+            /** Format: int64 */
+            todayDurationMs?: number;
+            /** Format: int32 */
+            todayTimedReviewsCount?: number;
+            /** Format: double */
+            avgReviewDurationMs30d?: number | null;
+            /** Format: int32 */
+            timedReviewsCount30d?: number;
         };
         SrsStoryGenerateRequest: {
             /** Format: int32 */
@@ -7580,6 +8509,63 @@ export interface components {
             suspendReason?: string | null;
             /** Format: int32 */
             lapses?: number;
+        };
+        SrsTodaySummaryDto: {
+            /** Format: int32 */
+            reviewsCount?: number;
+            /** Format: int32 */
+            uniqueCardsCount?: number;
+            /** Format: int32 */
+            learnReviews?: number;
+            /** Format: int32 */
+            relearnReviews?: number;
+            /** Format: int32 */
+            youngReviews?: number;
+            /** Format: int32 */
+            matureReviews?: number;
+            /** Format: int32 */
+            passedGraduated?: number;
+            /** Format: int32 */
+            failedGraduated?: number;
+            /** Format: double */
+            trueRetentionPct?: number | null;
+            /** Format: int32 */
+            cardsMaturedToday?: number;
+            /** Format: int64 */
+            totalDurationMs?: number;
+            /** Format: int32 */
+            timedReviewsCount?: number;
+            /** Format: double */
+            avgDurationMs?: number | null;
+        };
+        SrsTrueRetentionRowDto: {
+            periodKey?: string | null;
+            label?: string | null;
+            /** Format: int32 */
+            youngPassed?: number;
+            /** Format: int32 */
+            youngTotal?: number;
+            /** Format: double */
+            youngRatePct?: number | null;
+            /** Format: int32 */
+            maturePassed?: number;
+            /** Format: int32 */
+            matureTotal?: number;
+            /** Format: double */
+            matureRatePct?: number | null;
+            /** Format: int32 */
+            totalPassed?: number;
+            /** Format: int32 */
+            totalTotal?: number;
+            /** Format: double */
+            totalRatePct?: number | null;
+        };
+        SrsTrueRetentionSectionDto: {
+            /** Format: double */
+            targetRetentionPct?: number;
+            periods?: components["schemas"]["SrsTrueRetentionRowDto"][] | null;
+            trend?: components["schemas"]["SrsRetentionTrendPointDto"][] | null;
+            byWordStatus?: components["schemas"]["RetentionByStatusDto"][] | null;
         };
         SrsUndoDto: {
             /** Format: int32 */

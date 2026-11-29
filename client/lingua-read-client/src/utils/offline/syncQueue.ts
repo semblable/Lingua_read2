@@ -19,7 +19,7 @@ export type PendingOp =
   // twice would double-advance the card), plus when and in which time zone it
   // happened so the replay is scheduled from the review, not from the sync.
   // The three are optional only for ops queued by older builds.
-  | { type: 'srsReview'; payload: { cardId: number; grade: number; clientEventId?: string; reviewedAt?: string; timezoneOffsetMinutes?: number } }
+  | { type: 'srsReview'; payload: { cardId: number; grade: number; clientEventId?: string; reviewedAt?: string; timezoneOffsetMinutes?: number; durationMs?: number } }
   | { type: 'wordStatusUpdate'; payload: WordEditVersion & { wordId: number; status: number; translation?: string; textId?: number; sentence?: string } }
   | { type: 'wordCreate'; payload: WordEditVersion & { textId: number; term: string; translation?: string; status?: number; sentence?: string | null; replaceExisting?: boolean } }
   // Listening time. Additive on the server, so each op carries a clientEventId

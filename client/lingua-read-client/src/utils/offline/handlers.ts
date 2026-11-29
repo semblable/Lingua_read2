@@ -21,6 +21,7 @@ export const productionSyncHandlers: SyncHandlers = {
         grade: payload.grade,
         clientEventId: payload.clientEventId,
         reviewedAt: payload.reviewedAt,
+        ...(payload.durationMs !== undefined ? { durationMs: payload.durationMs } : {}),
       }),
     });
   },

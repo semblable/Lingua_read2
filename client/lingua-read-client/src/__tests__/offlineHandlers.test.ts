@@ -92,7 +92,54 @@ describe('productionSyncHandlers.srsReview', () => {
 
     const [url, options] = vi.mocked(fetchApi).mock.calls[0];
     expect(url).toBe('/srs/review?timezoneOffsetMinutes=0');
-    expect(JSON.parse(String(options?.body))).toEqual({ srsCardReviewId: 7, grade: 0 });
+    const body = JSON.parse(String(options?.body));
+    expect(body).toEqual({ srsCardReviewId: 7, grade: 0 });
+    expect(body).not.toHaveProperty('durationMs');
+  });
+
+  test('forwards durationMs when present and omits it when undefined', async () => {
+    await productionSyncHandlers.srsReview({
+      type: 'srsReview',
+      payload: {
+        cardId: 7,
+        grade: 2,
+        clientEventId: 'evt-dur',
+        reviewedAt: '2026-09-19T08:00:00.000Z',
+        timezoneOffsetMinutes: 60,
+        durationMs: 4200,
+      },
+    });
+
+    const [, withDurationOptions] = vi.mocked(fetchApi).mock.calls[0];
+    expect(JSON.parse(String(withDurationOptions?.body))).toEqual({
+      srsCardReviewId: 7,
+      grade: 2,
+      clientEventId: 'evt-dur',
+      reviewedAt: '2026-09-19T08:00:00.000Z',
+      durationMs: 4200,
+    });
+
+    await productionSyncHandlers.srsReview({
+      type: 'srsReview',
+      payload: {
+        cardId: 8,
+        grade: 3,
+        clientEventId: 'evt-nodur',
+        reviewedAt: '2026-09-19T08:05:00.000Z',
+        timezoneOffsetMinutes: 60,
+        durationMs: undefined,
+      },
+    });
+
+    const [, withoutDurationOptions] = vi.mocked(fetchApi).mock.calls[1];
+    const withoutDurationBody = JSON.parse(String(withoutDurationOptions?.body));
+    expect(withoutDurationBody).toEqual({
+      srsCardReviewId: 8,
+      grade: 3,
+      clientEventId: 'evt-nodur',
+      reviewedAt: '2026-09-19T08:05:00.000Z',
+    });
+    expect(withoutDurationBody).not.toHaveProperty('durationMs');
   });
 });
 

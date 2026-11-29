@@ -43,6 +43,20 @@ body.high-contrast-light-theme {
   --chart-listening: #005f4a;
   --chart-comparison: #595959;
   --chart-learning: #684000;
+  --chart-srs-new: #003f7d;
+  --chart-srs-learning: #684000;
+  --chart-srs-relearning: #8c1b12;
+  --chart-srs-young: #005f4a;
+  --chart-srs-mature: #00522a;
+  --chart-srs-buried: #4a216b;
+  --chart-srs-suspended: #454545;
+  --chart-srs-again: #8c1b12;
+  --chart-srs-hard: #684000;
+  --chart-srs-good: #00522a;
+  --chart-srs-easy: #003f7d;
+  --chart-srs-target: #000000;
+  --chart-srs-cumulative: #5d247e;
+  --chart-srs-reading-credit: #004b59;
   --hc-selection-bg: #000000;
   --hc-selection-text: #ffffff;
   --hc-muted-rgb: 69, 69, 69;
@@ -94,6 +108,20 @@ body.high-contrast-dark-theme {
   --chart-listening: #73f3d0;
   --chart-comparison: #d0d0d0;
   --chart-learning: #ffe39c;
+  --chart-srs-new: #9ed4ff;
+  --chart-srs-learning: #ffe39c;
+  --chart-srs-relearning: #ffb2a8;
+  --chart-srs-young: #73f3d0;
+  --chart-srs-mature: #a8efb8;
+  --chart-srs-buried: #d6c2ff;
+  --chart-srs-suspended: #d0d0d0;
+  --chart-srs-again: #ffb2a8;
+  --chart-srs-hard: #ffe39c;
+  --chart-srs-good: #a8efb8;
+  --chart-srs-easy: #9ed4ff;
+  --chart-srs-target: #ffffff;
+  --chart-srs-cumulative: #e3b8ff;
+  --chart-srs-reading-credit: #99e6ef;
   --hc-selection-bg: #ffffff;
   --hc-selection-text: #000000;
   --hc-muted-rgb: 208, 208, 208;
@@ -255,7 +283,8 @@ body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .home-dashboard {
   --home-accent-ink: var(--font-color-on-accent);
 }
 
-body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .recharts-cartesian-axis-tick-value {
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .recharts-cartesian-axis-tick-value,
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .recharts-reference-line text {
   fill: var(--font-color);
 }
 
@@ -267,6 +296,40 @@ body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .recharts-default
   color: var(--font-color) !important;
   background-color: var(--theme-surface-bg) !important;
   border-color: var(--border-color) !important;
+}
+
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .recharts-legend-item-text {
+  color: var(--font-color) !important;
+}
+
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .form-range::-webkit-slider-runnable-track {
+  background-color: var(--ui-background);
+  border: 1px solid var(--border-color);
+}
+
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .form-range::-moz-range-track {
+  background-color: var(--ui-background);
+  border: 1px solid var(--border-color);
+}
+
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .form-range::-webkit-slider-thumb {
+  background-color: var(--accent-color);
+  border: 2px solid var(--font-color);
+}
+
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .form-range::-moz-range-thumb {
+  background-color: var(--accent-color);
+  border: 2px solid var(--font-color);
+}
+
+body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .srs-card-info-table {
+  --bs-table-bg: var(--theme-surface-bg);
+  --bs-table-color: var(--font-color);
+  --bs-table-border-color: var(--border-color);
+  --bs-table-striped-bg: var(--ui-background);
+  --bs-table-striped-color: var(--font-color);
+  --bs-table-hover-bg: var(--secondary-color);
+  --bs-table-hover-color: var(--font-color);
 }
 
 .settings-reading-preview {

@@ -17,6 +17,10 @@ export type SrsReviewResult = ResponseOf<'/api/Srs/review', 'post'>;
 export type SrsSuspendedCards = ResponseOf<'/api/Srs/suspended', 'get'>;
 export type SrsDeckSettings = ResponseOf<'/api/Srs/decks/{languageId}/settings', 'get'>;
 export type SrsDeckSettingsUpdate = RequestBodyOf<'/api/Srs/decks/{languageId}/settings', 'put'>;
+export type SrsDetailedStats = ResponseOf<'/api/Srs/stats/detailed', 'get'>;
+export type SrsCardInfo = ResponseOf<'/api/Srs/cards/{cardId}/info', 'get'>;
+export type SrsSimulationRequest = RequestBodyOf<'/api/Srs/stats/simulate', 'post'>;
+export type SrsSimulationResult = ResponseOf<'/api/Srs/stats/simulate', 'post'>;
 
 // The server counts SRS days (due dates, daily limits, streaks, heatmap) in the
 // user's local day, so every SRS call says which time zone the user is in.
@@ -48,9 +52,14 @@ export type SrsSubmitResult =
   | { queued: false; clientEventId: string; result: SrsReviewResult }
   | { queued: true; clientEventId: string };
 
+export type SubmitSrsReviewOptions = {
+  durationMs?: number;
+};
+
 export const submitSrsReview = async (
   srsCardReviewId: number | string,
-  grade: number | string
+  grade: number | string,
+  options?: SubmitSrsReviewOptions
 ): Promise<SrsSubmitResult> => {
   const cardId = parseInt(String(srsCardReviewId), 10);
   const gradeNum = parseInt(String(grade), 10);
@@ -59,14 +68,15 @@ export const submitSrsReview = async (
   const clientEventId = newClientEventId();
   const reviewedAt = new Date().toISOString();
   const timezoneOffsetMinutes = tzOffset();
+  const durationPart = options?.durationMs !== undefined ? { durationMs: options.durationMs } : {};
   // Wrapped for offline replay: a network failure enqueues the grade for
   // later submission, lets the UI advance to the next card, and the queue
   // drains on reconnect. Application errors (4xx/5xx) still throw.
   const response = await enqueueIfOffline<SrsReviewResult>(
-    { type: 'srsReview', payload: { cardId, grade: gradeNum, clientEventId, reviewedAt, timezoneOffsetMinutes } },
+    { type: 'srsReview', payload: { cardId, grade: gradeNum, clientEventId, reviewedAt, timezoneOffsetMinutes, ...durationPart } },
     () => fetchApi<SrsReviewResult>(`/srs/review?timezoneOffsetMinutes=${timezoneOffsetMinutes}`, {
       method: 'POST',
-      body: JSON.stringify({ srsCardReviewId: cardId, grade: gradeNum, clientEventId, reviewedAt })
+      body: JSON.stringify({ srsCardReviewId: cardId, grade: gradeNum, clientEventId, reviewedAt, ...durationPart })
     })
   );
   if (response && typeof response === 'object' && 'offline' in response) {
@@ -189,10 +199,64 @@ export const updateSrsCard = async (
   });
 };
 
-export const getSrsHeatmap = async (days: number = 365): Promise<SrsHeatmap> => {
+export const getSrsHeatmap = async (
+  days: number = 365,
+  languageId: number | string | null = null,
+  year: number | null = null
+): Promise<SrsHeatmap> => {
   const params = new URLSearchParams();
   params.append('days', String(days));
+  if (languageId !== null && languageId !== undefined && languageId !== '' && languageId !== 'all') {
+    params.append('languageId', String(languageId));
+  }
+  if (year !== null && year !== undefined) {
+    params.append('year', String(year));
+  }
   return await fetchApi<SrsHeatmap>(srsUrl('heatmap', params));
+};
+
+export type GetSrsDetailedStatsOptions = {
+  languageId?: number | string | null;
+  range?: string;
+  heatmapYear?: number | null;
+};
+
+export const getSrsDetailedStats = async ({
+  languageId,
+  range,
+  heatmapYear
+}: GetSrsDetailedStatsOptions = {}): Promise<SrsDetailedStats> => {
+  const params = new URLSearchParams();
+  if (languageId !== null && languageId !== undefined && languageId !== '' && languageId !== 'all') {
+    params.append('languageId', String(languageId));
+  }
+  if (range) {
+    params.append('range', range);
+  }
+  if (heatmapYear !== null && heatmapYear !== undefined) {
+    params.append('heatmapYear', String(heatmapYear));
+  }
+  return await fetchApi<SrsDetailedStats>(srsUrl('stats/detailed', params));
+};
+
+export const getSrsCardInfo = async (cardId: number | string): Promise<SrsCardInfo> => {
+  return await fetchApi<SrsCardInfo>(srsUrl(`cards/${cardId}/info`));
+};
+
+export const getSrsCardInfoByWord = async (wordId: number | string): Promise<SrsCardInfo> => {
+  return await fetchApi<SrsCardInfo>(srsUrl(`words/${wordId}/card-info`));
+};
+
+export const simulateSrsWorkload = async (
+  request: SrsSimulationRequest
+): Promise<SrsSimulationResult> => {
+  return await fetchApi<SrsSimulationResult>(srsUrl('stats/simulate'), {
+    method: 'POST',
+    body: JSON.stringify({
+      ...request,
+      timezoneOffsetMinutes: tzOffset()
+    })
+  });
 };
 
 export const getSrsAnalytics = async (

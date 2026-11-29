@@ -8,6 +8,7 @@ import TermsPage from '../../src/pages/TermsPage';
 import TextDisplay from '../../src/pages/TextDisplay';
 import PresentationFixture from './PresentationFixture';
 import SentenceLayoutFixture from './SentenceLayoutFixture';
+import SrsStatisticsFixture from './SrsStatisticsFixture';
 
 // Local settings only: no account provider, settings fetch/save, or startup sync.
 const settings = mergeSettings({
@@ -31,6 +32,7 @@ export default function LayoutFixture() {
     }}>
       <Routes>
         <Route path="presentation" element={<PresentationFixture />} />
+        <Route path="srs-statistics" element={<SrsStatisticsFixture />} />
         <Route path="library" element={<Library />} />
         <Route path="terms" element={<TermsPage />} />
         <Route path="books/create" element={<BookCreate />} />

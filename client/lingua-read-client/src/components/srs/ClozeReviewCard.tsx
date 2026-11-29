@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Form } from 'react-bootstrap';
+import { hasModalKeyboardOwner, isInteractiveKeyboardTarget } from '../../utils/keyboard';
 import { lowercaseLookupTerm } from '../../utils/readerText';
 
 export interface ClozeReviewCardProps {
@@ -112,7 +113,15 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
   useEffect(() => {
     if (isFlipped) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isInteractiveKeyboardTarget(e.target)) return;
+      if (
+        e.defaultPrevented ||
+        e.repeat ||
+        e.isComposing ||
+        hasModalKeyboardOwner() ||
+        isInteractiveKeyboardTarget(e.target)
+      ) {
+        return;
+      }
       if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'h' || e.key === 'H')) {
         e.preventDefault();
         handleRevealLetter();
@@ -314,4 +323,3 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
 };
 
 export default ClozeReviewCard;
-import { isInteractiveKeyboardTarget } from '../../utils/keyboard';

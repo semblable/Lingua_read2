@@ -19,10 +19,23 @@ import {
   unsuspendSrsCard,
   burySrsCard,
   updateSrsCard,
-  getSrsSuspendedCards
+  getSrsSuspendedCards,
+  getSrsCardInfo,
+  getSrsCardInfoByWord
 } from '../utils/api';
 import { SettingsContext } from '../contexts/SettingsContext';
 import '@testing-library/jest-dom';
+
+const { mockGetSrsCardInfo, mockGetSrsCardInfoByWord } = vi.hoisted(() => ({
+  mockGetSrsCardInfo: vi.fn(),
+  mockGetSrsCardInfoByWord: vi.fn()
+}));
+
+vi.mock('../utils/api/srs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getSrsCardInfo: mockGetSrsCardInfo,
+  getSrsCardInfoByWord: mockGetSrsCardInfoByWord
+}));
 
 vi.mock('../utils/api', () => ({
   getAllLanguages: vi.fn(),
@@ -41,7 +54,9 @@ vi.mock('../utils/api', () => ({
   unsuspendSrsCard: vi.fn(),
   burySrsCard: vi.fn(),
   updateSrsCard: vi.fn(),
-  getSrsSuspendedCards: vi.fn()
+  getSrsSuspendedCards: vi.fn(),
+  getSrsCardInfo: mockGetSrsCardInfo,
+  getSrsCardInfoByWord: mockGetSrsCardInfoByWord
 }));
 
 const mockSettings = {
@@ -150,7 +165,37 @@ describe('SrsReview', () => {
     });
     updateUserSettings.mockResolvedValue({});
     getSrsSuspendedCards.mockResolvedValue([]);
+    burySrsCard.mockResolvedValue({});
+    suspendSrsCard.mockResolvedValue({});
     unsuspendSrsCard.mockResolvedValue({});
+    getSrsCardInfo.mockResolvedValue({
+      srsCardReviewId: 101,
+      wordId: 1,
+      term: 'gato',
+      translation: 'cat',
+      languageId: 1,
+      languageName: 'Spanish',
+      wordStatus: 3,
+      state: 'review',
+      interval: 1,
+      repetitions: 1,
+      lapses: 0,
+      history: []
+    });
+    getSrsCardInfoByWord.mockResolvedValue({
+      srsCardReviewId: 101,
+      wordId: 1,
+      term: 'gato',
+      translation: 'cat',
+      languageId: 1,
+      languageName: 'Spanish',
+      wordStatus: 3,
+      state: 'review',
+      interval: 1,
+      repetitions: 1,
+      lapses: 0,
+      history: []
+    });
   });
 
   const renderComponent = () =>
@@ -258,7 +303,7 @@ describe('SrsReview', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /^Good/ }));
     await waitFor(() => {
-      expect(submitSrsReview).toHaveBeenCalledWith(101, 2);
+      expect(submitSrsReview).toHaveBeenCalledWith(101, 2, { durationMs: expect.any(Number) });
     });
 
     // Next card visible
@@ -906,7 +951,7 @@ describe('SrsReview', () => {
 
         // Card 101 renders as translation under seed 0.5.
         await waitFor(() => expect(screen.getByTestId('translation-review-card')).toHaveTextContent('El perro corre.'));
-        expect(submitSrsReview).toHaveBeenCalledWith(100, 2);
+        expect(submitSrsReview).toHaveBeenCalledWith(100, 2, { durationMs: expect.any(Number) });
         expect(screen.queryByTestId('cloze-review-card')).not.toBeInTheDocument();
       } finally {
         restoreRandom.mockRestore();
@@ -969,6 +1014,297 @@ describe('SrsReview', () => {
         );
       });
       expect(updateSetting).toHaveBeenCalledWith('srsCardType', 'mixed');
+    });
+  });
+
+  describe('stats link, heatmap language switching, and card info modal integration', () => {
+    it('passes the selected language to getSrsHeatmap and links Full SRS Statistics to /statistics?tab=srs&languageId=1', async () => {
+      renderComponent();
+      await selectSpanish();
+
+      await waitFor(() => {
+        expect(getSrsHeatmap).toHaveBeenCalledWith(365, '1');
+      });
+
+      const statsLink = await screen.findByRole('link', { name: /Full SRS Statistics/i });
+      expect(statsLink).toHaveAttribute('href', '/statistics?tab=srs&languageId=1');
+    });
+
+    it('clears the previous heatmap immediately when switching languages', async () => {
+      const d = new Date();
+      const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      getSrsHeatmap.mockResolvedValueOnce([{ date: today, reviewCount: 4 }]);
+
+      renderComponent();
+      const select = await selectSpanish();
+
+      expect(await screen.findByText('Review Activity (Past Year)')).toBeInTheDocument();
+      expect(screen.getByTitle(`${today}: 4 reviews`)).toBeInTheDocument();
+
+      // Keep French stats pending so we observe the immediate synchronous clear on language switch
+      getSrsStats.mockImplementationOnce(() => new Promise(() => {}));
+      fireEvent.change(select, { target: { value: '2' } });
+
+      expect(screen.queryByText('Review Activity (Past Year)')).not.toBeInTheDocument();
+      expect(screen.queryByTitle(`${today}: 4 reviews`)).not.toBeInTheDocument();
+    });
+
+    it('opens SrsCardInfoModal with both term and translation hidden on pressing i or I before reveal in translation mode', async () => {
+      getSrsCardInfo.mockResolvedValue({
+        srsCardReviewId: 101,
+        wordId: 1,
+        term: 'gato',
+        translation: 'felineSecret',
+        languageId: 1,
+        languageName: 'Spanish',
+        wordStatus: 3,
+        state: 'review',
+        interval: 3,
+        repetitions: 2,
+        lapses: 0,
+        history: []
+      });
+
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      // Press lowercase 'i' while unflipped
+      fireEvent.keyDown(document.body, { key: 'i', code: 'KeyI', bubbles: true });
+
+      const dialog = await screen.findByRole('dialog');
+      expect(getSrsCardInfo).toHaveBeenCalledWith(101);
+      expect(within(dialog).getByText('Card Info (answer hidden until reveal)')).toBeInTheDocument();
+      expect(await within(dialog).findByText('[Hidden until reveal]')).toBeInTheDocument();
+      expect(dialog.outerHTML.toLowerCase()).not.toContain('gato');
+      expect(dialog.outerHTML.toLowerCase()).not.toContain('felinesecret');
+
+      // Close and test uppercase 'I'
+      fireEvent.click(within(dialog).getByRole('button', { name: /Close/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+      fireEvent.keyDown(document.body, { key: 'I', code: 'KeyI', bubbles: true });
+      const reopened = await screen.findByRole('dialog');
+      expect(within(reopened).getByText('Card Info (answer hidden until reveal)')).toBeInTheDocument();
+      expect(await within(reopened).findByText('[Hidden until reveal]')).toBeInTheDocument();
+      expect(reopened.outerHTML.toLowerCase()).not.toContain('gato');
+      expect(reopened.outerHTML.toLowerCase()).not.toContain('felinesecret');
+    });
+
+    it('opens SrsCardInfoModal with both term and translation hidden on pressing i before reveal in cloze mode', async () => {
+      const clozeCard = {
+        ...mockCards[0],
+        clozeSentence: 'El ___ duerme.',
+        translation: 'felineSecret'
+      };
+      getSrsDueCards.mockResolvedValue([clozeCard]);
+      getSrsCardInfo.mockResolvedValue({
+        srsCardReviewId: 101,
+        wordId: 1,
+        term: 'gato',
+        translation: 'felineSecret',
+        languageId: 1,
+        languageName: 'Spanish',
+        wordStatus: 3,
+        state: 'review',
+        interval: 3,
+        repetitions: 2,
+        lapses: 0,
+        history: []
+      });
+
+      render(
+        <SettingsContext.Provider
+          value={{
+            settings: { ...mockSettings, srsCardType: 'cloze' },
+            updateSetting: vi.fn(),
+            loadingSettings: false
+          }}
+        >
+          <BrowserRouter>
+            <SrsReview />
+          </BrowserRouter>
+        </SettingsContext.Provider>
+      );
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      expect(await screen.findByTestId('cloze-review-card')).toBeInTheDocument();
+
+      // Dispatch keydown on non-interactive card body so global 'i' shortcut triggers
+      fireEvent.keyDown(screen.getByTestId('cloze-sentence'), { key: 'i', code: 'KeyI', bubbles: true });
+
+      const dialog = await screen.findByRole('dialog');
+      expect(getSrsCardInfo).toHaveBeenCalledWith(101);
+      expect(within(dialog).getByText('Card Info (answer hidden until reveal)')).toBeInTheDocument();
+      expect(await within(dialog).findByText('[Hidden until reveal]')).toBeInTheDocument();
+      expect(dialog.outerHTML.toLowerCase()).not.toContain('gato');
+      expect(dialog.outerHTML.toLowerCase()).not.toContain('felinesecret');
+    });
+
+    it('does not flip or grade the card when Space or 1-4 is pressed while SrsCardInfoModal is open', async () => {
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      // Open modal while unflipped and verify Space does not flip
+      fireEvent.keyDown(document.body, { key: 'i', code: 'KeyI', bubbles: true });
+      const dialog = await screen.findByRole('dialog');
+      await within(dialog).findByText('[Hidden until reveal]');
+
+      fireEvent.keyDown(document.body, { key: ' ', code: 'Space', bubbles: true });
+      expect(screen.getByText(/Click or press/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Good/ })).not.toBeInTheDocument();
+
+      // Close modal, flip card, reopen modal, and verify 1-4 do not grade
+      fireEvent.click(within(dialog).getByRole('button', { name: /Close/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+      fireEvent.click(screen.getByText(/Click or press/));
+      expect(await screen.findByRole('button', { name: /^Good/ })).toBeInTheDocument();
+
+      fireEvent.keyDown(document.body, { key: 'i', code: 'KeyI', bubbles: true });
+      await screen.findByRole('dialog');
+
+      for (const key of ['1', '2', '3', '4']) {
+        fireEvent.keyDown(document.body, { key, bubbles: true });
+      }
+      expect(submitSrsReview).not.toHaveBeenCalled();
+    });
+
+    it('does not open SrsCardInfoModal when typing i inside ClozeReviewCard text input', async () => {
+      const clozeCard = {
+        ...mockCards[0],
+        clozeSentence: 'El ___ duerme.'
+      };
+      getSrsDueCards.mockResolvedValue([clozeCard]);
+
+      render(
+        <SettingsContext.Provider
+          value={{
+            settings: { ...mockSettings, srsCardType: 'cloze' },
+            updateSetting: vi.fn(),
+            loadingSettings: false
+          }}
+        >
+          <BrowserRouter>
+            <SrsReview />
+          </BrowserRouter>
+        </SettingsContext.Provider>
+      );
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+
+      const input = await screen.findByTestId('cloze-input');
+      fireEvent.keyDown(input, { key: 'i', code: 'KeyI', bubbles: true });
+      fireEvent.change(input, { target: { value: 'i' } });
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(getSrsCardInfo).not.toHaveBeenCalled();
+    });
+
+    it('renders setup leech and suspended badges without nested interactive elements and handles inspect, Bury, Suspend, and Unsuspend', async () => {
+      getSrsAnalytics.mockResolvedValue({
+        retentionByStatus: [],
+        gradeDistribution: [],
+        totalReviewsLast30Days: 0,
+        avgReviewsPerDay: 0,
+        cardsMaturedThisWeek: 0,
+        leechThreshold: 8,
+        leechCards: [
+          { srsCardReviewId: 301, wordId: 11, term: 'zorro', translation: 'fox', lapseCount: 8, isSuspended: true },
+          { srsCardReviewId: 302, wordId: 12, term: 'rana', translation: 'frog', lapseCount: 5, isSuspended: false }
+        ]
+      });
+      getSrsSuspendedCards.mockResolvedValue([
+        { srsCardReviewId: 201, wordId: 9, term: 'lobo', translation: 'wolf', suspendReason: 'leech', lapses: 9 }
+      ]);
+
+      const { container } = renderComponent();
+      await selectSpanish();
+
+      expect(await screen.findByLabelText('Bury rana')).toBeInTheDocument();
+      expect(await screen.findByText(/Suspended cards \(1\)/)).toBeInTheDocument();
+      expect(container.querySelector('button button, [role="button"] [role="button"]')).toBeNull();
+
+      // Inspect leech badge
+      fireEvent.click(screen.getByRole('button', { name: /^rana\b/i }));
+      const leechDialog = await screen.findByRole('dialog');
+      expect(getSrsCardInfo).toHaveBeenCalledWith(302);
+      fireEvent.click(within(leechDialog).getByRole('button', { name: /Close/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+      // Inspect suspended badge
+      fireEvent.click(screen.getByRole('button', { name: /^lobo\b/i }));
+      const suspendedDialog = await screen.findByRole('dialog');
+      expect(getSrsCardInfo).toHaveBeenCalledWith(201);
+      fireEvent.click(within(suspendedDialog).getByRole('button', { name: /Close/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+      // Bury, Suspend, Unsuspend actions
+      fireEvent.click(screen.getByLabelText('Bury rana'));
+      await waitFor(() => expect(burySrsCard).toHaveBeenCalledWith(302));
+
+      fireEvent.click(screen.getByLabelText('Suspend rana'));
+      await waitFor(() => expect(suspendSrsCard).toHaveBeenCalledWith(302));
+
+      fireEvent.click(screen.getByLabelText('Unsuspend zorro'));
+      await waitFor(() => expect(unsuspendSrsCard).toHaveBeenCalledWith(301));
+    });
+
+    it('displays pace-based session duration estimate on setup when timedReviewsCount30d >= 10', async () => {
+      getSrsStats.mockResolvedValue({
+        ...mockStats,
+        timedReviewsCount30d: 12,
+        avgReviewDurationMs30d: 12_000,
+      });
+
+      renderComponent();
+      await selectSpanish();
+
+      expect(await screen.findByText(/A session of up to 50 cards · ~10 min at your recent pace\./)).toBeInTheDocument();
+    });
+
+    it('ignores Alt+H in Cloze mode while SrsCardInfoModal is open', async () => {
+      const clozeCard = {
+        ...mockCards[0],
+        clozeSentence: 'El ___ duerme.',
+        translation: 'felineSecret'
+      };
+      getSrsDueCards.mockResolvedValue([clozeCard]);
+
+      render(
+        <SettingsContext.Provider
+          value={{
+            settings: { ...mockSettings, srsCardType: 'cloze' },
+            updateSetting: vi.fn(),
+            loadingSettings: false
+          }}
+        >
+          <BrowserRouter>
+            <SrsReview />
+          </BrowserRouter>
+        </SettingsContext.Provider>
+      );
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      expect(await screen.findByTestId('cloze-review-card')).toBeInTheDocument();
+
+      // Open SrsCardInfoModal via the header Card info button
+      fireEvent.click(screen.getByRole('button', { name: 'Card info' }));
+      const dialog = await screen.findByRole('dialog');
+      await within(dialog).findByText('[Hidden until reveal]');
+
+      // Press Alt+H while modal is open — should be ignored
+      fireEvent.keyDown(document.body, { key: 'h', code: 'KeyH', altKey: true, bubbles: true });
+      fireEvent.keyDown(dialog, { key: 'H', code: 'KeyH', altKey: true, bubbles: true });
+
+      const input = screen.getByTestId('cloze-input');
+      expect(input).toHaveValue('');
+      expect(screen.getByTestId('cloze-hint-counter')).toHaveTextContent('Alt+H for hint');
+      const letterSlots = screen.getAllByTestId('cloze-letter-slot');
+      expect(letterSlots.every((slot) => slot.getAttribute('data-revealed') === 'false')).toBe(true);
     });
   });
 });

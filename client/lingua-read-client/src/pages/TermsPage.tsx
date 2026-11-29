@@ -8,6 +8,7 @@ import type { Language } from '../utils/api/languages';
 import type { Word } from '../utils/api/words';
 import TermSentences from '../components/TermSentences';
 import TermSources from '../components/TermSources';
+import SrsCardInfoModal from '../components/srs/SrsCardInfoModal';
 import './TermsPage.css';
 
 const statusLabels: Record<number, string> = {
@@ -28,6 +29,7 @@ const TermsPage = () => {
     const [searchTerm, setSearchTerm] = useState('');
     const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
     const [deletingWordId, setDeletingWordId] = useState<number | null>(null);
+    const [inspectedWordId, setInspectedWordId] = useState<number | null>(null);
     const [showSentences, setShowSentences] = useState(() => localStorage.getItem('termsShowSentences') === 'true');
     const fetchVersion = useRef(0);
 
@@ -602,6 +604,9 @@ const TermsPage = () => {
                                                         {deletingWordId === term.wordId ? <Spinner size="sm" animation="border" /> : <span aria-hidden="true">⋯</span>}
                                                     </Dropdown.Toggle>
                                                     <Dropdown.Menu align="end" popperConfig={{ strategy: 'fixed' }}>
+                                                        <Dropdown.Item as="button"
+                                                            disabled={loading || deletingWordId === term.wordId || importLoading || term.wordId == null}
+                                                            onClick={() => term.wordId != null && setInspectedWordId(term.wordId)}>SRS card info</Dropdown.Item>
                                                         <Dropdown.Item as="button" className="text-danger"
                                                             disabled={loading || deletingWordId === term.wordId || importLoading}
                                                             onClick={() => handleDeleteTerm(term)}>Delete term</Dropdown.Item>
@@ -627,6 +632,12 @@ const TermsPage = () => {
             {!loading && !error && languages.length === 0 && !error && !importLoading && (
                 <Alert variant="warning">No languages found. Please add languages in settings.</Alert>
             )}
+
+            <SrsCardInfoModal
+                wordId={inspectedWordId}
+                show={inspectedWordId != null}
+                onHide={() => setInspectedWordId(null)}
+            />
 
         </Container>
     );

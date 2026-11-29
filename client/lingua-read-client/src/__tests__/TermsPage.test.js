@@ -9,15 +9,26 @@ import {
   getPaginatedWordsByLanguage,
   exportWordsCsv,
   addTermsBatch,
-  deleteWord
+  deleteWord,
+  getSrsCardInfoByWord
 } from '../utils/api';
+
+const { mockGetSrsCardInfoByWord } = vi.hoisted(() => ({
+  mockGetSrsCardInfoByWord: vi.fn()
+}));
+
+vi.mock('../utils/api/srs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getSrsCardInfoByWord: mockGetSrsCardInfoByWord
+}));
 
 vi.mock('../utils/api', () => ({
   getAllLanguages: vi.fn(),
   getPaginatedWordsByLanguage: vi.fn(),
   exportWordsCsv: vi.fn(),
   addTermsBatch: vi.fn(),
-  deleteWord: vi.fn()
+  deleteWord: vi.fn(),
+  getSrsCardInfoByWord: mockGetSrsCardInfoByWord
 }));
 
 vi.mock('file-saver', () => ({
@@ -418,5 +429,44 @@ describe('TermsPage', () => {
     const emptyCell = await screen.findByText('No terms found for the selected criteria.');
     expect(emptyCell).toHaveAttribute('colspan', show ? '7' : '6');
     expect(screen.getByText('Showing 0 to 0 of 0 terms')).toBeInTheDocument();
+  });
+
+  test('opens SrsCardInfoModal from the row actions menu', async () => {
+    localStorage.setItem('lastSelectedLanguage', '1');
+    getSrsCardInfoByWord.mockResolvedValue({
+      srsCardReviewId: 501,
+      wordId: 11,
+      term: 'gato',
+      translation: 'cat',
+      languageId: 1,
+      languageName: 'Spanish',
+      wordStatus: 3,
+      state: 'review',
+      interval: 7,
+      repetitions: 3,
+      lapses: 0,
+      stability: 9.5,
+      difficulty: 4.1,
+      retrievability: 0.94,
+      totalReviewDurationMs: 12000,
+      timedReviewCount: 2,
+      avgReviewDurationMs: 6000,
+      totalLogCount: 0,
+      history: []
+    });
+
+    renderPage();
+    await screen.findByText('gato');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for gato' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SRS card info' }));
+
+    await waitFor(() => expect(getSrsCardInfoByWord).toHaveBeenCalledWith(11));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Card Info')).toBeInTheDocument();
+    expect(await within(dialog).findByRole('heading', { name: 'gato' })).toBeInTheDocument();
+    expect(within(dialog).getByText('cat')).toBeInTheDocument();
+    expect(within(dialog).getByText('9.5 days')).toBeInTheDocument();
   });
 });

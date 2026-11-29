@@ -31,10 +31,102 @@
   color: var(--bs-secondary-color, #6c757d);
 }
 
-/* Forecast bar chart */
+/* Forecast bar chart (pure CSS stacked bars) */
 .srs-forecast-bar {
   transition: height 0.3s ease;
   border-radius: 3px 3px 0 0;
+}
+
+.srs-forecast-bars {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 3px;
+  height: 84px;
+}
+
+.srs-forecast-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.srs-forecast-track {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-height: 0;
+}
+
+.srs-forecast-stack {
+  width: 68%;
+  max-width: 24px;
+  min-height: 4px;
+  display: flex;
+  flex-direction: column-reverse;
+  border-radius: 3px 3px 0 0;
+  overflow: hidden;
+  transition: height 0.3s ease;
+}
+
+.srs-forecast-stack-empty {
+  height: 4px;
+  background-color: var(--theme-border-color, rgba(108, 117, 125, 0.25));
+  opacity: 0.45;
+}
+
+.srs-forecast-seg {
+  width: 100%;
+}
+
+.srs-forecast-seg-learning {
+  background-color: var(--chart-srs-learning, #9a5000);
+}
+
+.srs-forecast-seg-young {
+  background-color: var(--chart-srs-young, #0d7a64);
+}
+
+.srs-forecast-seg-mature {
+  background-color: var(--chart-srs-mature, #167a3f);
+}
+
+.srs-forecast-seg-fallback {
+  background-color: var(--chart-srs-new, var(--bs-primary, #0d6efd));
+  opacity: 0.85;
+}
+
+.srs-forecast-day-label {
+  font-size: 0.65rem;
+  margin-top: 4px;
+}
+
+.srs-forecast-legend {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-size: 0.7rem;
+  margin-top: 0.5rem;
+}
+
+.srs-forecast-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.srs-inspectable-badge {
+  cursor: pointer;
 }
 
 /* Heatmap */

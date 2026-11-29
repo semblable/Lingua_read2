@@ -1,8 +1,8 @@
 import { safeLocalStorageSetItem } from '../utils/storage';
-import { isInteractiveKeyboardTarget } from '../utils/keyboard';
+import { hasModalKeyboardOwner, isInteractiveKeyboardTarget } from '../utils/keyboard';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, Modal } from 'react-bootstrap';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { getAllLanguages, getSrsDueCards, submitSrsReview, getSrsStats, updateUserSettings, undoSrsReview, cancelQueuedSrsReview, getSrsForecast, suspendSrsCard, unsuspendSrsCard, burySrsCard, updateSrsCard, getSrsHeatmap, getSrsAnalytics, getSrsSuspendedCards } from '../utils/api';
 import type { Language } from '../utils/api/languages';
@@ -22,7 +22,10 @@ import {
   type WordStatus
 } from '../types/wordStatus';
 import ClozeReviewCard from '../components/srs/ClozeReviewCard';
+import SrsCardInfoModal from '../components/srs/SrsCardInfoModal';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
+import { useCardReviewTimer } from '../hooks/useCardReviewTimer';
+import { formatDurationMs } from '../utils/srsStatistics';
 import { sentenceContainsTerm, splitSentenceAroundTerm } from '../utils/readerText';
 import './SrsReview.css';
 
@@ -36,6 +39,7 @@ type LastGrade = {
   queue: SessionQueue<DueCard>;
   clientEventId: string;
   logId: number | null; // null while the grade waits in the offline queue
+  durationMs: number;
 };
 
 // Local calendar date as YYYY-MM-DD. (toISOString() would give the UTC date,
@@ -180,11 +184,20 @@ const SrsReview = () => {
   const [sessionStarted, setSessionStarted] = useState(false);
   const [sessionComplete, setSessionComplete] = useState(false);
   const [reviewedCount, setReviewedCount] = useState(0);
+  const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
+  const [presentationId, setPresentationId] = useState(0);
+  const [sessionDurationMs, setSessionDurationMs] = useState(0);
 
   // Loading/error
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const { readDurationMs } = useCardReviewTimer({
+    presentationId,
+    isActive: sessionStarted && !sessionComplete && currentCard != null,
+    isPaused: inspectedCardId != null || showSettingsModal || submitting,
+  });
 
   // Stats
   const [stats, setStats] = useState<SrsStats | null>(null);
@@ -219,7 +232,7 @@ const SrsReview = () => {
       setStats(data);
       const [forecastData, heatmapData, analyticsData, suspendedData] = await Promise.allSettled([
         getSrsForecast(selectedLanguage, 14),
-        getSrsHeatmap(365),
+        getSrsHeatmap(365, selectedLanguage),
         getSrsAnalytics(selectedLanguage),
         getSrsSuspendedCards(selectedLanguage),
       ]);
@@ -356,6 +369,7 @@ const SrsReview = () => {
     setQueue(next ? takeCard(q, next) : q);
     setCurrentCard(next);
     setIsFlipped(false);
+    setPresentationId(id => id + 1);
     if (!next) setSessionComplete(true);
     return next;
   }, [setQueue, setCurrentCard, setIsFlipped, setSessionComplete]);
@@ -370,6 +384,9 @@ const SrsReview = () => {
     setError(null);
     setSessionComplete(false);
     setReviewedCount(0);
+    setSessionDurationMs(0);
+    setInspectedCardId(null);
+    setPresentationId(id => id + 1);
     setLastGrade(null);
     setUndoVisible(false);
 
@@ -419,12 +436,14 @@ const SrsReview = () => {
   const handleGrade = useCallback(async (grade: number) => {
     if (!currentCard || submitting) return;
     if (currentCard.srsCardReviewId == null) return;
+    const durationMs = readDurationMs();
     setSubmitting(true);
     setUndoVisible(false); // Hide any existing undo before submitting new
 
     try {
-      const submitted = await submitSrsReview(currentCard.srsCardReviewId, grade);
+      const submitted = await submitSrsReview(currentCard.srsCardReviewId, grade, { durationMs });
       setReviewedCount(prev => prev + 1);
+      setSessionDurationMs(prev => prev + durationMs);
 
       // A card sent to a (re)learning step comes back later in this session.
       // (A grade queued offline has no server result yet, so its card is done for now.)
@@ -453,6 +472,7 @@ const SrsReview = () => {
         queue,
         clientEventId: submitted.clientEventId,
         logId: submitted.queued ? null : submitted.result.srsReviewLogId ?? null,
+        durationMs,
       });
       setUndoVisible(true);
       setUndoTimer(5);
@@ -463,7 +483,7 @@ const SrsReview = () => {
     } finally {
       setSubmitting(false);
     }
-  }, [currentCard, queue, submitting, loadStats, advance]);
+  }, [currentCard, queue, submitting, loadStats, advance, readDurationMs]);
 
   const handleUndo = async () => {
     if (submitting || !lastGrade) return;
@@ -480,6 +500,7 @@ const SrsReview = () => {
       }
       setUndoVisible(false);
       setReviewedCount(prev => Math.max(0, prev - 1));
+      setSessionDurationMs(prev => Math.max(0, prev - lastGrade.durationMs));
 
       // Put the session back as it was before that grade.
       setQueue(lastGrade.queue);
@@ -487,6 +508,7 @@ const SrsReview = () => {
       setLastGrade(null);
       setSessionComplete(false);
       setIsFlipped(true); // Show back of the card they just undid
+      setPresentationId(id => id + 1);
       loadStats(); // Refresh limits
     } catch (err: unknown) {
       setError(`Failed to undo: ${(err as Error)?.message}`);
@@ -520,7 +542,24 @@ const SrsReview = () => {
     if (!sessionStarted || sessionComplete) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || isInteractiveKeyboardTarget(e.target)) return;
+      if (
+        e.defaultPrevented ||
+        e.repeat ||
+        e.isComposing ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        inspectedCardId != null ||
+        showSettingsModal ||
+        hasModalKeyboardOwner() ||
+        isInteractiveKeyboardTarget(e.target)
+      ) return;
+
+      if ((e.key === 'i' || e.key === 'I') && currentCard?.srsCardReviewId != null) {
+        e.preventDefault();
+        setInspectedCardId(currentCard.srsCardReviewId);
+        return;
+      }
 
       if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
@@ -540,7 +579,7 @@ const SrsReview = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sessionStarted, sessionComplete, isFlipped, handleGrade]);
+  }, [sessionStarted, sessionComplete, isFlipped, handleGrade, inspectedCardId, showSettingsModal, currentCard?.srsCardReviewId]);
 
   const handleLanguageChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const langId = e.target.value;
@@ -550,8 +589,10 @@ const SrsReview = () => {
     setStats(null);
     setStatsLoading(false);
     setForecast([]);
+    setHeatmap([]);
     setAnalytics(null);
     setSuspendedCards([]);
+    setInspectedCardId(null);
     setSessionStarted(false);
     setSessionComplete(false);
     setQueue({ unseen: [], learning: [] });
@@ -701,9 +742,17 @@ const SrsReview = () => {
         {stats && (
           <Card className="mb-3 shadow-sm srs-stats-card">
             <Card.Body className="py-3">
-              <div className="d-flex justify-content-between align-items-center mb-3">
-                <Badge bg="danger" className="srs-streak-badge">Streak: {stats.currentStreak}d ({stats.longestStreak} best)</Badge>
-                <Badge bg="success" className="srs-streak-badge" title="Share of graduated cards you remembered when they came due (last 30 days)">True retention: {stats.retentionRate}%</Badge>
+              <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                <div className="d-flex align-items-center gap-2 flex-wrap">
+                  <Badge bg="danger" className="srs-streak-badge">Streak: {stats.currentStreak}d ({stats.longestStreak} best)</Badge>
+                  <Badge bg="success" className="srs-streak-badge" title="Share of graduated cards you remembered when they came due (last 30 days)">True retention: {stats.retentionRate}%</Badge>
+                </div>
+                <Link
+                  to={`/statistics?tab=srs${selectedLanguage ? `&languageId=${selectedLanguage}` : ''}`}
+                  className="btn btn-outline-primary btn-sm"
+                >
+                  Full SRS Statistics →
+                </Link>
               </div>
               <Row className="text-center g-2 mb-3">
                 <Col>
@@ -760,28 +809,85 @@ const SrsReview = () => {
           </Card>
         )}
 
-        {forecast && forecast.length > 0 && !statsLoading && (
-          <Card className="mb-3 shadow-sm">
-            <Card.Body className="py-2">
-              <small className="text-muted fw-bold mb-2 d-block text-center">Upcoming Reviews (14 Days)</small>
-              <div className="d-flex align-items-end justify-content-between" style={{ height: '80px' }}>
-                {forecast.map((day, idx) => {
-                  const dayCount = day.count ?? 0;
-                  const maxCount = Math.max(...forecast.map(f => f.count ?? 0), 1);
-                  const heightPct = (dayCount / maxCount) * 100;
-                  const dateObj = day.date ? parseLocalDate(day.date) : null;
-                  const dayStr = idx === 0 ? 'Today' : dateObj?.toLocaleDateString(undefined, { weekday: 'short' }) ?? '';
-                  return (
-                    <div key={idx} className="d-flex flex-column align-items-center" style={{ flex: 1 }} title={`${day.date}: ${dayCount} cards`}>
-                      <div className="bg-primary rounded-top" style={{ width: '60%', height: `${Math.max(heightPct, 5)}%`, opacity: dayCount > 0 ? 0.8 : 0.2, minHeight: '4px' }}></div>
-                      <small style={{ fontSize: '0.65rem', marginTop: '4px' }} className="text-muted text-truncate w-100 text-center">{dayStr}</small>
-                    </div>
-                  );
-                })}
-              </div>
-            </Card.Body>
-          </Card>
-        )}
+        {forecast && forecast.length > 0 && !statsLoading && (() => {
+          const maxCount = Math.max(...forecast.map(f => f.count ?? 0), 1);
+          const overdueToday = forecast[0]?.overdueCount ?? 0;
+          const anyBreakdown = forecast.some(
+            f => f.learningCount != null || f.youngCount != null || f.matureCount != null
+          );
+          return (
+            <Card className="mb-3 shadow-sm">
+              <Card.Body className="py-2">
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <small className="text-muted fw-bold">Upcoming Reviews (14 Days)</small>
+                  {overdueToday > 0 && (
+                    <Badge bg="warning" text="dark" title="Cards due before today">
+                      {overdueToday} overdue
+                    </Badge>
+                  )}
+                </div>
+                <div className="srs-forecast-bars">
+                  {forecast.map((day, idx) => {
+                    const dayCount = day.count ?? 0;
+                    const heightPct = dayCount > 0 ? Math.max((dayCount / maxCount) * 100, 6) : 0;
+                    const dateObj = day.date ? parseLocalDate(day.date) : null;
+                    const dayStr = idx === 0 ? 'Today' : dateObj?.toLocaleDateString(undefined, { weekday: 'short' }) ?? '';
+                    const hasBreakdown = day.learningCount != null || day.youngCount != null || day.matureCount != null;
+                    const learning = Math.max(0, day.learningCount ?? 0);
+                    const young = Math.max(0, day.youngCount ?? 0);
+                    const mature = Math.max(0, day.matureCount ?? 0);
+                    const breakdownTotal = learning + young + mature;
+                    const titleText = hasBreakdown
+                      ? `${day.date}: ${dayCount} cards (Learning: ${learning}, Young: ${young}, Mature: ${mature}${idx === 0 && (day.overdueCount ?? 0) > 0 ? `, Overdue: ${day.overdueCount}` : ''})`
+                      : `${day.date}: ${dayCount} cards`;
+                    return (
+                      <div key={day.date ?? idx} className="srs-forecast-col" title={titleText}>
+                        <div className="srs-forecast-track">
+                          {dayCount <= 0 ? (
+                            <div className="srs-forecast-stack srs-forecast-stack-empty" />
+                          ) : hasBreakdown && breakdownTotal > 0 ? (
+                            <div className="srs-forecast-stack" style={{ height: `${heightPct}%` }}>
+                              {mature > 0 && (
+                                <div
+                                  className="srs-forecast-seg srs-forecast-seg-mature"
+                                  style={{ height: `${(mature / breakdownTotal) * 100}%` }}
+                                />
+                              )}
+                              {young > 0 && (
+                                <div
+                                  className="srs-forecast-seg srs-forecast-seg-young"
+                                  style={{ height: `${(young / breakdownTotal) * 100}%` }}
+                                />
+                              )}
+                              {learning > 0 && (
+                                <div
+                                  className="srs-forecast-seg srs-forecast-seg-learning"
+                                  style={{ height: `${(learning / breakdownTotal) * 100}%` }}
+                                />
+                              )}
+                            </div>
+                          ) : (
+                            <div className="srs-forecast-stack" style={{ height: `${heightPct}%` }}>
+                              <div className="srs-forecast-seg srs-forecast-seg-fallback" style={{ height: '100%' }} />
+                            </div>
+                          )}
+                        </div>
+                        <small className="srs-forecast-day-label text-muted text-truncate w-100 text-center">{dayStr}</small>
+                      </div>
+                    );
+                  })}
+                </div>
+                {anyBreakdown && (
+                  <div className="srs-forecast-legend text-muted">
+                    <span><span className="srs-forecast-swatch srs-forecast-seg-learning" />Learning</span>
+                    <span><span className="srs-forecast-swatch srs-forecast-seg-young" />Young</span>
+                    <span><span className="srs-forecast-swatch srs-forecast-seg-mature" />Mature</span>
+                  </div>
+                )}
+              </Card.Body>
+            </Card>
+          );
+        })()}
 
         {/* Heatmap Calendar */}
         {heatmap && heatmap.length > 0 && !statsLoading && (
@@ -863,47 +969,73 @@ const SrsReview = () => {
                     key={lc.srsCardReviewId}
                     bg="warning"
                     text="dark"
-                    className="d-flex align-items-center gap-1"
+                    className="d-inline-flex align-items-center gap-1"
                     style={{ fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
-                    title={`${lc.translation} — ${lc.lapseCount} lapses${lc.difficulty != null ? `, difficulty ${lc.difficulty.toFixed(1)}/10` : ''}${lc.isSuspended ? ' (suspended)' : ''}`}
                   >
-                    {lc.term} <span className="opacity-75">({lc.lapseCount}x{lc.isSuspended ? ', suspended' : ''})</span>
-                    {lc.isSuspended ? (
+                    {lc.srsCardReviewId != null ? (
+                      <button
+                        type="button"
+                        className="btn btn-link btn-sm p-0 border-0 bg-transparent text-reset text-decoration-none fw-semibold srs-inspectable-badge"
+                        style={{ fontSize: 'inherit', lineHeight: 'inherit', minHeight: 'auto' }}
+                        title={`${lc.translation} — ${lc.lapseCount} lapses${lc.difficulty != null ? `, difficulty ${lc.difficulty.toFixed(1)}/10` : ''}${lc.isSuspended ? ' (suspended)' : ''}`}
+                        onClick={() => setInspectedCardId(lc.srsCardReviewId!)}
+                      >
+                        {lc.term}{' '}
+                        <span className="opacity-75">
+                          ({lc.lapseCount}x{lc.isSuspended ? ', suspended' : ''})
+                        </span>
+                      </button>
+                    ) : (
                       <span
-                        role="button"
+                        title={`${lc.translation} — ${lc.lapseCount} lapses${lc.difficulty != null ? `, difficulty ${lc.difficulty.toFixed(1)}/10` : ''}${lc.isSuspended ? ' (suspended)' : ''}`}
+                      >
+                        {lc.term}{' '}
+                        <span className="opacity-75">
+                          ({lc.lapseCount}x{lc.isSuspended ? ', suspended' : ''})
+                        </span>
+                      </span>
+                    )}
+                    {lc.isSuspended ? (
+                      <button
+                        type="button"
                         title="Unsuspend: back into review"
                         aria-label={`Unsuspend ${lc.term}`}
-                        className="ms-1 opacity-50"
-                        style={{ cursor: 'pointer', fontSize: '0.7rem' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
+                        className="btn btn-link btn-sm p-0 border-0 bg-transparent text-reset text-decoration-none ms-1"
+                        style={{ fontSize: '0.75rem', lineHeight: 1, minHeight: 'auto' }}
+                        onClick={() => {
                           if (lc.srsCardReviewId != null) handleUnsuspend(lc.srsCardReviewId);
                         }}
-                      >▶</span>
+                      >
+                        ▶
+                      </button>
                     ) : (
                       <>
-                        <span
-                          role="button"
+                        <button
+                          type="button"
                           title="Bury until tomorrow"
-                          className="ms-1 opacity-50"
-                          style={{ cursor: 'pointer', fontSize: '0.7rem' }}
-                          onClick={async (e) => {
-                            e.stopPropagation();
+                          aria-label={`Bury ${lc.term}`}
+                          className="btn btn-link btn-sm p-0 border-0 bg-transparent text-reset text-decoration-none ms-1"
+                          style={{ fontSize: '0.75rem', lineHeight: 1, minHeight: 'auto' }}
+                          onClick={async () => {
                             try { if (lc.srsCardReviewId != null) { await burySrsCard(lc.srsCardReviewId); loadStats(); } }
                             catch (err: unknown) { setError(`Failed to bury: ${(err as Error)?.message}`); }
                           }}
-                        >⏸</span>
-                        <span
-                          role="button"
+                        >
+                          ⏸
+                        </button>
+                        <button
+                          type="button"
                           title="Suspend card"
-                          className="opacity-50"
-                          style={{ cursor: 'pointer', fontSize: '0.7rem' }}
-                          onClick={async (e) => {
-                            e.stopPropagation();
+                          aria-label={`Suspend ${lc.term}`}
+                          className="btn btn-link btn-sm p-0 border-0 bg-transparent text-reset text-decoration-none"
+                          style={{ fontSize: '0.75rem', lineHeight: 1, minHeight: 'auto' }}
+                          onClick={async () => {
                             try { if (lc.srsCardReviewId != null) { await suspendSrsCard(lc.srsCardReviewId); loadStats(); } }
                             catch (err: unknown) { setError(`Failed to suspend: ${(err as Error)?.message}`); }
                           }}
-                        >⛔</span>
+                        >
+                          ⛔
+                        </button>
                       </>
                     )}
                   </Badge>
@@ -926,20 +1058,40 @@ const SrsReview = () => {
                   <Badge
                     key={sc.srsCardReviewId}
                     bg="secondary"
-                    className="d-flex align-items-center gap-1"
+                    className="d-inline-flex align-items-center gap-1"
                     style={{ fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
-                    title={`${sc.translation}${sc.suspendReason === 'leech' ? ` — leech, ${sc.lapses} lapses` : ''}`}
                   >
-                    {sc.term}
-                    {sc.suspendReason === 'leech' && <span className="opacity-75">(leech)</span>}
-                    <span
-                      role="button"
+                    {sc.srsCardReviewId != null ? (
+                      <button
+                        type="button"
+                        className="btn btn-link btn-sm p-0 border-0 bg-transparent text-reset text-decoration-none fw-semibold srs-inspectable-badge"
+                        style={{ fontSize: 'inherit', lineHeight: 'inherit', minHeight: 'auto' }}
+                        title={`${sc.translation}${sc.suspendReason === 'leech' ? ` — leech, ${sc.lapses} lapses` : ''}`}
+                        onClick={() => setInspectedCardId(sc.srsCardReviewId!)}
+                      >
+                        {sc.term}
+                        {sc.suspendReason === 'leech' && <span className="opacity-75"> (leech)</span>}
+                      </button>
+                    ) : (
+                      <span
+                        title={`${sc.translation}${sc.suspendReason === 'leech' ? ` — leech, ${sc.lapses} lapses` : ''}`}
+                      >
+                        {sc.term}
+                        {sc.suspendReason === 'leech' && <span className="opacity-75"> (leech)</span>}
+                      </span>
+                    )}
+                    <button
+                      type="button"
                       title="Unsuspend: back into review"
                       aria-label={`Unsuspend ${sc.term}`}
-                      className="ms-1 opacity-75"
-                      style={{ cursor: 'pointer', fontSize: '0.7rem' }}
-                      onClick={() => { if (sc.srsCardReviewId != null) handleUnsuspend(sc.srsCardReviewId); }}
-                    >▶</span>
+                      className="btn btn-link btn-sm p-0 border-0 bg-transparent text-reset text-decoration-none ms-1"
+                      style={{ fontSize: '0.75rem', lineHeight: 1, minHeight: 'auto' }}
+                      onClick={() => {
+                        if (sc.srsCardReviewId != null) handleUnsuspend(sc.srsCardReviewId);
+                      }}
+                    >
+                      ▶
+                    </button>
                   </Badge>
                 ))}
               </div>
@@ -951,7 +1103,24 @@ const SrsReview = () => {
 
         <Card className="shadow-sm srs-setup-card">
           <Card.Body>
-            <p className="text-muted small">A session of up to {sessionLimit} cards · about {Math.max(1, Math.round(sessionLimit / 4))} minutes. Learning cards may repeat.</p>
+            {(() => {
+              const hasRecentPace =
+                (stats?.timedReviewsCount30d ?? 0) >= 10 &&
+                stats?.avgReviewDurationMs30d != null &&
+                stats.avgReviewDurationMs30d > 0;
+              const estimatedMinutes = hasRecentPace
+                ? Math.max(1, Math.round((sessionLimit * stats!.avgReviewDurationMs30d!) / 60_000))
+                : Math.max(1, Math.round(sessionLimit / 4));
+              return (
+                <p className="text-muted small">
+                  A session of up to {sessionLimit} cards ·{' '}
+                  {hasRecentPace
+                    ? `~${estimatedMinutes} min at your recent pace`
+                    : `about ${estimatedMinutes} minutes`}
+                  . Learning cards may repeat.
+                </p>
+              );
+            })()}
             <Form.Group className="mb-3" controlId="srs-review-language">
               <div className="d-flex align-items-center justify-content-between mb-1">
                 <Form.Label className="mb-0">Language</Form.Label>
@@ -1305,6 +1474,13 @@ const SrsReview = () => {
             <Button variant="primary" onClick={handleSaveSettings}>Save Changes</Button>
           </Modal.Footer>
         </Modal>
+
+        <SrsCardInfoModal
+          cardId={inspectedCardId}
+          hideAnswer={sessionStarted && !sessionComplete && inspectedCardId === currentCard?.srsCardReviewId && !isFlipped}
+          show={inspectedCardId != null}
+          onHide={() => setInspectedCardId(null)}
+        />
       </Container>
     );
   }
@@ -1332,6 +1508,7 @@ const SrsReview = () => {
             <h3 className="mb-2">Session Complete</h3>
             <p className="text-muted mb-4">
               You reviewed <strong>{reviewedCount}</strong> card{reviewedCount !== 1 ? 's' : ''}
+              {sessionDurationMs > 0 && <> in <strong>{formatDurationMs(sessionDurationMs)}</strong></>}
             </p>
             {reviewedCount === 0 && hasFilterActive && remainingDueToday > 0 && (
               <Alert variant="secondary" className="mb-3 text-start py-2 small">
@@ -1410,6 +1587,7 @@ const SrsReview = () => {
           variant="outline-secondary"
           size="sm"
           onClick={() => {
+            setInspectedCardId(null);
             setSessionStarted(false);
             setSessionComplete(false);
             loadStats();
@@ -1465,6 +1643,16 @@ const SrsReview = () => {
                 </Button>
                 <Button variant="outline-secondary" size="sm" className="py-0 px-1" onClick={() => currentCard.srsCardReviewId != null && handleBury(currentCard.srsCardReviewId)} title="Bury until tomorrow">
                   ⬇
+                </Button>
+                <Button
+                  variant="outline-secondary"
+                  size="sm"
+                  className="py-0 px-1"
+                  onClick={() => currentCard.srsCardReviewId != null && setInspectedCardId(currentCard.srsCardReviewId)}
+                  title="Card info (I)"
+                  aria-label="Card info"
+                >
+                  ℹ️
                 </Button>
                 <small className="text-muted ms-1">
                   {(currentCard.unknownWordsInPhrase ?? 0) > 0 &&
@@ -1588,6 +1776,13 @@ const SrsReview = () => {
           </Card.Body>
         </Card>
       )}
+
+      <SrsCardInfoModal
+        cardId={inspectedCardId}
+        hideAnswer={sessionStarted && !sessionComplete && inspectedCardId === currentCard?.srsCardReviewId && !isFlipped}
+        show={inspectedCardId != null}
+        onHide={() => setInspectedCardId(null)}
+      />
     </Container>
   );
 };

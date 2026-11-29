@@ -3,6 +3,7 @@ using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
+using LinguaReadApi.Services.Srs;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using Xunit;
 
@@ -441,6 +443,7 @@ public class PostgresStudyActivityTests
         Assert.Null(await c.Words.Select(w => w.LastManualStatusAt).SingleAsync());
         Assert.Null(await c.SrsReviewLogs.Select(l => l.WordStatusIntentAt).SingleAsync());
         Assert.Null(await c.SrsReviewLogs.Select(l => l.StudyDay).SingleAsync());
+        Assert.Null(await c.SrsReviewLogs.Select(l => l.DurationMs).SingleAsync());
         Assert.Empty(await c.SrsDeckStudyEntries.ToListAsync());
         Assert.Empty(await c.SrsDeckSettings.ToListAsync());
         Assert.Empty(await c.LessonStudyEvents.ToListAsync());
@@ -489,6 +492,9 @@ public class PostgresStudyActivityTests
         {
             var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(before));
             Assert.Contains("SRS deck settings or study history exist", error.MessageText);
+            // Re-apply newer additive migrations (such as AddSrsReviewDurationMs) whose Down()
+            // committed before AddSrsDeckSettings.Down() threw, so the DB matches the EF model.
+            await migrator.MigrateAsync();
         }
 
         var deck = new SrsDeckSettings { UserId = UserId, LanguageId = 1, MaxNewCards = 5 };
@@ -510,6 +516,217 @@ public class PostgresStudyActivityTests
         await c.SaveChangesAsync();
         await AssertDowngradeRefused();
         Assert.Single(await c.SrsDeckStudyEntries.ToListAsync());
+    }
+
+    [PostgresStudyFact]
+    public async Task AddSrsReviewDurationMs_DropsEmptyColumn_AndRefusesToDropNonNullDurationMs()
+    {
+        await using var db = await Database.Create(createTables: false);
+        await using var c = db.Context();
+        var migrator = c.GetService<IMigrator>();
+        const string before = "20261122143221_AddSrsDeckSettings";
+        await migrator.MigrateAsync(before);
+        await Seed(c);
+        var card = new SrsCardReview { UserId = UserId, WordId = 1 };
+        c.SrsCardReviews.Add(card);
+        await c.SaveChangesAsync();
+        var now = DateTime.UtcNow;
+        await c.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "SrsReviewLogs" ("SrsCardReviewId", "UserId", "Grade", "Kind", "ReviewedAt", "OldInterval", "OldRepetitions", "OldNextReviewAt", "OldIsLearning", "OldCurrentLearningStepIndex", "OldHasEverGraduated", "OldLapses")
+            VALUES ({card.SrsCardReviewId}, {UserId}, 2, 1, {now}, 0, 0, {now}, FALSE, 0, FALSE, 0)
+            """);
+
+        await migrator.MigrateAsync();
+        Assert.Null(await c.SrsReviewLogs.Select(l => l.DurationMs).SingleAsync());
+
+        // Empty DurationMs column can be dropped cleanly on downgrade.
+        await migrator.MigrateAsync(before);
+
+        await migrator.MigrateAsync();
+        var log = await c.SrsReviewLogs.SingleAsync();
+        log.DurationMs = 4200;
+        await c.SaveChangesAsync();
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(before));
+        Assert.Contains("SRS review duration data exists", error.MessageText);
+        c.ChangeTracker.Clear();
+        Assert.Equal(4200, await c.SrsReviewLogs.Select(l => l.DurationMs).SingleAsync());
+    }
+
+    [PostgresStudyFact]
+    public async Task SrsAnalyticsService_ExecutesCleanlyOnPostgres_IncludingLegacyNullSuspendReasonAndSimulator()
+    {
+        await using var db = await Database.Create();
+        await using var c = db.Context();
+        var now = new DateTime(2026, 11, 29, 10, 0, 0, DateTimeKind.Utc);
+        var clock = new FakeTimeProvider(new DateTimeOffset(now));
+        var today = DateOnly.FromDateTime(now);
+
+        c.UserSettings.Add(new UserSettings
+        {
+            UserId = UserId,
+            SrsDesiredRetention = 0.90,
+            SrsLeechThreshold = 8,
+            SrsDayStartHour = 4,
+        });
+        c.Words.AddRange(
+            new Word
+            {
+                WordId = 2, UserId = UserId, LanguageId = 1, Term = "legacy-manual", Status = 2,
+                Translation = new WordTranslation { WordId = 2, Translation = "legacy" }
+            },
+            new Word
+            {
+                WordId = 3, UserId = UserId, LanguageId = 1, Term = "buried-term", Status = 2,
+                Translation = new WordTranslation { WordId = 3, Translation = "buried" }
+            },
+            new Word
+            {
+                WordId = 4, UserId = UserId, LanguageId = 1, Term = "ignored-manual", Status = SrsCardLifecycle.StatusIgnored,
+                Translation = new WordTranslation { WordId = 4, Translation = "ignored" }
+            },
+            new Word
+            {
+                WordId = 5, UserId = UserId, LanguageId = 1, Term = "mature-leech", Status = 4,
+                Translation = new WordTranslation { WordId = 5, Translation = "leech" }
+            });
+
+        var activeCard = new SrsCardReview
+        {
+            UserId = UserId,
+            WordId = 1,
+            HasEverGraduated = true,
+            Interval = 5,
+            Stability = 5.0,
+            Difficulty = 4.5,
+            LastReviewedAt = now.AddDays(-1),
+            NextReviewAt = now,
+            CreatedAt = now.AddDays(-10),
+        };
+        var legacySuspendedCard = new SrsCardReview
+        {
+            UserId = UserId,
+            WordId = 2,
+            IsSuspended = true,
+            SuspendReason = null,
+            CreatedAt = now.AddDays(-20),
+        };
+        var buriedCard = new SrsCardReview
+        {
+            UserId = UserId,
+            WordId = 3,
+            HasEverGraduated = true,
+            Interval = 8,
+            Stability = 8.0,
+            Difficulty = 5.0,
+            LastReviewedAt = now.AddDays(-2),
+            NextReviewAt = now,
+            BuriedUntil = now.AddDays(1),
+            CreatedAt = now.AddDays(-15),
+        };
+        var ignoredCard = new SrsCardReview
+        {
+            UserId = UserId,
+            WordId = 4,
+            IsSuspended = true,
+            SuspendReason = SrsSuspendReasons.Manual,
+            CreatedAt = now.AddDays(-12),
+        };
+        var leechCard = new SrsCardReview
+        {
+            UserId = UserId,
+            WordId = 5,
+            HasEverGraduated = true,
+            Interval = 30,
+            Stability = 30.0,
+            Difficulty = 6.0,
+            Lapses = 6,
+            LastReviewedAt = now.AddDays(-3),
+            NextReviewAt = now.AddDays(27),
+            CreatedAt = now.AddDays(-40),
+        };
+        c.SrsCardReviews.AddRange(activeCard, legacySuspendedCard, buriedCard, ignoredCard, leechCard);
+        await c.SaveChangesAsync();
+
+        c.SrsReviewLogs.AddRange(
+            new SrsReviewLog
+            {
+                UserId = UserId,
+                SrsCardReviewId = activeCard.SrsCardReviewId,
+                Grade = 2,
+                Kind = (int)SrsReviewKind.Review,
+                ReviewedAt = now,
+                StudyDay = today,
+                OldInterval = 3,
+                NewInterval = 5,
+                DurationMs = 3000,
+            },
+            new SrsReviewLog
+            {
+                UserId = UserId,
+                SrsCardReviewId = leechCard.SrsCardReviewId,
+                Grade = 2,
+                Kind = (int)SrsReviewKind.Learn,
+                ReviewedAt = now.AddDays(-1),
+                StudyDay = today.AddDays(-1),
+                OldIsLearning = false,
+                OldLastReviewedAt = null,
+                DurationMs = null,
+            },
+            new SrsReviewLog
+            {
+                UserId = UserId,
+                SrsCardReviewId = leechCard.SrsCardReviewId,
+                Grade = 2,
+                Kind = (int)SrsReviewKind.Reading,
+                ReviewedAt = now,
+                StudyDay = null,
+                OldInterval = 20,
+                NewInterval = 30,
+                DurationMs = null,
+            });
+        await c.SaveChangesAsync();
+        c.ChangeTracker.Clear();
+
+        var analytics = new SrsAnalyticsService(c, clock);
+
+        var supplement = await analytics.GetStatsSupplementAsync(UserId, languageId: 1);
+        Assert.Equal(1, supplement.SuspendedCards);
+        Assert.Equal(1, supplement.StatusSuspendedCards);
+        Assert.Equal(1, supplement.BuriedCards);
+        Assert.Equal(1, supplement.ReviewsTodayCount);
+        Assert.Equal(3000, supplement.TodayDurationMs);
+        Assert.Equal(1, supplement.TodayTimedReviewsCount);
+
+        var detailed = await analytics.GetDetailedStatsAsync(UserId, languageId: 1, range: "1m");
+        Assert.Equal(5, detailed.CardCounts.TotalAll);
+        Assert.Equal(1, detailed.CardCounts.SuspendedManual);
+        Assert.Equal(1, detailed.CardCounts.SuspendedByStatus);
+        Assert.Equal(1, detailed.CardCounts.Buried);
+        Assert.Equal(1, detailed.Today.ReviewsCount);
+        Assert.Equal(1, detailed.ReviewsHistory.Buckets[^1].ReadingCredit);
+        Assert.Contains(detailed.Leeches, l => l.SrsCardReviewId == leechCard.SrsCardReviewId);
+
+        var cardInfo = await analytics.GetCardInfoAsync(UserId, cardId: activeCard.SrsCardReviewId);
+        Assert.NotNull(cardInfo);
+        Assert.Equal(3000, cardInfo!.TotalReviewDurationMs);
+        Assert.Equal(1, cardInfo.TimedReviewCount);
+
+        var forecast = await analytics.GetForecastAsync(UserId, languageId: 1, days: 7);
+        Assert.Equal(7, forecast.Days.Count);
+        Assert.Equal(1, forecast.Days[0].Count);
+        Assert.Equal(1, forecast.Days[1].Count);
+
+        var sim = await analytics.SimulateWorkloadAsync(UserId, new SrsSimulationRequestDto
+        {
+            LanguageId = 1,
+            Days = 14,
+            NewCardsPerDay = 5,
+            MaxReviewsPerDay = 50,
+            IncludeTradeoffCurve = true,
+        });
+        Assert.Equal(14, sim.DailyProjection.Count);
+        Assert.Equal(5, sim.TradeoffCurve?.Count);
     }
 
     private static string Revision => LessonStudyActivity.Revision("one two. one!", 1, null);
@@ -565,7 +782,7 @@ public class PostgresStudyActivityTests
         c.ChangeTracker.Clear();
         var words = await c.Words.Select(w => new { w.WordId, w.UserId, w.LanguageId, w.Term, w.Status, w.CreatedAt }).ToArrayAsync();
         var reviewLogs = await c.Database.SqlQueryRaw<string>("""
-            SELECT (to_jsonb(log) - 'WordStatusIntentAt' - 'StudyDay')::text AS "Value"
+            SELECT (to_jsonb(log) - 'WordStatusIntentAt' - 'StudyDay' - 'DurationMs')::text AS "Value"
             FROM "SrsReviewLogs" log ORDER BY "SrsReviewLogId"
             """).ToArrayAsync();
         Array[] rows = [await c.WordTranslations.ToArrayAsync(), await c.SrsPhrases.ToArrayAsync(),

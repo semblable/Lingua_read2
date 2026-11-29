@@ -1,3 +1,4 @@
+using System.Threading;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -30,16 +31,19 @@ namespace LinguaReadApi.Controllers
         // Controls whether cloze and mixed review modes populate ClozeSentence on due cards.
         private static readonly bool ClozeReviewEnabled = true;
         private const int ReviewSaveAttempts = 3;
+        private static readonly SemaphoreSlim SimulationGate = new(2, 2);
         private readonly AppDbContext _context;
         private readonly IStoryGenerationServiceFactory _storyGenerationServiceFactory;
         private readonly TimeProvider _clock;
+        private readonly SrsAnalyticsService _analytics;
 
         public SrsController(AppDbContext context, IStoryGenerationServiceFactory storyGenerationServiceFactory,
-            TimeProvider? clock = null)
+            TimeProvider? clock = null, SrsAnalyticsService? analyticsService = null)
         {
             _context = context;
             _storyGenerationServiceFactory = storyGenerationServiceFactory;
             _clock = clock ?? TimeProvider.System;
+            _analytics = analyticsService ?? new SrsAnalyticsService(context, _clock);
         }
 
         private DateTime UtcNow => _clock.GetUtcNow().UtcDateTime;
@@ -351,6 +355,7 @@ namespace LinguaReadApi.Controllers
             var reviewLog = NewReviewLog(userId, card, dto.Grade, reviewedAt, outcome);
             reviewLog.ClientEventId = string.IsNullOrEmpty(dto.ClientEventId) ? null : dto.ClientEventId;
             reviewLog.StudyDay = studyDay;
+            reviewLog.DurationMs = dto.DurationMs is >= 0 ? Math.Clamp(dto.DurationMs.Value, 0, 60_000) : null;
             if (before.State is SrsCardState.New or SrsCardState.Review &&
                 !await ReviewedOnStudyDayAsync(card, studyDay, day.Options))
             {
@@ -593,57 +598,21 @@ namespace LinguaReadApi.Controllers
         public async Task<ActionResult<List<SrsForecastDto>>> GetForecast(
             [FromQuery] int? languageId = null,
             [FromQuery] int days = 14,
-            [FromQuery] int timezoneOffsetMinutes = 0)
+            [FromQuery] int timezoneOffsetMinutes = 0,
+            CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
-            var now = UtcNow;
-            days = Math.Clamp(days, 1, 366);
-
-            var settings = await _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == userId);
-            var day = DayContext(settings, timezoneOffsetMinutes, now);
-            var end = SrsDay.DayStartUtc(day.Today.AddDays(days), day.Options.TimezoneOffsetMinutes, day.Options.DayStartHour);
-
-            // Future Due projects scheduled reviews and (re)learning cards only — untouched new cards
-            // are not scheduled yet and would flatten the 14-day chart onto Today.
-            var query = _context.SrsCardReviews
-                .AsNoTracking()
-                .Where(scr => scr.UserId == userId
-                           && !scr.IsSuspended
-                           && (scr.IsLearning || scr.LastReviewedAt != null)
-                           && scr.NextReviewAt < end);
-
-            if (languageId.HasValue)
+            var result = await _analytics.GetForecastAsync(userId, languageId, days, timezoneOffsetMinutes, cancellationToken);
+            return result.Days.Select(p => new SrsForecastDto
             {
-                query = query.Where(scr => scr.Word.LanguageId == languageId.Value);
-            }
-
-            var scheduledCards = await query
-                .Select(scr => new { scr.NextReviewAt, scr.BuriedUntil })
-                .ToListAsync();
-
-            // Group by user day in memory; past-due cards land on today, and buried cards
-            // shift onto the day they unbury (dropped if unburied past the forecast horizon).
-            var countsByDay = scheduledCards
-                .Select(c => c.BuriedUntil is { } buried && buried > now && buried > c.NextReviewAt ? buried : c.NextReviewAt)
-                .Where(t => t < end)
-                .Select(t => SrsDay.UserDay(t, day.Options.TimezoneOffsetMinutes, day.Options.DayStartHour))
-                .Select(d => d < day.Today ? day.Today : d)
-                .GroupBy(d => d)
-                .ToDictionary(g => g.Key, g => g.Count());
-
-            // Fill empty days for charting consistency
-            var forecastList = new List<SrsForecastDto>();
-            for (int i = 0; i < days; i++)
-            {
-                var date = day.Today.AddDays(i);
-                forecastList.Add(new SrsForecastDto
-                {
-                    Date = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    Count = countsByDay.GetValueOrDefault(date),
-                });
-            }
-
-            return forecastList;
+                Date = p.Date,
+                Count = p.Count,
+                OverdueCount = p.OverdueCount,
+                LearningCount = p.LearningCount,
+                YoungCount = p.YoungCount,
+                MatureCount = p.MatureCount,
+                CumulativeCount = p.CumulativeCount,
+            }).ToList();
         }
 
         // GET: api/srs/phrases/5
@@ -690,13 +659,14 @@ namespace LinguaReadApi.Controllers
         [HttpGet("stats")]
         public async Task<ActionResult<SrsStatsDto>> GetStats(
             [FromQuery] int? languageId = null,
-            [FromQuery] int timezoneOffsetMinutes = 0)
+            [FromQuery] int timezoneOffsetMinutes = 0,
+            CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
             var now = UtcNow;
 
             // Fetch settings for limit info, streak and the user's day boundary
-            var settings = await _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == userId);
+            var settings = await _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
             var day = DayContext(settings, timezoneOffsetMinutes, now);
 
             var cardQuery = AvailableCards(userId, now, languageId);
@@ -714,7 +684,7 @@ namespace LinguaReadApi.Controllers
                         card.Interval >= SrsSchedulerSettings.MatureIntervalDays),
                     ReviewedToday = g.Count(card => card.LastReviewedAt >= day.TodayStartUtc)
                 })
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
 
             var budgetsByDeck = await LoadDeckBudgetsAsync(userId, languageId, settings, day,
                 cardQuery.Where(IsDue(now, day.TomorrowStartUtc)), cardCounts.Select(c => c.LanguageId));
@@ -727,7 +697,7 @@ namespace LinguaReadApi.Controllers
 
             var totalPhrases = await _context.SrsPhrases
                 .AsNoTracking()
-                .CountAsync(sp => sp.UserId == userId);
+                .CountAsync(sp => sp.UserId == userId, cancellationToken);
 
             // True retention (last 30 days): how often graduated cards were remembered when
             // they came due. Learning steps and reading credit are left out, and Hard counts
@@ -741,10 +711,13 @@ namespace LinguaReadApi.Controllers
             var recent = await reviewLogs
                 .GroupBy(log => 1)
                 .Select(g => new { Total = g.Count(), Passed = g.Count(log => log.Grade >= 1) })
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(cancellationToken);
             double retentionRate = recent is { Total: > 0 }
                 ? Math.Round((double)recent.Passed / recent.Total * 100, 1)
                 : 0;
+
+            var supplement = await _analytics.GetStatsSupplementAsync(
+                userId, languageId, timezoneOffsetMinutes, cancellationToken, settings, now);
 
             return new SrsStatsDto
             {
@@ -771,7 +744,16 @@ namespace LinguaReadApi.Controllers
                     lastStudyDay >= day.Today.AddDays(-1)
                     ? settings?.SrsCurrentStreak ?? 0 : 0,
                 LongestStreak = settings?.SrsLongestStreak ?? 0,
-                RetentionRate = retentionRate
+                RetentionRate = retentionRate,
+                SuspendedCards = supplement.SuspendedCards,
+                StatusSuspendedCards = supplement.StatusSuspendedCards,
+                BuriedCards = supplement.BuriedCards,
+                DesiredRetention = day.Options.DesiredRetention,
+                ReviewsTodayCount = supplement.ReviewsTodayCount,
+                TodayDurationMs = supplement.TodayDurationMs,
+                TodayTimedReviewsCount = supplement.TodayTimedReviewsCount,
+                AvgReviewDurationMs30d = supplement.AvgReviewDurationMs30d,
+                TimedReviewsCount30d = supplement.TimedReviewsCount30d,
             };
         }
 
@@ -873,29 +855,71 @@ namespace LinguaReadApi.Controllers
             return Ok(new { card.Flag, card.Tags });
         }
 
-        // GET: api/srs/heatmap?days=365&timezoneOffsetMinutes=120
+        // GET: api/srs/heatmap?days=365&languageId=1&year=2026&timezoneOffsetMinutes=120
         [HttpGet("heatmap")]
         public async Task<ActionResult<List<SrsHeatmapDto>>> GetHeatmap(
             [FromQuery] int days = 365,
-            [FromQuery] int timezoneOffsetMinutes = 0)
+            [FromQuery] int? languageId = null,
+            [FromQuery] int? year = null,
+            [FromQuery] int timezoneOffsetMinutes = 0,
+            CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
             days = Math.Clamp(days, 1, 731);
-            var settings = await _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == userId);
+            var settings = await _context.UserSettings.AsNoTracking()
+                .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
             var day = DayContext(settings, timezoneOffsetMinutes, UtcNow);
             var tz = day.Options.TimezoneOffsetMinutes;
             var dayStart = day.Options.DayStartHour;
-            var startDate = SrsDay.DayStartUtc(day.Today.AddDays(-days), tz, dayStart);
 
-            var reviewTimes = await _context.SrsReviewLogs
+            DateOnly startDay;
+            DateOnly? endDay = null;
+            DateTime startUtc;
+            DateTime? endUtc = null;
+            if (year.HasValue)
+            {
+                int clampedYear = Math.Clamp(year.Value, 1970, 2100);
+                startDay = new DateOnly(clampedYear, 1, 1);
+                endDay = new DateOnly(clampedYear, 12, 31);
+                startUtc = SrsDay.DayStartUtc(startDay, tz, dayStart);
+                endUtc = SrsDay.DayStartUtc(endDay.Value.AddDays(1), tz, dayStart);
+            }
+            else
+            {
+                startDay = day.Today.AddDays(-days);
+                startUtc = SrsDay.DayStartUtc(startDay, tz, dayStart);
+            }
+
+            var logQuery = _context.SrsReviewLogs
                 .AsNoTracking()
-                .Where(log => log.UserId == userId && log.ReviewedAt >= startDate && log.Kind != (int)SrsReviewKind.Reading)
-                .Select(log => log.ReviewedAt)
-                .ToListAsync();
+                .Where(log => log.UserId == userId && log.Kind != (int)SrsReviewKind.Reading);
+            if (languageId.HasValue)
+                logQuery = logQuery.Where(log => log.SrsCardReview.Word.LanguageId == languageId.Value);
 
-            // Keyed by user day, so the client can match cells on its local calendar date.
-            var grouped = reviewTimes
-                .GroupBy(t => SrsDay.UserDay(t, tz, dayStart))
+            if (endDay.HasValue && endUtc.HasValue)
+            {
+                var windowEndDay = endDay.Value;
+                var windowEndUtc = endUtc.Value;
+                logQuery = logQuery.Where(log =>
+                    (log.StudyDay != null && log.StudyDay >= startDay && log.StudyDay <= windowEndDay)
+                    || (log.StudyDay == null && log.ReviewedAt >= startUtc && log.ReviewedAt < windowEndUtc));
+            }
+            else
+            {
+                logQuery = logQuery.Where(log =>
+                    (log.StudyDay != null && log.StudyDay >= startDay)
+                    || (log.StudyDay == null && log.ReviewedAt >= startUtc));
+            }
+
+            var reviewRows = await logQuery
+                .Select(log => new { log.StudyDay, log.ReviewedAt })
+                .ToListAsync(cancellationToken);
+
+            // Keyed by user day (StudyDay when stamped, otherwise derived from ReviewedAt).
+            var grouped = reviewRows
+                .Select(r => r.StudyDay ?? SrsDay.UserDay(r.ReviewedAt, tz, dayStart))
+                .Where(d => d >= startDay && (!endDay.HasValue || d <= endDay.Value))
+                .GroupBy(d => d)
                 .OrderBy(g => g.Key)
                 .Select(g => new SrsHeatmapDto
                 {
@@ -905,6 +929,79 @@ namespace LinguaReadApi.Controllers
                 .ToList();
 
             return grouped;
+        }
+
+        // GET: api/srs/stats/detailed?languageId=1&range=1m&heatmapYear=2026&timezoneOffsetMinutes=120
+        [HttpGet("stats/detailed")]
+        public async Task<ActionResult<SrsDetailedStatsDto>> GetDetailedStats(
+            [FromQuery] int? languageId = null,
+            [FromQuery] string range = "1m",
+            [FromQuery] int? heatmapYear = null,
+            [FromQuery] int timezoneOffsetMinutes = 0,
+            CancellationToken cancellationToken = default)
+        {
+            var userId = GetUserId();
+            int? clampedHeatmapYear = heatmapYear is { } y ? Math.Clamp(y, 1970, 2100) : null;
+            var detailed = await _analytics.GetDetailedStatsAsync(
+                userId, languageId, range, clampedHeatmapYear, timezoneOffsetMinutes, cancellationToken);
+            return Ok(detailed);
+        }
+
+        // GET: api/srs/cards/{cardId}/info?timezoneOffsetMinutes=120
+        [HttpGet("cards/{cardId}/info")]
+        public async Task<ActionResult<SrsCardInfoDto>> GetCardInfo(
+            int cardId,
+            [FromQuery] int timezoneOffsetMinutes = 0,
+            CancellationToken cancellationToken = default)
+        {
+            var userId = GetUserId();
+            var info = await _analytics.GetCardInfoAsync(userId, cardId: cardId, wordId: null, timezoneOffsetMinutes, cancellationToken);
+            if (info == null) return NotFound();
+            return Ok(info);
+        }
+
+        // GET: api/srs/words/{wordId}/card-info?timezoneOffsetMinutes=120
+        [HttpGet("words/{wordId}/card-info")]
+        public async Task<ActionResult<SrsCardInfoDto>> GetCardInfoByWord(
+            int wordId,
+            [FromQuery] int timezoneOffsetMinutes = 0,
+            CancellationToken cancellationToken = default)
+        {
+            var userId = GetUserId();
+            var info = await _analytics.GetCardInfoAsync(userId, cardId: null, wordId: wordId, timezoneOffsetMinutes, cancellationToken);
+            if (info == null) return NotFound();
+            return Ok(info);
+        }
+
+        // POST: api/srs/stats/simulate
+        [HttpPost("stats/simulate")]
+        public async Task<ActionResult<SrsSimulationResultDto>> SimulateWorkload(
+            [FromBody] SrsSimulationRequestDto request,
+            CancellationToken cancellationToken = default)
+        {
+            if (!ModelState.IsValid) return BadRequest(ModelState);
+
+            if (!await SimulationGate.WaitAsync(0, cancellationToken))
+                return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                    new { Message = "Simulation service is busy. Please try again in a moment." });
+
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+                var userId = GetUserId();
+                var result = await _analytics.SimulateWorkloadAsync(userId, request, timeoutCts.Token);
+                return Ok(result);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                    new { Message = "Simulation timed out. Try a shorter horizon." });
+            }
+            finally
+            {
+                SimulationGate.Release();
+            }
         }
 
         // POST: api/srs/reading-credit/{wordId}?timezoneOffsetMinutes=120
@@ -1921,6 +2018,12 @@ namespace LinguaReadApi.Controllers
 
         /// <summary>When the review actually happened (offline replays). Defaults to now.</summary>
         public DateTime? ReviewedAt { get; set; }
+
+        /// <summary>
+        /// Active foreground review duration in milliseconds (clamped server-side to [0, 60000]).
+        /// Intentionally unbounded by [Range] so offline replays never trigger a terminal 400.
+        /// </summary>
+        public int? DurationMs { get; set; }
     }
 
     public class SrsReviewResultDto
@@ -2045,6 +2148,20 @@ namespace LinguaReadApi.Controllers
         public int LongestStreak { get; set; }
         /// <summary>True retention over 30 days: graduated cards remembered (Hard/Good/Easy) when due.</summary>
         public double RetentionRate { get; set; }
+
+        /// <summary>Manually or leech-suspended cards (excludes status-suspended Ignored/Known).</summary>
+        public int SuspendedCards { get; set; }
+        /// <summary>Cards suspended because their word is Ignored or retired Known.</summary>
+        public int StatusSuspendedCards { get; set; }
+        /// <summary>Active non-suspended cards currently buried past now.</summary>
+        public int BuriedCards { get; set; }
+        public double DesiredRetention { get; set; }
+        /// <summary>Total non-Reading review log presses on the current SRS study day.</summary>
+        public int ReviewsTodayCount { get; set; }
+        public long TodayDurationMs { get; set; }
+        public int TodayTimedReviewsCount { get; set; }
+        public double? AvgReviewDurationMs30d { get; set; }
+        public int TimedReviewsCount30d { get; set; }
     }
 
     public class SrsReviewLogDto
@@ -2059,6 +2176,11 @@ namespace LinguaReadApi.Controllers
     {
         public string Date { get; set; } = string.Empty;
         public int Count { get; set; }
+        public int OverdueCount { get; set; }
+        public int LearningCount { get; set; }
+        public int YoungCount { get; set; }
+        public int MatureCount { get; set; }
+        public int CumulativeCount { get; set; }
     }
 
     public class SrsCardPatchDto

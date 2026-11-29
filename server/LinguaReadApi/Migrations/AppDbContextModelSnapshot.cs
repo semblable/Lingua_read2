@@ -753,6 +753,9 @@ namespace LinguaReadApi.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<int?>("DurationMs")
+                        .HasColumnType("integer");
+
                     b.Property<int>("Grade")
                         .HasColumnType("integer");
 

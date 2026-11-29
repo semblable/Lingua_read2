@@ -43,6 +43,12 @@ namespace LinguaReadApi.Models
         public int Kind { get; set; }
         public int? NewInterval { get; set; }
 
+        /// <summary>
+        /// Active foreground review duration in milliseconds (clamped server-side to [0, 60000]).
+        /// Null for pre-migration logs, untimed sessions, and reading credit (never 0 for missing).
+        /// </summary>
+        public int? DurationMs { get; set; }
+
         // Word status before and after this review changed it (word-status sync), so undo can
         // restore it, but only while the word still has the status the review gave it.
         public int? WordStatusBefore { get; set; }

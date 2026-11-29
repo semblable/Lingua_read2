@@ -83,8 +83,8 @@ jobs:
         if: always()
         run: docker stop lingua-study-ci || true
 
-  ci_client:
-    name: Test client
+  ci_client_checks:
+    name: Client lint, unit tests & demo
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -128,25 +128,6 @@ jobs:
         env:
           CI: true
 
-      - name: Install browser regression dependencies
-        run: npx playwright install --with-deps chromium
-        working-directory: client/lingua-read-client
-
-      - name: Test dashboard, reader and accessibility in Chromium
-        run: npm run test:browser
-        working-directory: client/lingua-read-client
-
-      - name: Upload browser failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: dashboard-browser-failures
-          path: |
-            client/lingua-read-client/playwright-report/
-            client/lingua-read-client/test-results/browser/
-          if-no-files-found: ignore
-          retention-days: 14
-
       - name: Test static demo boundary
         run: npm run demo:test
         working-directory: client/lingua-read-client
@@ -156,6 +137,73 @@ jobs:
         working-directory: client/lingua-read-client
         env:
           DEMO_BASE_PATH: /Lingua_read2/
+
+  ci_chromium_1:
+    name: Chromium shard 1 of 2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SHARD: '1'
+    steps: &chromium_steps
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: client/lingua-read-client/package-lock.json
+
+      - name: Install client deps
+        run: npm ci --legacy-peer-deps
+        working-directory: client/lingua-read-client
+
+      - name: Install browser regression dependencies
+        run: npx playwright install --with-deps chromium
+        working-directory: client/lingua-read-client
+
+      - name: Test dashboard, reader and accessibility in Chromium
+        run: npm run test:browser -- --shard="$PLAYWRIGHT_SHARD/2"
+        working-directory: client/lingua-read-client
+
+      - name: Upload browser failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dashboard-browser-failures-shard-${{ env.PLAYWRIGHT_SHARD }}-attempt-${{ github.run_attempt }}
+          path: |
+            client/lingua-read-client/playwright-report/
+            client/lingua-read-client/test-results/browser/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ci_chromium_2:
+    name: Chromium shard 2 of 2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SHARD: '2'
+    steps: *chromium_steps
+
+  ci_client:
+    # Preserve the required check name and fail it even when a dependency is skipped.
+    name: Test client
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: [ci_client_checks, ci_chromium_1, ci_chromium_2]
+    if: ${{ always() }}
+    steps:
+      - name: Require client checks and both Chromium shards to pass
+        env:
+          CLIENT_CHECKS_RESULT: ${{ needs.ci_client_checks.result }}
+          CHROMIUM_1_RESULT: ${{ needs.ci_chromium_1.result }}
+          CHROMIUM_2_RESULT: ${{ needs.ci_chromium_2.result }}
+        run: |
+          echo "Client checks: $CLIENT_CHECKS_RESULT"
+          echo "Chromium shard 1: $CHROMIUM_1_RESULT"
+          echo "Chromium shard 2: $CHROMIUM_2_RESULT"
+          test "$CLIENT_CHECKS_RESULT" = success && test "$CHROMIUM_1_RESULT" = success && test "$CHROMIUM_2_RESULT" = success
 
   ci_app_smoke:
     name: Test production app persistence

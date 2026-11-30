@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest';
-import { updateUserSettings } from '../utils/api/settings';
+import { getUserSettings, updateUserSettings } from '../utils/api/settings';
 import { fetchApi } from '../utils/api/client';
 
 vi.mock('../utils/api/client', () => ({ fetchApi: vi.fn() }));
@@ -32,4 +32,28 @@ test.each([['ASCII', 'a'.repeat(66000)], ['multibyte', '界'.repeat(22000)]])('o
   const options = vi.mocked(fetchApi).mock.calls.at(-1)![1];
   expect(options).toMatchObject({ keepalive: false });
   expect(JSON.parse(options!.body as string).customTranslationPrompt).toBe(prompt);
+});
+
+test('a settings load waits for the save and can read the server snapshot after failure', async () => {
+  const fetch = vi.mocked(fetchApi);
+  fetch.mockClear();
+  let failSave!: (reason: Error) => void;
+  fetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failSave = reject; }));
+  fetch.mockResolvedValueOnce({ theme: 'light' });
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  try {
+    const write = updateUserSettings({ theme: 'dark' });
+    const writeFailed = expect(write).rejects.toThrow('network');
+    const read = getUserSettings({ waitForPendingWrites: true });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch.mock.calls[0][1]?.method).toBe('PUT');
+
+    failSave(new Error('network'));
+    await writeFailed;
+    await expect(read).resolves.toEqual({ theme: 'light' });
+    expect(fetch).toHaveBeenLastCalledWith('/usersettings');
+  } finally {
+    errorLog.mockRestore();
+  }
 });

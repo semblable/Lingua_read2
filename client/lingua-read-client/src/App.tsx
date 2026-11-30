@@ -1,6 +1,6 @@
 import { safeLocalStorageSetItem } from './utils/storage';
 import { loginReturnPath } from './utils/helpers';
-import React, { useContext, useEffect, Suspense, lazy } from 'react';
+import React, { useContext, useEffect, useRef, Suspense, lazy } from 'react';
 import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuthStore } from './utils/store';
 import './App.css';
@@ -55,6 +55,7 @@ const AuthenticatedApp = () => {
   const location = useLocation();
   const { isAuthenticated, isLoading } = useAuthStore();
   const settingsContext = useContext(SettingsContext);
+  const offlineIndicatorRef = useRef<HTMLDivElement>(null);
 
   // Bookmarks used to live only in this browser; upload them once so they sync.
   useEffect(() => {
@@ -98,7 +99,7 @@ const AuthenticatedApp = () => {
   return (
     <div className="App">
       <Navigation />
-      <div className="position-fixed top-0 end-0 m-2" style={{ zIndex: 1080 }}>
+      <div className="app-offline-indicator" ref={offlineIndicatorRef}>
         <OfflineIndicator handlers={productionSyncHandlers} />
       </div>
       <div className="app-route-content">
@@ -130,7 +131,7 @@ const AuthenticatedApp = () => {
                 <Route path="/srs" element={<SrsReview />} />
                 <Route path="/srs/story" element={<SrsStoryReview />} />
 
-                <Route path="/settings" element={<UserSettings />} />
+                <Route path="/settings" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />
                 <Route path="/settings/languages" element={<LanguagesPage />} />
               </Route>
 

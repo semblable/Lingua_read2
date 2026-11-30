@@ -46,34 +46,38 @@ const DataManagementSettings = ({
 }: DataManagementSettingsProps) => {
   return (
     <>
-      <p className="text-muted small mb-3">Use these options with caution.</p>
-
       <div className="settings-control-group">
-        <h6 className="fw-semibold mb-2">Audio Storage</h6>
+        <h3 className="settings-subheading mb-2">Audio storage</h3>
         <p className="text-muted small mb-2">Total size of your audiobooks and audio lessons.</p>
-        {loadingStorage && <Spinner animation="border" size="sm" />}
+        {loadingStorage && <Spinner animation="border" size="sm" role="status">
+          <span className="visually-hidden">Loading audio storage…</span>
+        </Spinner>}
         {storageError && <Alert variant="danger" className="mt-2">{storageError}</Alert>}
         {audioStorage && !loadingStorage && (
           <Row>
             <Col md={6}>
-              <strong>Total Size:</strong>{' '}
+              <strong>Total size</strong>{' '}
               {(audioStorage.totalSizeGB ?? 0) > 0.1
                 ? `${audioStorage.totalSizeGB ?? 0} GB`
                 : `${audioStorage.totalSizeMB ?? 0} MB`}
             </Col>
             <Col md={6}>
-              <strong>Total Files:</strong> {audioStorage.totalFiles ?? 0}
+              <strong>Total files</strong> {audioStorage.totalFiles ?? 0}
             </Col>
             <Col xs={12}>
-              <small className="text-muted mt-1 d-block">Maximum upload size per book: 5 GB</small>
+              <small className="text-muted mt-1 d-block">You can upload up to 5 GB of audio per book.</small>
             </Col>
           </Row>
         )}
       </div>
 
       <div className="settings-control-group">
-        <h6 className="fw-semibold mb-2">Backup</h6>
-        <p className="text-muted small mb-2">Download a database-only backup. Uploaded audio, EPUB assets, cover images, server configuration, and encryption keys are not included. Preserve media and the Data Protection key ring separately; the keys are needed to recover saved provider credentials.</p>
+        <h3 className="settings-subheading mb-2">Backup</h3>
+        <p className="text-muted small mb-2">
+          This backup contains the database. Save uploaded audio, EPUB assets, cover images,
+          server configuration, and the Data Protection key ring separately. The keys are needed
+          to recover saved provider credentials.
+        </p>
         {backupMessage.text && <Alert variant={backupMessage.type} className="mt-2">{backupMessage.text}</Alert>}
         <Button variant="secondary" size="sm" onClick={onBackupClick} disabled={isBackingUp}>
           {isBackingUp ? (
@@ -81,52 +85,59 @@ const DataManagementSettings = ({
               <Spinner animation="border" size="sm" className="me-2" />
               Backing up...
             </>
-          ) : 'Download Backup'}
+          ) : 'Download backup'}
         </Button>
       </div>
 
-      <div className="settings-control-group">
-        <h6 className="fw-semibold mb-2">Restore</h6>
-        <p className="text-danger small fw-bold mb-2">
-          WARNING: Restoring from a backup will overwrite ALL current database data. This action is irreversible.
-        </p>
-        <p className="text-muted small mb-2">Restore replaces the target database only. It does not restore uploaded media or encryption keys. Keep a current backup and restore matching media and keys separately.</p>
-        <Form.Group controlId="restoreFile" className="mb-3">
-          <Form.Label className="small">Select Backup File (.backup)</Form.Label>
-          <Form.Control
-            type="file"
-            accept=".backup"
-            onChange={onRestoreFileChange}
-            ref={fileInputRef}
-            disabled={isRestoring}
-            size="sm"
-          />
-        </Form.Group>
-        {restoreMessage.text && <Alert variant={restoreMessage.type} className="mt-2">{restoreMessage.text}</Alert>}
-        <Button variant="danger" size="sm" onClick={onRestoreClick} disabled={isRestoring || !restoreFile}>
-          {isRestoring ? (
-            <>
-              <Spinner animation="border" size="sm" className="me-2" />
-              Restoring...
-            </>
-          ) : 'Restore from Backup'}
-        </Button>
-      </div>
+      <div className="settings-data-actions" role="group" aria-labelledby="settings-irreversible-actions">
+        <h3 className="settings-subheading mb-3" id="settings-irreversible-actions">Irreversible actions</h3>
+        <div className="settings-control-group">
+          <h4 className="settings-subheading mb-2">Restore from backup</h4>
+          <p id="settings-restore-warning" className="small mb-2">
+            Restoring replaces all current database data. Keep a current backup and restore matching
+            uploaded media and encryption keys separately.
+          </p>
+          <Form.Group controlId="restoreFile" className="mb-3">
+            <Form.Label className="small">Select backup file (.backup)</Form.Label>
+            <Form.Control
+              type="file"
+              accept=".backup"
+              onChange={onRestoreFileChange}
+              ref={fileInputRef}
+              disabled={isRestoring}
+              size="sm"
+            />
+          </Form.Group>
+          {restoreMessage.text && <Alert variant={restoreMessage.type} className="mt-2">{restoreMessage.text}</Alert>}
+          <Button variant="danger" size="sm" onClick={onRestoreClick} disabled={isRestoring || !restoreFile}
+            aria-describedby="settings-restore-warning">
+            {isRestoring ? (
+              <>
+                <Spinner animation="border" size="sm" className="me-2" />
+                Restoring...
+              </>
+            ) : 'Restore from backup'}
+          </Button>
+        </div>
 
-      <div className="settings-control-group">
-        <h6 className="fw-semibold mb-2">Reset Statistics</h6>
-        <p className="text-warning small fw-bold mb-2">
-          Reset visible reading/listening history and aggregate counts. Your learned words, books, and texts will remain. Study pass records are retained for replay protection and excluded from statistics. This action is irreversible.
-        </p>
-        {resetStatsMessage.text && <Alert variant={resetStatsMessage.type} className="mt-2">{resetStatsMessage.text}</Alert>}
-        <Button variant="warning" size="sm" onClick={onResetStatistics} disabled={isResettingStats}>
-          {isResettingStats ? (
-            <>
-              <Spinner animation="border" size="sm" className="me-2" />
-              Resetting...
-            </>
-          ) : 'Reset All Statistics'}
-        </Button>
+        <div className="settings-control-group">
+          <h4 className="settings-subheading mb-2">Reset statistics</h4>
+          <p id="settings-reset-statistics-warning" className="small mb-2">
+            Reset clears visible reading and listening history and aggregate counts. Your learned
+            words, books, and texts stay in your library. Study pass records are kept to prevent
+            duplicate credit and are excluded from statistics.
+          </p>
+          {resetStatsMessage.text && <Alert variant={resetStatsMessage.type} className="mt-2">{resetStatsMessage.text}</Alert>}
+          <Button variant="danger" size="sm" onClick={onResetStatistics} disabled={isResettingStats}
+            aria-describedby="settings-reset-statistics-warning">
+            {isResettingStats ? (
+              <>
+                <Spinner animation="border" size="sm" className="me-2" />
+                Resetting...
+              </>
+            ) : 'Reset all statistics'}
+          </Button>
+        </div>
       </div>
     </>
   );

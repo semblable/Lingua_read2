@@ -9,7 +9,7 @@ backward-compatibility promise implied by the frontend's package version.
 
 | Item | Contents | Recovery expectation |
 | --- | --- | --- |
-| Settings → Data Management → Download Backup | PostgreSQL custom-format `.backup` from `pg_dump` | Database only; includes settings, vocabulary, review history, and media references |
+| Settings → Data management → Download backup | PostgreSQL custom-format `.backup` from `pg_dump` | Database only; includes settings, vocabulary, review history, and media references |
 | `api_audio_lessons` | Uploaded lesson audio; SRT content is stored in the database | Preserve audio files separately |
 | `api_audiobooks` | Uploaded audiobook tracks | Preserve files separately |
 | `api_epub_assets` | Extracted EPUB assets | Preserve files separately |
@@ -120,7 +120,7 @@ restore, because configuration is part of the recovery checkpoint.
 
 The following password/session recovery instructions apply in password mode.
 
-Settings → Data Management → Change password requires the current password and
+Settings → Account → Change password requires the current password and
 revokes other sessions. Logout revokes all sessions for this single account.
 The first upgrade to stamp-validated sessions signs existing browsers out once;
 no database migration is needed. Revocation requires a successful server request;

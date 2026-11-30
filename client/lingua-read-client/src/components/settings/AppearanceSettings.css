@@ -1,0 +1,37 @@
+.settings-appearance {
+  text-align: start;
+}
+
+.settings-appearance-typography {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--space-md);
+}
+
+.settings-appearance .settings-reading-preview {
+  padding: var(--space-sm) var(--space-md);
+  margin-block: 0 var(--space-md);
+}
+
+.settings-appearance .settings-reading-preview figcaption {
+  margin-block: 0 var(--space-sm);
+}
+
+@media (min-height: 45rem) {
+  .settings-appearance-comfort {
+    --settings-preview-top: calc(var(--settings-header-height, 0px) + var(--space-sm));
+    --settings-preview-limit: min(14rem, 30vh);
+  }
+
+  .settings-appearance-comfort .settings-reading-preview {
+    position: sticky;
+    inset-block-start: var(--settings-preview-top);
+    z-index: 1;
+    max-block-size: var(--settings-preview-limit);
+    overflow: auto;
+  }
+
+  .settings-appearance-comfort :is(input, select, button, summary) {
+    scroll-margin-block-start: calc(var(--settings-preview-top) + var(--settings-preview-limit) + 0.5rem);
+  }
+}

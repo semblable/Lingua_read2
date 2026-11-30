@@ -33,94 +33,13 @@ const ReadingSettings = ({
   return (
     <>
       <div className="settings-control-group">
-        <Form.Group className="mb-3" controlId="readerCharacterShortcutsEnabled">
-          <Form.Check
-            type="switch"
-            name="readerCharacterShortcutsEnabled"
-            label="Enable character-only reader shortcuts"
-            checked={settings.readerCharacterShortcutsEnabled}
-            onChange={handleChange}
-            aria-describedby="readerCharacterShortcutsHelp"
-          />
-          <Form.Text id="readerCharacterShortcutsHelp" className="text-muted">
-            Use 1–5 and I to change the word under the pointer. Turn off to prevent accidental status changes while reading.
-            Status buttons remain available.
-          </Form.Text>
-        </Form.Group>
+        <h3 className="h6 mb-3">Word lookup</h3>
         <Form.Group className="mb-3" controlId="autoTranslateWords">
           <Form.Check
             type="switch"
             name="autoTranslateWords"
             label="Automatically translate words when clicked"
             checked={settings.autoTranslateWords}
-            onChange={handleChange}
-          />
-        </Form.Group>
-
-        <Form.Group className="mb-3" controlId="autoTranslateOnOpen">
-          <Form.Check
-            type="switch"
-            name="autoTranslateOnOpen"
-            label="Automatically translate all unknown words when opening a text"
-            checked={settings.autoTranslateOnOpen}
-            onChange={handleChange}
-          />
-        </Form.Group>
-
-        <Form.Group className="mb-3" controlId="autoTranslateWordStatus">
-          <Form.Label>Save automatically translated words as</Form.Label>
-          <Form.Select
-            name="autoTranslateWordStatus"
-            value={settings.autoTranslateWordStatus}
-            onChange={handleChange}
-          >
-            {WORD_STATUS_VALUES.map(status => (
-              <option key={status} value={status}>
-                {status} – {WORD_STATUS_LABELS[status]}
-              </option>
-            ))}
-          </Form.Select>
-          <Form.Text className="text-muted">
-            For words you haven&apos;t saved yet, when the reader&apos;s Auto ? button or translating on open
-            saves them. Words you already track keep their status and only get the missing translation.
-            Statuses 1–4 also create flashcards when cards are created automatically.
-          </Form.Text>
-        </Form.Group>
-
-        <Form.Group className="mb-3" controlId="srsAutoCreateCards">
-          <Form.Label>Create flashcards when saving words</Form.Label>
-          <Form.Select
-            name="srsAutoCreateCards"
-            value={settings.srsAutoCreateCards || 'always'}
-            onChange={handleChange}
-            aria-describedby="srsAutoCreateCardsHelp"
-          >
-            <option value="always">Always (statuses 1–4)</option>
-            <option value="with_sentence">Only when a sentence is saved with it</option>
-            <option value="never">Off (save vocabulary without creating cards)</option>
-          </Form.Select>
-          <Form.Text id="srsAutoCreateCardsHelp" className="text-muted">
-            Optional. Word statuses and saved examples work without flashcards. Turning this off also hides
-            reading credit in the reader; existing cards remain available in Reviews.
-          </Form.Text>
-        </Form.Group>
-
-        <Form.Group className="mb-3" controlId="pauseOnWordClick">
-          <Form.Check
-            type="switch"
-            name="pauseOnWordClick"
-            label="Pause audio when a word or phrase is opened"
-            checked={settings.pauseOnWordClick}
-            onChange={handleChange}
-          />
-        </Form.Group>
-
-        <Form.Group className="mb-3" controlId="autoAdvanceAudiobookTracks">
-          <Form.Check
-            type="switch"
-            name="autoAdvanceAudiobookTracks"
-            label="Automatically play the next audiobook track when the current one ends"
-            checked={settings.autoAdvanceAudiobookTracks}
             onChange={handleChange}
           />
         </Form.Group>
@@ -135,36 +54,25 @@ const ReadingSettings = ({
           />
         </Form.Group>
 
-        <Form.Group className="mb-3" controlId="tooltipOnlyForSavedWords">
+        <Form.Group controlId="tooltipOnlyForSavedWords">
           <Form.Check
             type="switch"
             name="tooltipOnlyForSavedWords"
-            label="Only show hover tooltip for saved words (skip Word Info panel)"
+            label="Use only hover tooltips for saved words"
             checked={settings.tooltipOnlyForSavedWords}
             onChange={handleChange}
+            aria-describedby="tooltipOnlyForSavedWordsHelp"
           />
-          <Form.Text className="text-muted">
-            Words you haven&apos;t saved yet and multi-word phrases still open the Word Info panel.
+          <Form.Text id="tooltipOnlyForSavedWordsHelp" className="d-block text-muted">
+            Clicks open Word Info for unsaved words and phrases. Hover to look up a saved word.
           </Form.Text>
         </Form.Group>
-
-        <Form.Group className="mb-0" controlId="sentenceTtsEnabled">
-          <Form.Check
-            type="switch"
-            name="sentenceTtsEnabled"
-            label="Enable browser text-to-speech controls in the reader"
-            checked={settings.sentenceTtsEnabled}
-            onChange={handleChange}
-          />
-        </Form.Group>
-        {settings.sentenceTtsEnabled && isSpeechSynthesisSupported() && (
-          <TtsVoiceSettings languages={languages} />
-        )}
       </div>
 
       <div className="settings-control-group">
+        <h3 className="h6 mb-3">Translation &amp; languages</h3>
         <Form.Group className="mb-3" controlId="defaultLanguageId">
-          <Form.Label>Default Language for New Texts</Form.Label>
+          <Form.Label>Default language for new texts</Form.Label>
           <Form.Select
             name="defaultLanguageId"
             value={settings.defaultLanguageId}
@@ -181,12 +89,13 @@ const ReadingSettings = ({
         </Form.Group>
 
         <Form.Group className="mb-3" controlId="translationTargetLanguageCode">
-          <Form.Label>Translation Target Language</Form.Label>
+          <Form.Label>Translation target language</Form.Label>
           <Form.Select
             name="translationTargetLanguageCode"
             value={settings.translationTargetLanguageCode}
             onChange={handleChange}
             disabled={loadingLanguages}
+            aria-describedby="translationTargetLanguageHelp"
           >
             <option value="EN">English</option>
             {languages
@@ -197,27 +106,57 @@ const ReadingSettings = ({
                 </option>
               ))}
           </Form.Select>
-          <Form.Text className="text-muted">
-            Used for word and sentence translation results in the reader.
+          <Form.Text id="translationTargetLanguageHelp" className="d-block text-muted">
+            The reader translates words and sentences into this language.
+          </Form.Text>
+        </Form.Group>
+
+        <Form.Group className="mb-3" controlId="autoTranslateOnOpen">
+          <Form.Check
+            type="switch"
+            name="autoTranslateOnOpen"
+            label="Translate all unknown words when opening a text"
+            checked={settings.autoTranslateOnOpen}
+            onChange={handleChange}
+          />
+        </Form.Group>
+
+        <Form.Group className="mb-3" controlId="autoTranslateWordStatus">
+          <Form.Label>Save automatically translated words as</Form.Label>
+          <Form.Select
+            name="autoTranslateWordStatus"
+            value={settings.autoTranslateWordStatus}
+            onChange={handleChange}
+            aria-describedby="autoTranslateWordStatusHelp"
+          >
+            {WORD_STATUS_VALUES.map(status => (
+              <option key={status} value={status}>
+                {status} – {WORD_STATUS_LABELS[status]}
+              </option>
+            ))}
+          </Form.Select>
+          <Form.Text id="autoTranslateWordStatusHelp" className="d-block text-muted">
+            Applies to new words saved by the reader&apos;s Auto ? button or when translating on open.
+            Saved words keep their status. Statuses 1–4 can also create flashcards.
           </Form.Text>
         </Form.Group>
 
         <Form.Group className={settings.wordTranslationProvider === 'deepl' ? 'mb-0' : 'mb-3'} controlId="wordTranslationProvider">
-          <Form.Label>Word Translation Provider</Form.Label>
+          <Form.Label>Word translation provider</Form.Label>
           <Form.Select
             name="wordTranslationProvider"
             value={settings.wordTranslationProvider}
             onChange={handleChange}
+            aria-describedby="wordTranslationProviderHelp"
           >
             <option value="deepl">DeepL</option>
             <option value="wiktionary">Wiktionary (free, no API key)</option>
             <option value="azure">Azure Translator</option>
             <option value="google">Google Translate</option>
           </Form.Select>
-          <Form.Text className="text-muted">
-            Provider for single-word lookups in the reader. Wiktionary returns English
-            dictionary definitions and works per word (sentence context is not used).
-            Sentence and full-text translation always use your AI provider.
+          <Form.Text id="wordTranslationProviderHelp" className="d-block text-muted">
+            Used for single-word lookups. Wiktionary gives English dictionary definitions.
+            Your AI provider handles sentence and full-text translation.
           </Form.Text>
         </Form.Group>
 
@@ -230,9 +169,10 @@ const ReadingSettings = ({
                 label="Show rich Wiktionary definitions (part of speech + multiple senses)"
                 checked={settings.wiktionaryRichDisplay}
                 onChange={handleChange}
+                aria-describedby="wiktionaryRichDisplayHelp"
               />
-              <Form.Text className="text-muted">
-                When off, a single combined gloss is shown, just like DeepL.
+              <Form.Text id="wiktionaryRichDisplayHelp" className="d-block text-muted">
+                Turn this off to show a single combined definition.
               </Form.Text>
             </Form.Group>
 
@@ -289,10 +229,10 @@ const ReadingSettings = ({
                 onChange={handleChange}
                 placeholder="e.g. westeurope"
                 autoComplete="off"
+                aria-describedby="azureTranslatorRegionHelp"
               />
-              <Form.Text className="text-muted">
-                Required for a regional Azure resource (matches your resource's location). Leave
-                blank for a global resource.
+              <Form.Text id="azureTranslatorRegionHelp" className="d-block text-muted">
+                Required for a regional Azure resource. For a global resource, leave this blank.
               </Form.Text>
             </Form.Group>
           </>
@@ -320,6 +260,80 @@ const ReadingSettings = ({
             }
           />
         )}
+      </div>
+
+      <div className="settings-control-group">
+        <h3 className="h6 mb-3">Flashcards</h3>
+        <Form.Group controlId="srsAutoCreateCards">
+          <Form.Label>Create flashcards when saving words</Form.Label>
+          <Form.Select
+            name="srsAutoCreateCards"
+            value={settings.srsAutoCreateCards || 'always'}
+            onChange={handleChange}
+            aria-describedby="srsAutoCreateCardsHelp"
+          >
+            <option value="always">Always (statuses 1–4)</option>
+            <option value="with_sentence">Only with a saved sentence</option>
+            <option value="never">Off</option>
+          </Form.Select>
+          <Form.Text id="srsAutoCreateCardsHelp" className="d-block text-muted">
+            With automatic flashcards off, you can still save words and examples and review existing cards.
+            The reader hides reading credit.
+          </Form.Text>
+        </Form.Group>
+      </div>
+
+      <div className="settings-control-group">
+        <h3 className="h6 mb-3">Audio &amp; speech</h3>
+        <Form.Group className="mb-3" controlId="pauseOnWordClick">
+          <Form.Check
+            type="switch"
+            name="pauseOnWordClick"
+            label="Pause audio when opening a word or phrase"
+            checked={settings.pauseOnWordClick}
+            onChange={handleChange}
+          />
+        </Form.Group>
+
+        <Form.Group className="mb-3" controlId="autoAdvanceAudiobookTracks">
+          <Form.Check
+            type="switch"
+            name="autoAdvanceAudiobookTracks"
+            label="Play the next audiobook track automatically"
+            checked={settings.autoAdvanceAudiobookTracks}
+            onChange={handleChange}
+          />
+        </Form.Group>
+
+        <Form.Group controlId="sentenceTtsEnabled">
+          <Form.Check
+            type="switch"
+            name="sentenceTtsEnabled"
+            label="Show text-to-speech controls in the reader"
+            checked={settings.sentenceTtsEnabled}
+            onChange={handleChange}
+          />
+        </Form.Group>
+        {settings.sentenceTtsEnabled && isSpeechSynthesisSupported() && (
+          <TtsVoiceSettings languages={languages} />
+        )}
+      </div>
+
+      <div className="settings-control-group">
+        <h3 className="h6 mb-3">Keyboard shortcuts</h3>
+        <Form.Group controlId="readerCharacterShortcutsEnabled">
+          <Form.Check
+            type="switch"
+            name="readerCharacterShortcutsEnabled"
+            label="Enable single-character reader shortcuts"
+            checked={settings.readerCharacterShortcutsEnabled}
+            onChange={handleChange}
+            aria-describedby="readerCharacterShortcutsHelp"
+          />
+          <Form.Text id="readerCharacterShortcutsHelp" className="d-block text-muted">
+            Press 1–5 or I to change the status of the word under the pointer. You can also use the status buttons.
+          </Form.Text>
+        </Form.Group>
       </div>
     </>
   );

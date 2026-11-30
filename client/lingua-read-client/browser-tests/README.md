@@ -25,14 +25,14 @@ npm run test:browser -- --project="experiment-interaction-*"
 npm run test:browser -- --list
 ```
 
-The component suite has 231 cases across mobile-emulation 320/390/430px,
+The component suite runs across mobile emulation at 320/390/430px,
 desktop 1280px, and a separate `chromium-desktop-320` project with production
 components, CSS, and fonts. These remain five distinct viewport/input contexts;
 desktop reflow at 320px does not emulate touch. The 24 interaction-experiment
 cases run in separately named desktop 1280px, desktop 320px, and touch 320px projects.
 All eight experiment behaviors remain in the default run and CI. Intermediate
 phone widths add no distinct interaction-controller behavior, so that experiment
-does not repeat them. Total discovery is 255 cases (previously 295).
+does not repeat them.
 
 Fixed-context tests use explicit tags rather than resizing every project:
 
@@ -94,6 +94,14 @@ importing the reader or its stylesheet. Computed marker checks cover a fresh
 Settings visit and turning markers off, so visiting a reader first cannot mask
 a missing shared style dependency. This fixture also permits only same-origin
 GET requests and remains outside production/demo imports.
+
+`settings-usability.spec.ts` mounts the full Settings page and offline indicator
+in the app shell. It covers persistent section navigation, keyboard focus,
+live typography previews, keyboard retry after a failed save, and the Account
+and Data management sections. Persistence checks reload saved values and reopen
+the form while two writes are pending. The fixture accepts two narrowly
+validated types of synthetic settings writes. The narrow offline check verifies
+the app indicator and focused content stay clear of the sticky settings header.
 
 The [isolated interaction spike](INTERACTION_SPIKE.md) lives at
 `/interaction.html`. Its own authored-fixture mutation endpoint exercises target

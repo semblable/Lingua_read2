@@ -136,7 +136,7 @@ Used when fetching pre-built images from GitHub Container Registry (GHCR) instea
 
 These parameters are configured directly through the user profile interface in the web application and are stored on a per-user basis in the database.
 
-The Settings page saves each change by itself, with no Save button: switches and dropdowns right away, text once you pause typing or leave the field. A status pill at the bottom of the screen shows *Saving…*, *All changes saved*, or an error with **Retry**. API keys, the Discord webhook and the Hardcover token are the exception: they are saved only when you press their **Save** button (or Enter), so a half-pasted secret is never stored.
+Use the sidebar on desktop or the **Settings section** picker and **Go** on mobile. Changes save automatically. Switches and dropdowns save right away, and text saves when you pause typing or leave the field. The Settings header shows *Saving…*, *All changes saved*, or an error with **Retry**. API keys, the Discord webhook, and the Hardcover token require their own **Save** button or Enter.
 
 ### 1. UI Preferences
 Tailor the look, theme, size, and layout of the reader.
@@ -160,7 +160,7 @@ Tailor the look, theme, size, and layout of the reader.
 
 The server's default theme for a new settings record remains Light. Before settings load, the browser uses its cached theme, with Dark as the existing fallback when no preference is available. Login and initial setup use the same cached preference. **System Default** follows the device's Light/Dark appearance and responds when it changes. Choosing a High Contrast theme does not turn experimental markers on; that switch remains off until you enable it separately.
 
-Appearance includes a two-paragraph preview of font, text size, column width, spacing, alignment, indentation and optional status markers. Theme and marker styling follow the applied preferences after a successful save. **Reset reading appearance** restores the defaults for text styling and pane sizing.
+The live preview in **Appearance → Reading comfort** shows font, text size, column width, spacing, alignment, indentation, and optional status markers. Theme and marker styling follow the applied preferences after a successful save. **Reset reading appearance** restores the defaults for text styling and pane sizing.
 
 Applied preferences are cached in this browser for reloads and offline reading, then refreshed from the server when available. Settings-page changes still require a successful server save: a rejected write stays visibly unsaved with **Retry**. The cache does not add an offline settings-write queue.
 

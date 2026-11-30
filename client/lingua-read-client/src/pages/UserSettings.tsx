@@ -1,5 +1,5 @@
 import { safeLocalStorageSetItem } from '../utils/storage';
-import React, { useState, useEffect, useRef, useContext, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, type ReactNode, type RefObject } from 'react';
 import { Container, Form, Button, Alert, Spinner } from 'react-bootstrap';
 import {
   getUserSettings, updateUserSettings, getAllLanguages,
@@ -40,17 +40,36 @@ import PasswordSettings from '../components/settings/PasswordSettings';
 import SaveStatus from '../components/settings/SaveStatus';
 import './UserSettings.css';
 
-const SECTIONS = [
-  { id: 'appearance', label: 'Appearance', icon: '\uD83C\uDFA8' },
-  { id: 'reading', label: 'Reading', icon: '\uD83D\uDCDA' },
-  { id: 'navigation', label: 'Navigation', icon: '\u2699\uFE0F' },
-  { id: 'news', label: 'News feeds', icon: '\uD83D\uDCF0' },
-  { id: 'ai', label: 'AI Provider', icon: '\uD83E\uDD16' },
-  { id: 'discord', label: 'Discord', icon: '\uD83D\uDCE8' },
-  { id: 'hardcover', label: 'Hardcover', icon: 'HC' },
-  { id: 'mpv', label: 'mpv Player', icon: '\uD83C\uDFAC' },
-  { id: 'data', label: 'Data', icon: '\uD83D\uDDC4\uFE0F' },
-];
+const SECTIONS = {
+  appearance: { label: 'Appearance', icon: '\uD83C\uDFA8' },
+  reading: { label: 'Reading', icon: '\uD83D\uDCDA' },
+  navigation: { label: 'Navigation', icon: '\u2699\uFE0F' },
+  news: { label: 'News feeds', icon: '\uD83D\uDCF0' },
+  ai: { label: 'AI provider', icon: '\uD83E\uDD16' },
+  discord: { label: 'Discord reports', icon: '\uD83D\uDCE8' },
+  hardcover: { label: 'Hardcover', icon: 'HC' },
+  mpv: { label: 'mpv player', icon: '\uD83C\uDFAC' },
+  account: { label: 'Account', icon: '\uD83D\uDC64' },
+  data: { label: 'Data management', icon: '\uD83D\uDDC4\uFE0F' },
+};
+
+type SectionId = keyof typeof SECTIONS;
+const SECTION_IDS = Object.keys(SECTIONS) as SectionId[];
+
+const SettingsSection = ({ id, children }: { id: SectionId; children: ReactNode }) => {
+  const { label, icon } = SECTIONS[id];
+  const headingId = `settings-${id}-heading`;
+  return (
+    <section id={`settings-${id}`} aria-labelledby={headingId}
+      className={`settings-section-card${id === 'ai' ? ' settings-ai' : ''}`}>
+      <h2 id={headingId} className="settings-section-header" tabIndex={-1}>
+        <span className="settings-section-header-icon" aria-hidden="true">{icon}</span>
+        {label}
+      </h2>
+      {children}
+    </section>
+  );
+};
 
 // The settings response carries only booleans for write-only secrets (never the values).
 const applyProviderKeyFlags = (saved: UserSettingsResponse): Partial<Settings> => ({
@@ -117,7 +136,7 @@ const saveSettingsPatch = async (patch: PageSettings): Promise<UserSettingsRespo
   return updateUserSettings(serverPatch as UpdateUserSettingsInput, { keepalive: true });
 };
 
-const UserSettings = () => {
+const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject<HTMLDivElement | null> }) => {
   const browserTimezoneOffsetMinutes = -new Date().getTimezoneOffset();
   const { updateSetting } = useContext(SettingsContext);
 
@@ -220,7 +239,12 @@ const UserSettings = () => {
   // prompts, model ids, default language).
   const [loadFailed, setLoadFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [activeSection, setActiveSection] = useState('appearance');
+  const [activeSection, setActiveSection] = useState<SectionId>('appearance');
+  const [sectionChoice, setSectionChoice] = useState<SectionId | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const clampedJumpPosition = useRef<number | null>(null);
 
   // Backup/Restore state
   const [isBackingUp, setIsBackingUp] = useState(false);
@@ -263,9 +287,105 @@ const UserSettings = () => {
   const [loadingStorage, setLoadingStorage] = useState(false);
   const [storageError, setStorageError] = useState('');
 
-  // Section refs for scroll. Keys are section ids ('appearance', 'reading', …);
-  // values are the section's outer <div>.
-  const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const content = contentRef.current;
+    if (!header || !content) return;
+
+    const root = document.documentElement;
+    const offlineIndicator = offlineIndicatorRef?.current;
+    const sections = SECTION_IDS.map(id => ({ id, element: document.getElementById(`settings-${id}`) }));
+    let headerHeight = 0;
+    let contentHeight = content.offsetHeight;
+    root.classList.add('settings-page-open');
+
+    const syncActiveSection = () => {
+      if (clampedJumpPosition.current === window.scrollY) return;
+      clampedJumpPosition.current = null;
+      // A short final section may never reach the header before the page ends.
+      if (window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2) {
+        setActiveSection('data');
+        return;
+      }
+
+      const sectionStart = header.getBoundingClientRect().bottom + 16;
+      let current: SectionId = 'appearance';
+      for (const { id, element } of sections) {
+        if (element && element.getBoundingClientRect().top <= sectionStart) current = id;
+      }
+      setActiveSection(current);
+    };
+
+    const updateHeaderHeight = () => {
+      const noticeHeight = offlineIndicator?.offsetHeight ?? 0;
+      const height = header.offsetHeight + noticeHeight;
+      root.style.setProperty('--settings-offline-height', `${noticeHeight}px`);
+      if (height === headerHeight) return;
+
+      root.style.setProperty('--settings-header-height', `${height}px`);
+      const growth = height - headerHeight;
+      headerHeight = height;
+      const focused = document.activeElement;
+      if (growth > 0 && focused instanceof HTMLElement && content.contains(focused)) {
+        const overflow = focused.getBoundingClientRect().bottom - window.innerHeight;
+        // Keep a field in view when a new notice pushes it past the bottom edge.
+        if (overflow > 0 && overflow <= growth) {
+          window.scrollBy({ top: overflow + 8, behavior: 'instant' });
+        }
+      }
+    };
+    const syncLayout = () => {
+      if (contentHeight !== content.offsetHeight) {
+        contentHeight = content.offsetHeight;
+        clampedJumpPosition.current = null;
+      }
+      updateHeaderHeight();
+      syncActiveSection();
+    };
+    const syncViewport = () => {
+      clampedJumpPosition.current = null;
+      syncLayout();
+    };
+
+    updateHeaderHeight();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncLayout);
+    observer?.observe(header);
+    observer?.observe(content);
+    if (offlineIndicator) observer?.observe(offlineIndicator);
+    window.addEventListener('scroll', syncActiveSection, { passive: true });
+    window.addEventListener('resize', syncViewport);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('scroll', syncActiveSection);
+      window.removeEventListener('resize', syncViewport);
+      root.style.removeProperty('--settings-header-height');
+      root.style.removeProperty('--settings-offline-height');
+      root.classList.remove('settings-page-open');
+      clampedJumpPosition.current = null;
+    };
+  }, [loading, loadFailed, offlineIndicatorRef]);
+
+  useLayoutEffect(() => {
+    const sidebar = sidebarRef.current;
+    const item = sidebar?.querySelector('[aria-current="location"]');
+    if (!sidebar || !item) return;
+
+    const revealCurrentItem = () => {
+      if (!sidebar.clientHeight || sidebar.scrollHeight <= sidebar.clientHeight) return;
+
+      const { top, bottom } = sidebar.getBoundingClientRect();
+      const itemBounds = item.getBoundingClientRect();
+      // Scroll within the menu so the document and its focused control stay put.
+      if (itemBounds.top < top + 4) sidebar.scrollTop += itemBounds.top - top - 4;
+      else if (itemBounds.bottom > bottom - 4) sidebar.scrollTop += itemBounds.bottom - bottom + 4;
+    };
+
+    revealCurrentItem();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(revealCurrentItem);
+    observer?.observe(sidebar);
+    return () => observer?.disconnect();
+  }, [activeSection, loading, loadFailed]);
 
   useEffect(() => {
     const fetchSettings = async () => {
@@ -273,7 +393,7 @@ const UserSettings = () => {
       setLoadFailed(false);
       setError('');
       try {
-        const data = await getUserSettings();
+        const data = await getUserSettings({ waitForPendingWrites: true });
         resetSettings({
           theme: normalizeTheme(data.theme),
           textSize: data.textSize || DEFAULT_READER_APPEARANCE.textSize,
@@ -728,12 +848,19 @@ const UserSettings = () => {
     }
   }, [applyServerValues, flushSettings, updateSetting]);
 
-  const scrollToSection = (sectionId: string) => {
-    setActiveSection(sectionId);
-    const el = sectionRefs.current[sectionId];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+  const scrollToSection = (id: SectionId) => {
+    const section = document.getElementById(`settings-${id}`);
+    const heading = document.getElementById(`settings-${id}-heading`);
+    if (!section || !heading) return;
+
+    heading.focus({ preventScroll: true });
+    section.scrollIntoView?.({ behavior: 'instant', block: 'start' });
+    const headerBottom = headerRef.current?.getBoundingClientRect().bottom ?? 0;
+    // Keep the requested section selected when the end of the document limits the jump.
+    clampedJumpPosition.current = section.getBoundingClientRect().top > headerBottom + 16
+      ? window.scrollY : null;
+    setActiveSection(id);
+    setSectionChoice(null);
   };
 
   if (loading) {
@@ -750,8 +877,8 @@ const UserSettings = () => {
   // PUT the component's default values over the real ones on the server.
   if (loadFailed) {
     return (
-      <Container className="py-4" style={{ maxWidth: '1100px' }}>
-        <h2 className="settings-page-header">Settings</h2>
+      <Container as="main" className="settings-page py-4">
+        <h1 className="settings-page-title">Settings</h1>
         <Alert variant="danger">
           <p className="mb-3">{error || 'Failed to load settings. Please try again later.'}</p>
           <Button variant="outline-danger" onClick={() => setReloadKey(k => k + 1)}>
@@ -763,46 +890,50 @@ const UserSettings = () => {
   }
 
   return (
-    <Container className="py-4" style={{ maxWidth: '1100px' }}>
-      <h2 className="settings-page-header settings-page-header--with-hint">Settings</h2>
-      <p className="settings-page-hint text-muted">Changes are saved automatically.</p>
+    <Container as="main" className="settings-page">
+      <header className="settings-header" ref={headerRef} data-save-status={saveStatus}>
+        <div className="settings-header-top">
+          <h1 className="settings-page-title">Settings</h1>
+          <SaveStatus status={saveStatus} error={saveError} onRetry={saveNow} />
+        </div>
+        <div className="settings-section-picker">
+          <Form.Label htmlFor="settings-section">Settings section</Form.Label>
+          <Form.Select id="settings-section" value={sectionChoice ?? activeSection}
+            onChange={event => setSectionChoice(event.target.value as SectionId)}>
+            {SECTION_IDS.map(id => <option key={id} value={id}>{SECTIONS[id].label}</option>)}
+          </Form.Select>
+          <Button type="button" variant="outline-secondary"
+            onClick={() => scrollToSection(sectionChoice ?? activeSection)}>Go</Button>
+        </div>
+      </header>
 
       <div className="settings-layout">
-        {/* Sidebar */}
-        <nav className="settings-sidebar">
-          {SECTIONS.map(s => (
+        <nav className="settings-sidebar" aria-label="Settings section" ref={sidebarRef}>
+          {SECTION_IDS.map(id => (
             <button
-              key={s.id}
-              className={`settings-sidebar-item ${activeSection === s.id ? 'active' : ''}`}
-              onClick={() => scrollToSection(s.id)}
+              key={id}
+              className="settings-sidebar-item"
+              aria-current={activeSection === id ? 'location' : undefined}
+              onClick={() => scrollToSection(id)}
               type="button"
             >
-              <span className="settings-sidebar-icon">{s.icon}</span>
-              {s.label}
+              <span className="settings-sidebar-icon" aria-hidden="true">{SECTIONS[id].icon}</span>
+              {SECTIONS[id].label}
             </button>
           ))}
         </nav>
 
-        {/* Content */}
-        <div className="settings-content">
-          <Form onSubmit={handleSubmit} onBlur={saveNow} id="settings-form">
-            {/* Appearance */}
-            <div ref={el => { sectionRefs.current.appearance = el; }} className="settings-section-card mb-4">
-              <div className="settings-section-header">
-                <span className="settings-section-header-icon">{'\uD83C\uDFA8'}</span>
-                <span>Appearance</span>
-              </div>
+        <div className="settings-content" ref={contentRef}>
+          <Form onSubmit={handleSubmit} onBlur={() => {
+            if (saveStatus !== 'error') saveNow();
+          }} id="settings-form">
+            <SettingsSection id="appearance">
               <AppearanceSettings settings={settings as Settings} handleChange={handleChange}
                 setReaderContentWidth={width => setField('readerContentWidth', width, SAVE_DELAY_MS.slider)}
                 resetReadingAppearance={resetReadingAppearance} />
-            </div>
+            </SettingsSection>
 
-            {/* Reading */}
-            <div ref={el => { sectionRefs.current.reading = el; }} className="settings-section-card mb-4">
-              <div className="settings-section-header">
-                <span className="settings-section-header-icon">{'\uD83D\uDCDA'}</span>
-                <span>Reading</span>
-              </div>
+            <SettingsSection id="reading">
               <ReadingSettings
                 settings={settings as Settings}
                 handleChange={handleChange}
@@ -811,36 +942,21 @@ const UserSettings = () => {
                 onSaveProviderKey={handleSaveProviderKey}
                 onClearProviderKey={handleClearProviderKey}
               />
-            </div>
+            </SettingsSection>
 
-            {/* Navigation */}
-            <div ref={el => { sectionRefs.current.navigation = el; }} className="settings-section-card mb-4">
-              <div className="settings-section-header">
-                <span className="settings-section-header-icon">{'\u2699\uFE0F'}</span>
-                <span>Navigation</span>
-              </div>
+            <SettingsSection id="navigation">
               <NavigationSettings settings={settings as Settings} handleChange={handleChange} />
-            </div>
+            </SettingsSection>
 
-            {/* News feeds */}
-            <div ref={el => { sectionRefs.current.news = el; }} className="settings-section-card mb-4">
-              <div className="settings-section-header">
-                <span className="settings-section-header-icon">{'📰'}</span>
-                <span>News Feeds</span>
-              </div>
+            <SettingsSection id="news">
               <NewsFeedSettings
                 settings={settings as Settings}
                 handleChange={handleChange}
                 languages={languages as Array<{ languageId: number; name: string }>}
               />
-            </div>
+            </SettingsSection>
 
-            {/* AI Provider */}
-            <div ref={el => { sectionRefs.current.ai = el; }} className="settings-section-card settings-ai mb-4">
-              <div className="settings-section-header">
-                <span className="settings-section-header-icon">{'\uD83E\uDD16'}</span>
-                <span>AI Provider</span>
-              </div>
+            <SettingsSection id="ai">
               <AiProviderSettings
                 settings={settings as Settings}
                 handleChange={handleChange}
@@ -858,14 +974,9 @@ const UserSettings = () => {
                 settings={settings as Settings}
                 onChange={(field, value) => setField(field, value, SAVE_DELAY_MS.typing)}
               />
-            </div>
+            </SettingsSection>
 
-            {/* Discord */}
-            <div ref={el => { sectionRefs.current.discord = el; }} className="settings-section-card mb-4">
-              <div className="settings-section-header">
-                <span className="settings-section-header-icon">{'\uD83D\uDCE8'}</span>
-                <span>Discord Reports</span>
-              </div>
+            <SettingsSection id="discord">
               <DiscordSettings
                 settings={settings as Settings}
                 handleChange={handleChange}
@@ -880,14 +991,9 @@ const UserSettings = () => {
                 reportMessage={reportMessage}
                 onSendReportNow={handleSendReportNow}
               />
-            </div>
+            </SettingsSection>
 
-            {/* Hardcover */}
-            <div ref={el => { sectionRefs.current.hardcover = el; }} className="settings-section-card mb-4">
-              <div className="settings-section-header">
-                <span className="settings-section-header-icon">HC</span>
-                <span>Hardcover</span>
-              </div>
+            <SettingsSection id="hardcover">
               <HardcoverSettings
                 settings={settings as Settings}
                 handleChange={handleChange}
@@ -901,25 +1007,18 @@ const UserSettings = () => {
                 onClearToken={handleClearHardcoverToken}
                 onSyncAll={handleSyncAllHardcover}
               />
-            </div>
+            </SettingsSection>
           </Form>
 
-          {/* mpv Player - outside form since token generation/revocation has independent actions */}
-          <div ref={el => { sectionRefs.current.mpv = el; }} className="settings-section-card mb-4">
-            <div className="settings-section-header">
-              <span className="settings-section-header-icon">{'\uD83C\uDFAC'}</span>
-              <span>mpv / mpv.net Player</span>
-            </div>
+          <SettingsSection id="mpv">
             <MpvSettings />
-          </div>
+          </SettingsSection>
 
-          {/* Data Management - outside form since it has independent actions */}
-          <div ref={el => { sectionRefs.current.data = el; }} className="settings-section-card mb-4">
-            <div className="settings-section-header">
-              <span className="settings-section-header-icon">{'\uD83D\uDDC4\uFE0F'}</span>
-              <span>Data Management</span>
-            </div>
+          <SettingsSection id="account">
             <PasswordSettings />
+          </SettingsSection>
+
+          <SettingsSection id="data">
             <DataManagementSettings
               audioStorage={audioStorage}
               loadingStorage={loadingStorage}
@@ -937,11 +1036,9 @@ const UserSettings = () => {
               resetStatsMessage={resetStatsMessage}
               onResetStatistics={handleResetStatistics}
             />
-          </div>
+          </SettingsSection>
         </div>
       </div>
-
-      <SaveStatus status={saveStatus} error={saveError} onRetry={saveNow} />
     </Container>
   );
 };

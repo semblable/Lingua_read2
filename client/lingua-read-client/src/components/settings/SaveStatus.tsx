@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Button, Spinner } from 'react-bootstrap';
 import type { AutoSaveStatus } from '../../hooks/useAutoSave';
 
@@ -7,24 +8,13 @@ interface SaveStatusProps {
   onRetry: () => void;
 }
 
-/**
- * Sticky pill at the bottom of the settings page, where it stays in view however far the page is
- * scrolled. Hidden while there is nothing to report.
- */
 const SaveStatus = ({ status, error, onRetry }: SaveStatusProps) => {
+  const statusRef = useRef<HTMLDivElement>(null);
   const isError = status === 'error';
   return (
-    <div className="settings-save-status-dock">
-      <div
-        className={[
-          'settings-save-status',
-          status === 'idle' ? 'settings-save-status--hidden' : '',
-          isError ? 'settings-save-status--error' : ''
-        ].filter(Boolean).join(' ')}
-        role={isError ? 'alert' : 'status'}
-        aria-live={isError ? 'assertive' : 'polite'}
-        data-status={status}
-      >
+    <div ref={statusRef} tabIndex={-1} className="settings-save-status" data-status={status}>
+      {status === 'idle' && <span>Changes are saved automatically.</span>}
+      <div role="status" aria-atomic="true" className="settings-save-status-message">
         {(status === 'pending' || status === 'saving') && (
           <>
             <Spinner animation="border" size="sm" aria-hidden="true" />
@@ -37,16 +27,21 @@ const SaveStatus = ({ status, error, onRetry }: SaveStatusProps) => {
             <span>All changes saved</span>
           </>
         )}
-        {isError && (
-          <>
+      </div>
+      {isError && (
+        <div className="settings-save-status-error">
+          <div role="alert" tabIndex={0} className="settings-save-status-message">
             <i className="bi bi-exclamation-triangle-fill" aria-hidden="true" />
             <span>Couldn't save your changes{error ? `: ${error}` : '.'}</span>
-            <Button variant="outline-danger" size="sm" type="button" onClick={onRetry}>
-              Retry
-            </Button>
-          </>
-        )}
-      </div>
+          </div>
+          <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
+            statusRef.current?.focus({ preventScroll: true });
+            onRetry();
+          }}>
+            Retry
+          </Button>
+        </div>
+      )}
     </div>
   );
 };

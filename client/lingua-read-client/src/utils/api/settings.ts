@@ -7,18 +7,28 @@ export type SrsExampleSentenceDisplay = NonNullable<UserSettings['srsExampleSent
 export type UpdateUserSettingsInput = RequestBodyOf<'/api/UserSettings', 'put'>;
 export type AudioStorageSize = ResponseOf<'/api/UserSettings/audio-storage-size', 'get'>;
 
-export const getUserSettings = async (): Promise<UserSettings> => {
+// All writers share one queue, including explicit secret saves and debounced
+// form/reader patches. A late response must not overwrite a newer settings save.
+let settingsUpdateTail: Promise<unknown> = Promise.resolve();
+
+export const getUserSettings = async (
+  { waitForPendingWrites = false }: { waitForPendingWrites?: boolean } = {},
+): Promise<UserSettings> => {
   try {
+    if (waitForPendingWrites) {
+      let pending: Promise<unknown>;
+      do {
+        pending = settingsUpdateTail;
+        // A failed write still leaves a readable server snapshot.
+        await pending.catch(() => undefined);
+      } while (pending !== settingsUpdateTail);
+    }
     return await fetchApi<UserSettings>('/usersettings');
   } catch (error) {
     console.error('Failed to get user settings:', error);
     throw error;
   }
 };
-
-// All writers share one queue, including explicit secret saves and debounced
-// form/reader patches. A late response must not overwrite a newer settings save.
-let settingsUpdateTail: Promise<unknown> = Promise.resolve();
 
 export const updateUserSettings = (
   settings: UpdateUserSettingsInput,

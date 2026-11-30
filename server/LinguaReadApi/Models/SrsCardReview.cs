@@ -49,7 +49,14 @@ namespace LinguaReadApi.Models
         public int Flag { get; set; } = 0;        // 0=none, 1-4=colored flags
         public string? Tags { get; set; }          // comma-separated user tags
 
+        [ConcurrencyCheck]
+        public int? SelectedExamplePhraseId { get; set; }
+
+        [ConcurrencyCheck]
+        public bool ExampleSentenceDisabled { get; set; }
+
         // Navigation properties
+        public virtual SrsPhrase? SelectedExamplePhrase { get; set; }
         public virtual Word Word { get; set; } = null!;
         public virtual User User { get; set; } = null!;
     }

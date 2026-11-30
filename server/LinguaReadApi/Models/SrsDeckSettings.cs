@@ -8,6 +8,7 @@ public class SrsDeckSettings
     public int? MaxNewCards { get; set; }
     public int? MaxReviews { get; set; }
     public bool? NewCardsIgnoreReviewLimit { get; set; }
+    public SrsExampleSentenceDisplay? ExampleSentenceDisplay { get; set; }
 
     public DateOnly? TodayStudyDay { get; set; }
     public DateTime? TodayExpiresAt { get; set; }

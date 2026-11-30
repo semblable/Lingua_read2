@@ -2,7 +2,9 @@ import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Alert, Button, Col, Form, Modal, Row, Spinner } from 'react-bootstrap';
 import { getSrsDeckSettings, updateSrsDeckSettings } from '../../utils/api';
 import type { Language } from '../../utils/api/languages';
+import type { SrsExampleSentenceDisplay } from '../../utils/api/settings';
 import type { SrsDeckSettings } from '../../utils/api/srs';
+import { SrsExampleSentenceSelect } from './SrsCardDisplaySettings';
 
 type Props = {
   language?: Language;
@@ -44,7 +46,7 @@ function DailyLimitFields({
 
 const numberOrNull = (value: string) => value === '' ? null : Number(value);
 
-function DeckLimitsModal({ languageId, name, onSaved, onClose }: {
+function DeckOptionsModal({ languageId, name, onSaved, onClose }: {
   languageId: number;
   name: string;
   onSaved: () => void;
@@ -56,6 +58,7 @@ function DeckLimitsModal({ languageId, name, onSaved, onClose }: {
   const [todayMaxNew, setTodayMaxNew] = useState('');
   const [todayMaxReviews, setTodayMaxReviews] = useState('');
   const [ignoreReviewLimit, setIgnoreReviewLimit] = useState('');
+  const [exampleSentenceDisplay, setExampleSentenceDisplay] = useState<SrsExampleSentenceDisplay | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -68,9 +71,10 @@ function DeckLimitsModal({ languageId, name, onSaved, onClose }: {
       setTodayMaxNew(String(data.todayMaxNewCards ?? ''));
       setTodayMaxReviews(String(data.todayMaxReviews ?? ''));
       setIgnoreReviewLimit(String(data.newCardsIgnoreReviewLimit ?? ''));
+      setExampleSentenceDisplay(data.exampleSentenceDisplay ?? null);
       setOptions(data);
     }).catch(err => {
-      if (!cancelled) setError(err instanceof Error ? err.message : 'Unable to load deck limits.');
+      if (!cancelled) setError(err instanceof Error ? err.message : 'Unable to load deck options.');
     });
     return () => { cancelled = true; };
   }, [languageId]);
@@ -88,9 +92,10 @@ function DeckLimitsModal({ languageId, name, onSaved, onClose }: {
         todayMaxNewCards: numberOrNull(todayMaxNew),
         todayMaxReviews: numberOrNull(todayMaxReviews),
         newCardsIgnoreReviewLimit: ignoreReviewLimit === '' ? null : ignoreReviewLimit === 'true',
+        exampleSentenceDisplay,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save deck limits.');
+      setError(err instanceof Error ? err.message : 'Unable to save deck options.');
       setSaving(false);
       return;
     }
@@ -99,14 +104,14 @@ function DeckLimitsModal({ languageId, name, onSaved, onClose }: {
   };
 
   return (
-    <Modal show onHide={saving ? undefined : onClose} centered aria-labelledby="srs-deck-limits-title">
+    <Modal show onHide={saving ? undefined : onClose} centered aria-labelledby="srs-deck-options-title">
       <Modal.Header closeButton={!saving}>
-        <Modal.Title id="srs-deck-limits-title">{name} deck limits</Modal.Title>
+        <Modal.Title id="srs-deck-options-title">{name} deck options</Modal.Title>
       </Modal.Header>
       <Form onSubmit={save}>
         <Modal.Body>
           {error && <Alert variant="danger">{error}</Alert>}
-          {!options && !error && <Spinner size="sm" role="status"><span className="visually-hidden">Loading deck limits</span></Spinner>}
+          {!options && !error && <Spinner size="sm" role="status"><span className="visually-hidden">Loading deck options</span></Spinner>}
           {options && (
             <>
               <p className="text-muted small">
@@ -116,7 +121,7 @@ function DeckLimitsModal({ languageId, name, onSaved, onClose }: {
                 deckLimit={maxNew} todayLimit={todayMaxNew} setDeckLimit={setMaxNew} setTodayLimit={setTodayMaxNew} />
               <DailyLimitFields label="Maximum reviews/day" min={1} defaultLimit={options.defaultMaxReviews}
                 deckLimit={maxReviews} todayLimit={todayMaxReviews} setDeckLimit={setMaxReviews} setTodayLimit={setTodayMaxReviews} />
-              <Form.Group controlId="srs-deck-ignore-review-limit">
+              <Form.Group controlId="srs-deck-ignore-review-limit" className="mb-3">
                 <Form.Label>New cards ignore review limit</Form.Label>
                 <Form.Select value={ignoreReviewLimit} onChange={event => setIgnoreReviewLimit(event.target.value)}>
                   <option value="">Use shared default ({options.defaultNewCardsIgnoreReviewLimit ? 'on' : 'off'})</option>
@@ -125,12 +130,14 @@ function DeckLimitsModal({ languageId, name, onSaved, onClose }: {
                 </Form.Select>
                 <Form.Text>When off, scheduled reviews take available review slots first. Set new cards to 0 to pause introductions.</Form.Text>
               </Form.Group>
+              <SrsExampleSentenceSelect id="srs-deck-example-sentence-display" value={exampleSentenceDisplay}
+                sharedDefault={options.defaultExampleSentenceDisplay ?? 'front'} onChange={setExampleSentenceDisplay} />
             </>
           )}
         </Modal.Body>
         <Modal.Footer>
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button type="submit" disabled={!options || saving}>{saving ? 'Saving…' : 'Save deck limits'}</Button>
+          <Button type="submit" disabled={!options || saving}>{saving ? 'Saving…' : 'Save deck options'}</Button>
         </Modal.Footer>
       </Form>
     </Modal>
@@ -142,10 +149,10 @@ export default function SrsDeckOptions({ language, onSaved }: Props) {
   return (
     <>
       <Button variant="outline-secondary" size="sm" disabled={language?.languageId == null} onClick={() => setShow(true)}>
-        Deck limits
+        Deck options
       </Button>
       {show && language?.languageId != null && (
-        <DeckLimitsModal key={language.languageId} languageId={language.languageId} name={language.name ?? 'Language'}
+        <DeckOptionsModal key={language.languageId} languageId={language.languageId} name={language.name ?? 'Language'}
           onSaved={onSaved} onClose={() => setShow(false)} />
       )}
     </>

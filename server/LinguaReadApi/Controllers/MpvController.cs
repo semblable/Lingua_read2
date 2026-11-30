@@ -329,29 +329,9 @@ namespace LinguaReadApi.Controllers
 
             var (exactMap, foldedMap) = BuildLookupMaps(userWords, effectiveLanguage);
 
-            var tokResult = Tokenizer.Tokenize(text.Content, effectiveLanguage);
-            var rawTokens = new List<string>();
-            foreach (var token in tokResult.Tokens)
-            {
-                if (!token.IsWord) continue;
-                var trimmed = token.Text.Trim();
-                if (trimmed.Length == 0) continue;
-                rawTokens.Add(trimmed);
-                if (trimmed.Contains('-'))
-                {
-                    foreach (var part in trimmed.Split('-', StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        if (!string.IsNullOrWhiteSpace(part))
-                        {
-                            rawTokens.Add(part);
-                        }
-                    }
-                }
-            }
-
             var seenKeys = new HashSet<string>(StringComparer.Ordinal);
             var candidateTerms = new List<string>();
-            foreach (var raw in rawTokens)
+            foreach (var raw in ExtractAutoTranslateTokens(text.Content, effectiveLanguage))
             {
                 var key = Tokenizer.NormalizeKey(raw, effectiveLanguage);
                 if (string.IsNullOrWhiteSpace(key) || key.Length > MaxTermLength || Tokenizer.IsPureNumericToken(key))
@@ -463,7 +443,7 @@ namespace LinguaReadApi.Controllers
                     .Where(w => w.UserId == userId && w.LanguageId == trackedText.LanguageId)
                     .ToListAsync(cancellationToken);
 
-                var (trackedExactMap, _) = BuildLookupMaps(existingWords, trackedLanguage);
+                var (trackedExactMap, trackedFoldedMap) = BuildLookupMaps(existingWords, trackedLanguage);
                 var existingLinkedWordIds = (await _context.TextWords
                     .Where(tw => tw.TextId == trackedText.TextId)
                     .Select(tw => tw.WordId)
@@ -570,10 +550,34 @@ namespace LinguaReadApi.Controllers
                     }
                 }
 
-                await SrsCardLifecycle.ApplyStatusRulesAsync(_context, userId, statusChangedExistingWords, settings);
+                HashSet<Word>? wordsWithExamples = null;
+                if (settings?.SrsAutoCaptureExampleSentence != false && newWordStatus <= 4)
+                {
+                    var remaining = createdWords.Concat(statusChangedExistingWords)
+                        .ToDictionary(w => Tokenizer.NormalizeKey(w.Term, trackedLanguage), StringComparer.Ordinal);
+                    var examples = new Dictionary<Word, string>();
+                    foreach (var line in trackedText.Content.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (remaining.Count == 0) break;
+                        foreach (var raw in ExtractAutoTranslateTokens(line, trackedLanguage))
+                        {
+                            var saved = ResolveSingleWord(raw, trackedLanguage, trackedExactMap, trackedFoldedMap);
+                            var key = Tokenizer.NormalizeKey(saved?.Term ?? raw, trackedLanguage);
+                            if (remaining.TryGetValue(key, out var word) && SrsMinedSentences.ContainsTerm(line, word.Term, trackedLanguage))
+                            {
+                                remaining.Remove(key);
+                                examples.Add(word, line);
+                            }
+                        }
+                    }
+
+                    wordsWithExamples = await SrsMinedSentences.CaptureFirstBatchAsync(_context, examples, trackedText, cancellationToken);
+                }
+
+                await SrsCardLifecycle.ApplyStatusRulesAsync(_context, userId, statusChangedExistingWords, settings, wordsWithExamples);
                 foreach (var createdWord in createdWords)
                 {
-                    await SrsCardLifecycle.ApplyStatusRulesAsync(_context, createdWord, hasSentence: false, settings);
+                    await SrsCardLifecycle.ApplyStatusRulesAsync(_context, createdWord, wordsWithExamples?.Contains(createdWord) == true, settings);
                 }
 
                 await _context.SaveChangesAsync(cancellationToken);
@@ -788,6 +792,20 @@ namespace LinguaReadApi.Controllers
             }
 
             return string.IsNullOrWhiteSpace(trimmed) ? "Untitled mpv Session" : trimmed;
+        }
+
+        private static IEnumerable<string> ExtractAutoTranslateTokens(string content, Language? language)
+        {
+            foreach (var token in Tokenizer.Tokenize(content, language).Tokens)
+            {
+                if (!token.IsWord) continue;
+                var word = token.Text.Trim();
+                if (word.Length == 0) continue;
+                yield return word;
+                if (!word.Contains('-')) continue;
+                foreach (var part in word.Split('-', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    yield return part;
+            }
         }
 
         private static string BuildSrtContent(IReadOnlyList<MpvValidCue> cues)

@@ -236,6 +236,9 @@ namespace LinguaReadApi.Models
         // or "mixed" (per-card alternation between the two styles).
         [StringLength(20)]
         public string SrsCardType { get; set; } = "translation";
+
+        public bool SrsAutoCaptureExampleSentence { get; set; } = true;
+        public SrsExampleSentenceDisplay SrsExampleSentenceDisplay { get; set; } = SrsExampleSentenceDisplay.Front;
         
         // Creation timestamps
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

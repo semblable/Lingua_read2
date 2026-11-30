@@ -4,6 +4,7 @@ import { enqueueIfOffline } from '../offline/enqueueIfOffline';
 import { newClientEventId } from '../offline/clientEventId';
 import { removePending } from '../offline/syncQueue';
 import { tzOffsetMinutes as tzOffset } from '../timezone';
+import type { SrsExampleSentenceDisplay } from './settings';
 
 export type SrsDueCards = ResponseOf<'/api/Srs/due', 'get'>;
 export type SrsStats = ResponseOf<'/api/Srs/stats', 'get'>;
@@ -16,7 +17,12 @@ export type SrsStoryGenerationResult = ResponseOf<'/api/Srs/story-generate', 'po
 export type SrsReviewResult = ResponseOf<'/api/Srs/review', 'post'>;
 export type SrsSuspendedCards = ResponseOf<'/api/Srs/suspended', 'get'>;
 export type SrsDeckSettings = ResponseOf<'/api/Srs/decks/{languageId}/settings', 'get'>;
-export type SrsDeckSettingsUpdate = RequestBodyOf<'/api/Srs/decks/{languageId}/settings', 'put'>;
+export type SrsDeckSettingsUpdate = Omit<
+  RequestBodyOf<'/api/Srs/decks/{languageId}/settings', 'put'>, 'exampleSentenceDisplay'
+> & {
+  // Null clears the override. The generated nullable enum $ref omits null.
+  exampleSentenceDisplay?: SrsExampleSentenceDisplay | null;
+};
 export type SrsDetailedStats = ResponseOf<'/api/Srs/stats/detailed', 'get'>;
 export type SrsCardInfo = ResponseOf<'/api/Srs/cards/{cardId}/info', 'get'>;
 export type SrsSimulationRequest = RequestBodyOf<'/api/Srs/stats/simulate', 'post'>;

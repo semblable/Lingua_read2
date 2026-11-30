@@ -26,7 +26,7 @@ namespace LinguaReadApi.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
-    public class SrsController : ControllerBase
+    public partial class SrsController : ControllerBase
     {
         // Controls whether cloze and mixed review modes populate ClozeSentence on due cards.
         private static readonly bool ClozeReviewEnabled = true;
@@ -75,7 +75,7 @@ namespace LinguaReadApi.Controllers
             var day = DayContext(settings, timezoneOffsetMinutes, UtcNow);
             bool hasTodayLimit = dto.TodayMaxNewCards.HasValue || dto.TodayMaxReviews.HasValue;
             if (hasTodayLimit && dto.StudyDay != day.Today)
-                return Conflict(new { message = "A new SRS day has started. Reopen deck limits to set today's limits." });
+                return Conflict(new { message = "A new SRS day has started. Reopen deck options to set today's limits." });
 
             var deck = await _context.SrsDeckSettings.FindAsync(userId, languageId);
             if (deck == null)
@@ -91,6 +91,7 @@ namespace LinguaReadApi.Controllers
             deck.MaxNewCards = dto.MaxNewCards;
             deck.MaxReviews = dto.MaxReviews;
             deck.NewCardsIgnoreReviewLimit = dto.NewCardsIgnoreReviewLimit;
+            deck.ExampleSentenceDisplay = dto.ExampleSentenceDisplay;
             deck.TodayStudyDay = hasTodayLimit ? day.Today : null;
             deck.TodayExpiresAt = hasTodayLimit ? day.TomorrowStartUtc : null;
             deck.TodayMaxNewCards = dto.TodayMaxNewCards;
@@ -103,7 +104,7 @@ namespace LinguaReadApi.Controllers
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException
                 { SqlState: PostgresErrorCodes.UniqueViolation })
             {
-                return Conflict(new { message = "Deck limits were saved in another session. Reopen them to make changes." });
+                return Conflict(new { message = "Deck options were saved in another session. Reopen them to make changes." });
             }
 
             return DeckSettingsDto(settings, deck, day);
@@ -119,9 +120,11 @@ namespace LinguaReadApi.Controllers
                 DefaultMaxNewCards = defaults.MaxNewCards,
                 DefaultMaxReviews = defaults.MaxReviews,
                 DefaultNewCardsIgnoreReviewLimit = defaults.NewCardsIgnoreReviewLimit,
+                DefaultExampleSentenceDisplay = settings?.SrsExampleSentenceDisplay ?? SrsExampleSentenceDisplay.Front,
                 MaxNewCards = deck?.MaxNewCards,
                 MaxReviews = deck?.MaxReviews,
                 NewCardsIgnoreReviewLimit = deck?.NewCardsIgnoreReviewLimit,
+                ExampleSentenceDisplay = deck?.ExampleSentenceDisplay,
                 TodayMaxNewCards = today ? deck?.TodayMaxNewCards : null,
                 TodayMaxReviews = today ? deck?.TodayMaxReviews : null,
             };
@@ -182,7 +185,8 @@ namespace LinguaReadApi.Controllers
             // 1T requires a saved sentence containing the card's word; pre-filter phraseless cards in SQL
             // so high-frequency words without examples don't exhaust the over-fetch window.
             if (onlyOneTarget)
-                query = query.Where(scr => _context.SrsPhrases.Any(sp => sp.UserId == userId && sp.WordId == scr.WordId));
+                query = query.Where(scr => !scr.ExampleSentenceDisabled &&
+                    _context.SrsPhrases.Any(sp => sp.UserId == userId && sp.WordId == scr.WordId));
 
             // The 1T filter drops multi-unknown sentences after fetching, so over-fetch when it's on.
             int overFetch = onlyOneTarget ? 4 : 1;
@@ -209,7 +213,7 @@ namespace LinguaReadApi.Controllers
                 .ToListAsync();
             var phrasesByWordId = phrases
                 .GroupBy(p => p.WordId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.CreatedAt).ToList());
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.SrsPhraseId).ToList());
 
             // Read the source profile without loading the lesson body. Manual phrases and
             // examples without their original source can still use the card's language.
@@ -234,34 +238,13 @@ namespace LinguaReadApi.Controllers
             var clozes = new Dictionary<int, string>();
             foreach (var card in allFetchedCards)
             {
-                if (!phrasesByWordId.TryGetValue(card.WordId, out var cardPhrases)) continue;
+                if (card.ExampleSentenceDisabled || !phrasesByWordId.TryGetValue(card.WordId, out var cardPhrases)) continue;
                 var languageIdForCard = card.Word.LanguageId;
                 var cardLanguage = cardLanguages.GetValueOrDefault(languageIdForCard);
-                var primaryIndex = -1;
-                for (var i = 0; i < cardPhrases.Count; i++)
-                {
-                    var phrase = cardPhrases[i];
-                    var source = MinedSourceLanguage(phrase, languageIdForCard);
-                    if (emitClozeSentence && BuildClozeSentence(phrase.Sentence, card.Word.Term, source ?? cardLanguage,
-                        useReaderSpans: source != null) is { } cloze)
-                    {
-                        clozes[card.SrsCardReviewId] = cloze;
-                        primaryIndex = i;
-                        break;
-                    }
-                    if (primaryIndex < 0 && SrsMinedSentences.ContainsTerm(phrase.Sentence, card.Word.Term, source ?? cardLanguage))
-                    {
-                        primaryIndex = i;
-                        if (!emitClozeSentence) break;
-                    }
-                }
-                if (primaryIndex < 0) continue;
-                var primary = cardPhrases[primaryIndex];
-                if (primaryIndex > 0)
-                {
-                    cardPhrases.RemoveAt(primaryIndex);
-                    cardPhrases.Insert(0, primary);
-                }
+                var primary = PlacePrimaryExampleFirst(card, cardPhrases, cardLanguage,
+                    phrase => MinedSourceLanguage(phrase, languageIdForCard), emitClozeSentence, out var cloze);
+                if (primary == null) continue;
+                if (cloze != null) clozes[card.SrsCardReviewId] = cloze;
                 examples.Add(new SrsUnknownWordCounter.Sentence(card.SrsCardReviewId, card.WordId, languageIdForCard,
                     primary.Sentence, MinedSourceLanguage(primary, languageIdForCard)));
             }
@@ -271,10 +254,12 @@ namespace LinguaReadApi.Controllers
             bool IsEligible(SrsCardReview card) => !onlyOneTarget || unknownCounts.GetValueOrDefault(card.SrsCardReviewId) == 1;
             SrsDueCardDto MapCard(SrsCardReview card)
             {
-                var cardPhrases = phrasesByWordId.GetValueOrDefault(card.WordId) ?? new List<SrsPhrase>();
+                var cardPhrases = card.ExampleSentenceDisabled
+                    ? new List<SrsPhrase>() : phrasesByWordId.GetValueOrDefault(card.WordId) ?? new List<SrsPhrase>();
                 int unknownWordsInBestPhrase = unknownCounts.GetValueOrDefault(card.SrsCardReviewId);
                 return ToDueCardDto(card, cardPhrases, unknownWordsInBestPhrase,
-                    clozes.GetValueOrDefault(card.SrsCardReviewId), scheduler, now);
+                    clozes.GetValueOrDefault(card.SrsCardReviewId), scheduler, now,
+                    budgets.GetValueOrDefault(card.Word.LanguageId)?.ExampleSentenceDisplay);
             }
 
             var validLearningCards = learningCardsPool.Where(IsEligible).ToList();
@@ -767,8 +752,7 @@ namespace LinguaReadApi.Controllers
             if (card == null) return NotFound();
             card.IsSuspended = true;
             card.SuspendReason = SrsSuspendReasons.Manual;
-            await _context.SaveChangesAsync();
-            return Ok(new { Message = "Card suspended." });
+            return await SaveCardMetadataAsync(new { Message = "Card suspended." });
         }
 
         // POST: api/srs/unsuspend/{cardId}
@@ -785,8 +769,7 @@ namespace LinguaReadApi.Controllers
                 return BadRequest(new { Message = "The word is ignored; change its status to review it again." });
             card.IsSuspended = false;
             card.SuspendReason = null;
-            await _context.SaveChangesAsync();
-            return Ok(new { Message = "Card unsuspended." });
+            return await SaveCardMetadataAsync(new { Message = "Card unsuspended." });
         }
 
         // GET: api/srs/suspended?languageId=1
@@ -833,8 +816,7 @@ namespace LinguaReadApi.Controllers
             if (card == null) return NotFound();
             var settings = await _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == userId);
             card.BuriedUntil = DayContext(settings, timezoneOffsetMinutes, UtcNow).TomorrowStartUtc;
-            await _context.SaveChangesAsync();
-            return Ok(new { Message = "Card buried until tomorrow." });
+            return await SaveCardMetadataAsync(new { Message = "Card buried until tomorrow." });
         }
 
         // PATCH: api/srs/cards/{cardId}
@@ -851,8 +833,20 @@ namespace LinguaReadApi.Controllers
             if (dto.Tags != null)
                 card.Tags = dto.Tags;
 
-            await _context.SaveChangesAsync();
-            return Ok(new { card.Flag, card.Tags });
+            return await SaveCardMetadataAsync(new { card.Flag, card.Tags });
+        }
+
+        private async Task<IActionResult> SaveCardMetadataAsync(object response)
+        {
+            try
+            {
+                await _context.SaveChangesAsync();
+                return Ok(response);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new { Message = "The card changed in another session. Try again." });
+            }
         }
 
         // GET: api/srs/heatmap?days=365&languageId=1&year=2026&timezoneOffsetMinutes=120
@@ -1126,7 +1120,8 @@ namespace LinguaReadApi.Controllers
             var defaults = SrsDeckLimits.FromDefaults(settings);
             return deckIds.ToDictionary(id => id, id => new SrsDeckBudget(
                 defaults.WithOverrides(decks.GetValueOrDefault(id), day.Today, day.NowUtc),
-                studied.GetValueOrDefault(id), due.GetValueOrDefault(id)));
+                studied.GetValueOrDefault(id), due.GetValueOrDefault(id),
+                decks.GetValueOrDefault(id)?.ExampleSentenceDisplay));
         }
 
         private static DateOnly? StudyDay(UserSettings? settings) =>
@@ -1313,7 +1308,8 @@ namespace LinguaReadApi.Controllers
             int unknownWordsInPhrase,
             string? clozeSentence,
             SrsScheduler scheduler,
-            DateTime now)
+            DateTime now,
+            SrsExampleSentenceDisplay? exampleSentenceDisplay)
         {
             var snapshot = card.ToSnapshot(estimateMissingState: true);
             return new SrsDueCardDto
@@ -1337,15 +1333,10 @@ namespace LinguaReadApi.Controllers
                 Lapses = card.Lapses,
                 Retrievability = scheduler.Retrievability(snapshot, now),
                 NextIntervals = PreviewSeconds(scheduler, snapshot, now),
-                Phrases = phrases
-                    .Select(p => new SrsPhraseDto
-                    {
-                        SrsPhraseId = p.SrsPhraseId,
-                        Sentence = p.Sentence,
-                        TextTitle = p.TextTitle,
-                        CreatedAt = p.CreatedAt
-                    }).ToList(),
+                SelectedExamplePhraseId = card.SelectedExamplePhraseId,
+                Phrases = phrases.Select(ToPhraseDto).ToList(),
                 UnknownWordsInPhrase = unknownWordsInPhrase,
+                ExampleSentenceDisplay = exampleSentenceDisplay,
                 ClozeSentence = clozeSentence
             };
         }
@@ -1985,8 +1976,10 @@ namespace LinguaReadApi.Controllers
         public List<long> NextIntervals { get; set; } = new();
         public int Flag { get; set; }
         public string? Tags { get; set; }
+        public int? SelectedExamplePhraseId { get; set; }
         public List<SrsPhraseDto> Phrases { get; set; } = new();
         public int UnknownWordsInPhrase { get; set; }
+        public SrsExampleSentenceDisplay? ExampleSentenceDisplay { get; set; }
 
         // Null when the user's SrsCardType setting is "translation" (default), or when
         // the card has no mined phrase, or when the term doesn't appear in the chosen
@@ -2088,6 +2081,8 @@ namespace LinguaReadApi.Controllers
 
         public bool? NewCardsIgnoreReviewLimit { get; set; }
 
+        public SrsExampleSentenceDisplay? ExampleSentenceDisplay { get; set; }
+
         [Range(0, 9999)]
         public int? TodayMaxNewCards { get; set; }
 
@@ -2104,9 +2099,11 @@ namespace LinguaReadApi.Controllers
         public int DefaultMaxNewCards { get; set; }
         public int DefaultMaxReviews { get; set; }
         public bool DefaultNewCardsIgnoreReviewLimit { get; set; }
+        public SrsExampleSentenceDisplay DefaultExampleSentenceDisplay { get; set; }
         public int? MaxNewCards { get; set; }
         public int? MaxReviews { get; set; }
         public bool? NewCardsIgnoreReviewLimit { get; set; }
+        public SrsExampleSentenceDisplay? ExampleSentenceDisplay { get; set; }
         public int? TodayMaxNewCards { get; set; }
         public int? TodayMaxReviews { get; set; }
     }

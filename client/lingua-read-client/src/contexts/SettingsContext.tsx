@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import type { SrsExampleSentenceDisplay } from '../utils/api/settings';
 import { normalizeTheme, readCachedTheme } from '../utils/theme';
 
 const DEFAULT_AI_PROVIDER = 'google';
@@ -99,6 +100,8 @@ export type Settings = {
   srsLapseMinimumIntervalDays: number;
   srsLearningStepMinutes: string;
   srsCardType: string;
+  srsAutoCaptureExampleSentence: boolean;
+  srsExampleSentenceDisplay: SrsExampleSentenceDisplay;
   srsRelearningStepMinutes: string;
   srsDesiredRetention: number;
   srsDayStartHour: number;
@@ -195,6 +198,8 @@ const defaultSettings: Settings = {
   srsLapseMinimumIntervalDays: 1,
   srsLearningStepMinutes: '1,10',
   srsCardType: 'translation',
+  srsAutoCaptureExampleSentence: true,
+  srsExampleSentenceDisplay: 'front',
   srsRelearningStepMinutes: '10',
   srsDesiredRetention: 0.9,
   srsDayStartHour: 4,
@@ -329,6 +334,8 @@ export const mergeSettings = (
       d.srsLapseMinimumIntervalDays ?? base.srsLapseMinimumIntervalDays,
     srsLearningStepMinutes: d.srsLearningStepMinutes || base.srsLearningStepMinutes,
     srsCardType: d.srsCardType || base.srsCardType,
+    srsAutoCaptureExampleSentence: d.srsAutoCaptureExampleSentence ?? base.srsAutoCaptureExampleSentence,
+    srsExampleSentenceDisplay: d.srsExampleSentenceDisplay ?? base.srsExampleSentenceDisplay,
     srsRelearningStepMinutes: d.srsRelearningStepMinutes || base.srsRelearningStepMinutes,
     srsDesiredRetention: d.srsDesiredRetention ?? base.srsDesiredRetention,
     srsDayStartHour: d.srsDayStartHour ?? base.srsDayStartHour,

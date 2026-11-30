@@ -23,11 +23,13 @@ internal readonly record struct SrsDeckLimits(int MaxNewCards, int MaxReviews, b
 internal readonly record struct SrsDueCounts(int Learning, int NewCards, int Reviews);
 internal readonly record struct SrsStudyCounts(int NewCards, int Reviews);
 
-internal sealed class SrsDeckBudget(SrsDeckLimits limits, SrsStudyCounts studied, SrsDueCounts due)
+internal sealed class SrsDeckBudget(SrsDeckLimits limits, SrsStudyCounts studied, SrsDueCounts due,
+    SrsExampleSentenceDisplay? exampleSentenceDisplay)
 {
     public SrsDeckLimits Limits { get; } = limits;
     public SrsStudyCounts Studied { get; } = studied;
     public SrsDueCounts Due { get; } = due;
+    public SrsExampleSentenceDisplay? ExampleSentenceDisplay { get; } = exampleSentenceDisplay;
 
     public int RemainingNew { get; } = SrsQueuePolicy.RemainingNew(
         limits.MaxNewCards, limits.MaxReviews, studied.NewCards, studied.Reviews, due.Reviews,

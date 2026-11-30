@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -61,14 +62,45 @@ namespace LinguaReadApi.Services.Srs
                 if (stored.Concat(context.SrsPhrases.Local.Where(p => p.WordId == word.WordId && p.UserId == word.UserId)
                     .Select(p => p.Sentence)).Any(s => !string.IsNullOrWhiteSpace(s) && ContainsTerm(s, word.Term, text.Language))) return false;
             }
+            AddExample(context, word, sentence, text);
+            return true;
+        }
+
+        /// <summary>Capture one example for each newly tracked word in a reader batch.</summary>
+        public static async Task<HashSet<Word>> CaptureFirstBatchAsync(AppDbContext context,
+            IReadOnlyDictionary<Word, string> examples, Text text, CancellationToken cancellationToken = default)
+        {
+            var wordsWithExamples = new HashSet<Word>();
+            if (examples.Count == 0) return wordsWithExamples;
+
+            var wordIds = examples.Keys.Where(w => w.WordId != 0).Select(w => w.WordId).ToArray();
+            var stored = wordIds.Length == 0 ? new List<SrsPhrase>() : await context.SrsPhrases.AsNoTracking()
+                .Where(p => p.UserId == text.UserId && wordIds.Contains(p.WordId))
+                .ToListAsync(cancellationToken);
+            var storedByWord = stored.ToLookup(p => p.WordId, p => p.Sentence);
+
+            foreach (var (word, sentence) in examples)
+            {
+                if (word.Status is < 1 or > 4) continue;
+                if (storedByWord[word.WordId].Any(s => ContainsTerm(s, word.Term, text.Language)))
+                    wordsWithExamples.Add(word);
+                else if (ContainsTerm(sentence, word.Term, text.Language))
+                {
+                    AddExample(context, word, sentence, text);
+                    wordsWithExamples.Add(word);
+                }
+            }
+
+            return wordsWithExamples;
+        }
+
+        private static void AddExample(AppDbContext context, Word word, string sentence, Text text) =>
             context.SrsPhrases.Add(new SrsPhrase
             {
                 Word = word, UserId = word.UserId,
                 Sentence = Tokenizer.NormalizeText(sentence, text.Language).Trim(),
                 TextId = text.TextId, TextTitle = text.Title, CreatedAt = DateTime.UtcNow
             });
-            return true;
-        }
 
         public static async Task<bool> ExistsAsync(
             AppDbContext context,

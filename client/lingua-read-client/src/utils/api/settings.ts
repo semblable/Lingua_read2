@@ -3,6 +3,7 @@ import type { ResponseOf, RequestBodyOf } from '../fetchApi';
 import { tzOffsetMinutes } from '../timezone';
 
 export type UserSettings = ResponseOf<'/api/UserSettings', 'get'>;
+export type SrsExampleSentenceDisplay = NonNullable<UserSettings['srsExampleSentenceDisplay']>;
 export type UpdateUserSettingsInput = RequestBodyOf<'/api/UserSettings', 'put'>;
 export type AudioStorageSize = ResponseOf<'/api/UserSettings/audio-storage-size', 'get'>;
 

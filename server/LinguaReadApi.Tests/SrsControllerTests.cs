@@ -128,7 +128,7 @@ public class SrsControllerTests
             }
         }
 
-        var writer = new ConcurrentWordSave(async () =>
+        var writer = new ConcurrentSave(async () =>
         {
             await using var other = new AppDbContext(options);
             var words = new WordsController(other, NullLogger<WordsController>.Instance)
@@ -160,7 +160,37 @@ public class SrsControllerTests
         Assert.Equal(2, writer.SaveAttempts);
     }
 
-    private sealed class ConcurrentWordSave(Func<Task> write) : SaveChangesInterceptor
+    [Fact]
+    public async Task BuryCard_ReturnsConflictWhenTheExampleChangesDuringTheWrite()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        var userId = Guid.NewGuid();
+        await using (var seed = new AppDbContext(options))
+        {
+            await seed.Database.EnsureCreatedAsync();
+            seed.Users.Add(new User { Id = userId, UserName = "reader" });
+            SeedData(seed, userId, 1);
+        }
+
+        var writer = new ConcurrentSave(async () =>
+        {
+            await using var other = new AppDbContext(options);
+            var card = await other.SrsCardReviews.SingleAsync(c => c.WordId == 1);
+            card.ExampleSentenceDisabled = true;
+            await other.SaveChangesAsync();
+        });
+        await using var context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>(options)
+            .AddInterceptors(writer).Options);
+
+        Assert.IsType<ConflictObjectResult>(await CreateController(context, userId).BuryCard(1));
+        var saved = await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.WordId == 1);
+        Assert.True(saved.ExampleSentenceDisabled);
+        Assert.Null(saved.BuriedUntil);
+    }
+
+    private sealed class ConcurrentSave(Func<Task> write) : SaveChangesInterceptor
     {
         public int SaveAttempts { get; private set; }
 
@@ -828,5 +858,128 @@ public class SrsControllerTests
         context.SaveChanges();
         Assert.Equal(2, Assert.Single((await controller.GetDueCards()).Value!).UnknownWordsInPhrase);
         Assert.Empty((await controller.GetDueCards(onlyOneTarget: true)).Value!);
+    }
+
+    [Fact]
+    public async Task CardContent_PersistsSelectedExampleAndCanHideItWithoutChangingSchedule()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var dbOptions = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var context = new AppDbContext(dbOptions);
+        await context.Database.EnsureCreatedAsync();
+        var userId = Guid.NewGuid();
+        var otherUserId = Guid.NewGuid();
+        context.Users.AddRange(
+            new User { Id = userId, UserName = "reader" },
+            new User { Id = otherUserId, UserName = "another_reader" });
+        SeedCardWithPhrase(context, userId, 420, "gato", "El gato duerme.", cardType: "cloze");
+        context.Texts.AddRange(
+            new Text { TextId = 12, UserId = userId, LanguageId = 1, Title = "Chapter 1", Content = "Un perro come. El gato cuesta 3.14 euros." },
+            new Text { TextId = 13, UserId = otherUserId, LanguageId = 1, Title = "Private", Content = "Otro gato salta." });
+        context.SaveChanges();
+        var card = await context.SrsCardReviews.SingleAsync();
+        var cardId = card.SrsCardReviewId;
+        var nextReviewAt = card.NextReviewAt;
+        context.ChangeTracker.Clear();
+        var controller = CreateController(context, userId);
+
+        var options = Assert.IsType<SrsCardExampleOptionsDto>(
+            Assert.IsType<OkObjectResult>((await controller.GetCardExamples(cardId, includeTexts: true)).Result).Value);
+        var original = Assert.Single(options.Saved);
+        var suggestion = Assert.Single(options.Sources);
+        Assert.Equal("El gato cuesta 3.14 euros.", suggestion.Sentence);
+        Assert.Equal("Chapter 1", suggestion.TextTitle);
+
+        var foreign = await controller.UpdateCardContent(cardId, new()
+        {
+            Example = new() { Sentence = "Otro gato salta.", TextId = 13 },
+            ExpectedExample = new(null, false)
+        });
+        Assert.IsType<NotFoundObjectResult>(foreign.Result);
+
+        var edited = Assert.IsType<SrsCardContentDto>(
+            Assert.IsType<OkObjectResult>((await controller.UpdateCardContent(cardId, new()
+            {
+                Translation = "cat",
+                ExpectedTranslation = "",
+                Example = new() { TextId = suggestion.TextId, Sentence = suggestion.Sentence },
+                ExpectedExample = new(null, false)
+            })).Result).Value);
+        Assert.Equal("cat", edited.Translation);
+        Assert.Equal("El ___ cuesta 3.14 euros.", edited.ClozeSentence);
+        Assert.Equal(edited.Phrases[0].SrsPhraseId, edited.SelectedExamplePhraseId);
+        Assert.NotEqual(original.SrsPhraseId, edited.SelectedExamplePhraseId);
+        Assert.Equal(edited.SelectedExamplePhraseId, Assert.Single((await controller.GetDueCards()).Value!).SelectedExamplePhraseId);
+
+        var stale = await controller.UpdateCardContent(cardId, new()
+        {
+            Translation = "stale definition",
+            ExpectedTranslation = "cat",
+            Example = new() { Sentence = "El gato maulla." },
+            ExpectedExample = new(null, false)
+        });
+        Assert.IsType<ConflictObjectResult>(stale.Result);
+        Assert.Equal("cat", (await context.WordTranslations.SingleAsync()).Translation);
+        Assert.Equal(2, await context.SrsPhrases.CountAsync());
+
+        Assert.IsType<OkObjectResult>((await controller.UpdateCardContent(cardId, new()
+        {
+            Example = new() { PhraseId = original.SrsPhraseId },
+            ExpectedExample = new(edited.SelectedExamplePhraseId, false)
+        })).Result);
+        var selected = Assert.Single((await controller.GetDueCards()).Value!);
+        Assert.Equal("El ___ duerme.", selected.ClozeSentence);
+        Assert.Equal(original.SrsPhraseId, selected.SelectedExamplePhraseId);
+
+        Assert.IsType<OkObjectResult>((await controller.UpdateCardContent(cardId, new()
+        {
+            Example = new(),
+            ExpectedExample = new(original.SrsPhraseId, false)
+        })).Result);
+        var staleHiddenState = await controller.UpdateCardContent(cardId, new()
+        {
+            Example = new() { PhraseId = original.SrsPhraseId },
+            ExpectedExample = new(null, false)
+        });
+        Assert.IsType<ConflictObjectResult>(staleHiddenState.Result);
+        var hidden = Assert.Single((await controller.GetDueCards()).Value!);
+        Assert.Null(hidden.ClozeSentence);
+        Assert.Empty(hidden.Phrases);
+        Assert.Equal(0, hidden.UnknownWordsInPhrase);
+        Assert.Equal(nextReviewAt, hidden.NextReviewAt);
+        Assert.Equal(2, await context.SrsPhrases.CountAsync());
+        Assert.Empty(await context.SrsReviewLogs.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CardExamples_GenerationReturnsOnlyMatchingSuggestionsUntilTheUserSaves()
+    {
+        using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedCardWithPhrase(context, userId, 421, "gato", "El gato duerme.");
+        context.WordTranslations.Add(new WordTranslation { WordId = 421, Translation = "house cat" });
+        await context.SaveChangesAsync();
+        var service = new Mock<IStoryGenerationService>();
+        service.Setup(s => s.GenerateStoryAsync(It.IsAny<string>(), It.IsAny<int>())).ReturnsAsync("""
+            [
+                {"term":"gato","context":"Mi gato juega."},
+                {"term":"gato","context":"El perro come."},
+                {"term":"gato","context":"Mi gato juega."}
+            ]
+            """);
+        var factory = new Mock<IStoryGenerationServiceFactory>();
+        factory.Setup(f => f.GetServiceForUserAsync(userId)).ReturnsAsync(service.Object);
+        var controller = CreateController(context, userId, factory.Object);
+        var cardId = await context.SrsCardReviews.Select(c => c.SrsCardReviewId).SingleAsync();
+
+        var response = Assert.IsType<OkObjectResult>(
+            (await controller.GenerateCardExamples(cardId, new SrsCardExampleGenerationDto("  "))).Result);
+        var suggestion = Assert.Single(Assert.IsType<List<SrsExampleSuggestionDto>>(response.Value));
+        service.Verify(s => s.GenerateStoryAsync(
+            It.Is<string>(prompt => prompt.Contains("\"meaning\":\"\"", StringComparison.Ordinal)), It.IsAny<int>()), Times.Once);
+        Assert.Equal("Mi gato juega.", suggestion.Sentence);
+        Assert.Null(suggestion.TextId);
+        Assert.Equal(1, await context.SrsPhrases.CountAsync());
     }
 }

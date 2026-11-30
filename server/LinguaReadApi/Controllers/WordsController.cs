@@ -33,6 +33,12 @@ namespace LinguaReadApi.Controllers
         private Task<UserSettings?> GetSettingsAsync(Guid userId) =>
             _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId);
 
+        private Task<Text?> GetExampleSourceAsync(int textId, Guid userId) => _context.Texts.AsNoTracking()
+            .Where(t => t.TextId == textId && t.UserId == userId)
+            .Select(t => new Text { TextId = t.TextId, UserId = t.UserId,
+                LanguageId = t.LanguageId, Title = t.Title, Language = t.Language })
+            .FirstOrDefaultAsync();
+
         /// <summary>
         /// Whether <paramref name="word"/> has a mined sentence, for the "with_sentence"
         /// auto-create mode: one sent with this request, or one mined earlier. Other modes
@@ -113,8 +119,9 @@ namespace LinguaReadApi.Controllers
                 _context.TextWords.Add(new TextWord { TextId = text.TextId, Word = word, CreatedAt = DateTime.UtcNow });
             SetWordTranslation(word, translation);
 
-            var capturedExample = await SrsMinedSentences.CaptureFirstAsync(_context, word, createWordDto.Sentence, text);
             var settings = await GetSettingsAsync(userId);
+            var capturedExample = settings?.SrsAutoCaptureExampleSentence != false
+                && await SrsMinedSentences.CaptureFirstAsync(_context, word, createWordDto.Sentence, text);
             await SrsCardLifecycle.ApplyStatusRulesAsync(
                 _context, word, capturedExample || (!isNew && await HasSentenceAsync(word, null, settings)), settings);
 
@@ -437,18 +444,16 @@ namespace LinguaReadApi.Controllers
                 translation, updateWordDto.StatusUpdatedAt, updateWordDto.TranslationUpdatedAt);
             if (edit == null) return NewerWordConflict(word);
 
+            var settings = await GetSettingsAsync(userId);
             Text? sourceText = null;
-            if (status is >= 1 and <= 4 && !string.IsNullOrWhiteSpace(updateWordDto.Sentence))
+            if (settings?.SrsAutoCaptureExampleSentence != false && status is >= 1 and <= 4
+                && !string.IsNullOrWhiteSpace(updateWordDto.Sentence))
             {
                 if (!updateWordDto.TextId.HasValue)
                     return BadRequest("A source text is required to save an example.");
                 // A word save needs source metadata, not a second copy of a
                 // potentially book-sized text on every grading request.
-                sourceText = await _context.Texts.AsNoTracking()
-                    .Where(t => t.TextId == updateWordDto.TextId.Value && t.UserId == userId)
-                    .Select(t => new Text { TextId = t.TextId, UserId = t.UserId,
-                        LanguageId = t.LanguageId, Title = t.Title, Language = t.Language })
-                    .FirstOrDefaultAsync();
+                sourceText = await GetExampleSourceAsync(updateWordDto.TextId.Value, userId);
                 if (sourceText == null) return NotFound("Source text not found.");
                 if (sourceText.LanguageId != word.LanguageId)
                     return BadRequest("The example must use the word's language.");
@@ -460,7 +465,6 @@ namespace LinguaReadApi.Controllers
             _context.Entry(word).Property(w => w.LastEditedAt).IsModified = true;
             var capturedExample = sourceText != null && await SrsMinedSentences.CaptureFirstAsync(
                 _context, word, updateWordDto.Sentence, sourceText);
-            var settings = await GetSettingsAsync(userId);
             await SrsCardLifecycle.ApplyStatusRulesAsync(
                 _context, word, capturedExample || await HasSentenceAsync(word, newSentence: null, settings), settings);
 
@@ -585,8 +589,20 @@ namespace LinguaReadApi.Controllers
                 for (var attempt = 1; ; attempt++)
                 {
                     var plan = await PlanTermsBatchAsync(userId, language, termsToAdd, batchDto.KeepExistingStatus);
+                    var settings = await GetSettingsAsync(userId);
+                    Text? exampleSource = null;
+                    if (settings?.SrsAutoCaptureExampleSentence != false && batchDto.ExampleTextId is int textId)
+                    {
+                        exampleSource = await GetExampleSourceAsync(textId, userId);
+                        if (exampleSource == null) return NotFound("Source text not found.");
+                        if (exampleSource.LanguageId != languageId)
+                            return BadRequest("The example must use the word's language.");
+                    }
+
                     var editTime = WordEditTime(null);
                     var newWords = plan.WordsToCreate.ToHashSet();
+                    var wordsWithExamples = exampleSource == null ? null : await CaptureBatchExamplesAsync(
+                        plan, newWords, termsToAdd, exampleSource);
                     foreach (var word in plan.WordsToCreate.Concat(plan.WordsWithNewStatus))
                     {
                         var statusChanged = newWords.Contains(word) || _context.Entry(word).Property(w => w.Status).OriginalValue != word.Status;
@@ -600,11 +616,10 @@ namespace LinguaReadApi.Controllers
 
                     // New cards can reference the added Word, so all associated writes
                     // stay in the same SaveChanges transaction.
-                    var settings = await GetSettingsAsync(userId);
                     await SrsCardLifecycle.ApplyStatusRulesAsync(_context, userId,
-                        plan.WordsWithNewStatus.Where(w => !newWords.Contains(w)).ToList(), settings);
+                        plan.WordsWithNewStatus.Where(w => !newWords.Contains(w)).ToList(), settings, wordsWithExamples);
                     foreach (var word in plan.WordsToCreate)
-                        await SrsCardLifecycle.ApplyStatusRulesAsync(_context, word, hasSentence: false, settings);
+                        await SrsCardLifecycle.ApplyStatusRulesAsync(_context, word, wordsWithExamples?.Contains(word) == true, settings);
 
                     try
                     {
@@ -641,6 +656,22 @@ namespace LinguaReadApi.Controllers
             List<Word> WordsWithNewStatus,
             List<(Word Word, string Translation)> TranslationsToUpsert,
             List<Word> BatchWords);
+
+        private Task<HashSet<Word>> CaptureBatchExamplesAsync(TermsBatchPlan plan, HashSet<Word> newWords,
+            List<NewTermDto> terms, Text text)
+        {
+            var sentenceByTerm = terms.Where(t => !string.IsNullOrWhiteSpace(t.Sentence))
+                .GroupBy(t => Tokenizer.NormalizeKey(t.Term, text.Language))
+                .ToDictionary(g => g.Key, g => g.First().Sentence!);
+            var examples = new Dictionary<Word, string>();
+            foreach (var word in plan.BatchWords)
+            {
+                if ((newWords.Contains(word) || _context.Entry(word).Property(w => w.Status).OriginalValue == 0)
+                    && sentenceByTerm.TryGetValue(Tokenizer.NormalizeKey(word.Term, text.Language), out var sentence))
+                    examples.Add(word, sentence);
+            }
+            return SrsMinedSentences.CaptureFirstBatchAsync(_context, examples, text);
+        }
 
         // Reads the batch's words and stages its changes on the context without
         // saving them: new words are added, rows the word linker made for words
@@ -992,17 +1023,33 @@ namespace LinguaReadApi.Controllers
 
         // Track the translation so it is saved atomically with the guarded word and
         // SRS effects. Omission leaves it alone and explicit blank clears it.
-        private void SetWordTranslation(Word word, string? translation)
+        private void SetWordTranslation(Word word, string? translation) =>
+            SetWordTranslation(_context, word, translation);
+
+        internal static bool TryEditCardTranslation(AppDbContext context, Word word, string translation, string? expectedTranslation)
+        {
+            var current = word.Translation?.Translation ?? "";
+            var next = NormalizeTranslationEdit(translation)!;
+            if (current == next) return true;
+            if (current != expectedTranslation) return false;
+
+            var revision = AdvanceRevision(LatestWordEdit(word), WordEditTime(null));
+            ApplyWordEdit(word, word.Status, new(revision, null, revision));
+            SetWordTranslation(context, word, next);
+            return true;
+        }
+
+        private static void SetWordTranslation(AppDbContext context, Word word, string? translation)
         {
             if (translation == null || translation == (word.Translation?.Translation ?? "")) return;
             if (translation.Length == 0)
             {
-                if (word.Translation != null) _context.WordTranslations.Remove(word.Translation);
+                if (word.Translation != null) context.WordTranslations.Remove(word.Translation);
                 word.Translation = null!;
             }
             else if (word.Translation == null)
             {
-                _context.WordTranslations.Add(new WordTranslation { Word = word, Translation = translation });
+                context.WordTranslations.Add(new WordTranslation { Word = word, Translation = translation });
             }
             else
             {
@@ -1046,6 +1093,9 @@ namespace LinguaReadApi.Controllers
         // status is restored; without one, a word below Known is raised to Known. A status-0
         // row (linked but never saved) takes the term's status, like a new word.
         public bool KeepExistingStatus { get; set; }
+
+        [Range(1, int.MaxValue)]
+        public int? ExampleTextId { get; set; }
     }
 
     // DTO for each term in the batch
@@ -1056,6 +1106,8 @@ namespace LinguaReadApi.Controllers
         public string Term { get; set; } = string.Empty;
 
         public string? Translation { get; set; } // Translation is optional
+
+        public string? Sentence { get; set; }
 
         [Range(1, 6, ErrorMessage = "Status must be between 1 and 6.")]
         public int? Status { get; set; } // Status is optional

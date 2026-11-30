@@ -37,6 +37,8 @@ public class UserSettingsControllerTests
         Assert.Equal(5, dto.AutoTranslateWordStatus);
         Assert.True(dto.ReaderCharacterShortcutsEnabled);
         Assert.False(dto.ReaderStatusMarkersEnabled);
+        Assert.True(dto.SrsAutoCaptureExampleSentence);
+        Assert.Equal(SrsExampleSentenceDisplay.Front, dto.SrsExampleSentenceDisplay);
         Assert.Equal("google", dto.AiProvider);
         Assert.Empty(dto.AiProviders);
         Assert.Empty(dto.AiProvidersWithApiKey);
@@ -1080,7 +1082,9 @@ public class UserSettingsControllerTests
             {
                 SrsMaxNewCards = 0,
                 SrsNewCardOrder = "frequent",
-                SrsNewCardsIgnoreReviewLimit = true
+                SrsNewCardsIgnoreReviewLimit = true,
+                SrsAutoCaptureExampleSentence = false,
+                SrsExampleSentenceDisplay = SrsExampleSentenceDisplay.Answer
             })).Value);
             Assert.Equal(0, inserted.SrsMaxNewCards);
             Assert.Equal("frequent", inserted.SrsNewCardOrder);
@@ -1092,6 +1096,8 @@ public class UserSettingsControllerTests
         Assert.Equal(0, row.SrsMaxNewCards);
         Assert.Equal("frequent", row.SrsNewCardOrder);
         Assert.True(row.SrsNewCardsIgnoreReviewLimit);
+        Assert.False(row.SrsAutoCaptureExampleSentence);
+        Assert.Equal(SrsExampleSentenceDisplay.Answer, row.SrsExampleSentenceDisplay);
     }
 
     [Fact]

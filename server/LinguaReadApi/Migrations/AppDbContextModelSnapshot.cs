@@ -575,6 +575,10 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<double?>("Difficulty")
                         .HasColumnType("double precision");
 
+                    b.Property<bool>("ExampleSentenceDisabled")
+                        .IsConcurrencyToken()
+                        .HasColumnType("boolean");
+
                     b.Property<int>("Flag")
                         .HasColumnType("integer");
 
@@ -602,6 +606,10 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<int>("Repetitions")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("SelectedExamplePhraseId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
                     b.Property<double?>("Stability")
                         .IsConcurrencyToken()
                         .HasColumnType("double precision");
@@ -621,6 +629,8 @@ namespace LinguaReadApi.Data.Migrations
 
                     b.HasKey("SrsCardReviewId");
 
+                    b.HasIndex("SelectedExamplePhraseId");
+
                     b.HasIndex("WordId");
 
                     b.HasIndex("UserId", "NextReviewAt");
@@ -637,6 +647,9 @@ namespace LinguaReadApi.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<int>("LanguageId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ExampleSentenceDisplay")
                         .HasColumnType("integer");
 
                     b.Property<int?>("MaxNewCards")
@@ -1579,6 +1592,11 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<bool>("ShowWordInfoPanel")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("SrsAutoCaptureExampleSentence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<string>("SrsAutoCreateCards")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -1609,6 +1627,9 @@ namespace LinguaReadApi.Data.Migrations
 
                     b.Property<double>("SrsDesiredRetention")
                         .HasColumnType("double precision");
+
+                    b.Property<int>("SrsExampleSentenceDisplay")
+                        .HasColumnType("integer");
 
                     b.Property<string>("SrsFsrsWeights")
                         .HasMaxLength(1000)
@@ -1942,6 +1963,11 @@ namespace LinguaReadApi.Data.Migrations
 
             modelBuilder.Entity("LinguaReadApi.Models.SrsCardReview", b =>
                 {
+                    b.HasOne("LinguaReadApi.Models.SrsPhrase", "SelectedExamplePhrase")
+                        .WithMany()
+                        .HasForeignKey("SelectedExamplePhraseId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("LinguaReadApi.Models.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
@@ -1953,6 +1979,8 @@ namespace LinguaReadApi.Data.Migrations
                         .HasForeignKey("WordId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("SelectedExamplePhrase");
 
                     b.Navigation("User");
 

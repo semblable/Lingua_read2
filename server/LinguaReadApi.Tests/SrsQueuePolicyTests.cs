@@ -592,24 +592,36 @@ public class SrsQueuePolicyTests
         var inherited = Unwrap(await controller.GetDeckSettings(1));
         Assert.Null(inherited.MaxNewCards);
         Assert.Null(inherited.MaxReviews);
+        Assert.Null(inherited.ExampleSentenceDisplay);
+        Assert.Equal(SrsExampleSentenceDisplay.Front, inherited.DefaultExampleSentenceDisplay);
         Assert.Equal((4, 5), (inherited.DefaultMaxNewCards, inherited.DefaultMaxReviews));
-        Unwrap(await controller.UpdateDeckSettings(1, new SrsDeckSettingsUpdateDto { MaxNewCards = 0, MaxReviews = 2 }));
+        Unwrap(await controller.UpdateDeckSettings(1, new SrsDeckSettingsUpdateDto
+        {
+            MaxNewCards = 0, MaxReviews = 2, ExampleSentenceDisplay = SrsExampleSentenceDisplay.Hidden
+        }));
         var paused = Unwrap(await controller.GetStats(languageId: 1));
         Assert.Equal((0, 2, 0), (paused.MaxNewCards, paused.MaxReviews, paused.ReviewableNewCount));
         Assert.False(paused.NewCardsPausedByReviewLimit);
-        Assert.Equal(2, Assert.Single(Unwrap(await controller.GetDueCards(languageId: 1))).SrsCardReviewId);
-        Assert.Equal(3, Assert.Single(Unwrap(await controller.GetDueCards(languageId: 2))).SrsCardReviewId);
+        var spanishCard = Assert.Single(Unwrap(await controller.GetDueCards(languageId: 1)));
+        Assert.Equal(2, spanishCard.SrsCardReviewId);
+        Assert.Equal(SrsExampleSentenceDisplay.Hidden, spanishCard.ExampleSentenceDisplay);
+        var frenchCard = Assert.Single(Unwrap(await controller.GetDueCards(languageId: 2)));
+        Assert.Equal(3, frenchCard.SrsCardReviewId);
+        Assert.Null(frenchCard.ExampleSentenceDisplay);
         Assert.Equal(4, (await context.UserSettings.SingleAsync()).SrsMaxNewCards);
 
         var defaults = await context.UserSettings.SingleAsync();
         defaults.SrsMaxNewCards = 6;
         defaults.SrsMaxReviews = 7;
+        defaults.SrsExampleSentenceDisplay = SrsExampleSentenceDisplay.Answer;
         await context.SaveChangesAsync();
         var french = Unwrap(await controller.GetStats(languageId: 2));
         Assert.Equal((6, 7), (french.MaxNewCards, french.MaxReviews));
         Assert.Equal(0, Unwrap(await controller.GetStats(languageId: 1)).MaxNewCards);
 
-        Unwrap(await controller.UpdateDeckSettings(1, new SrsDeckSettingsUpdateDto()));
+        var reset = Unwrap(await controller.UpdateDeckSettings(1, new SrsDeckSettingsUpdateDto()));
+        Assert.Equal(SrsExampleSentenceDisplay.Answer, reset.DefaultExampleSentenceDisplay);
+        Assert.Null(reset.ExampleSentenceDisplay);
         var spanish = Unwrap(await controller.GetStats(languageId: 1));
         Assert.Equal((6, 7, 1), (spanish.MaxNewCards, spanish.MaxReviews, spanish.ReviewableNewCount));
     }

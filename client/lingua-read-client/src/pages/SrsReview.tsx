@@ -6,6 +6,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { getAllLanguages, getSrsDueCards, submitSrsReview, getSrsStats, updateUserSettings, undoSrsReview, cancelQueuedSrsReview, getSrsForecast, suspendSrsCard, unsuspendSrsCard, burySrsCard, updateSrsCard, getSrsHeatmap, getSrsAnalytics, getSrsSuspendedCards } from '../utils/api';
 import type { Language } from '../utils/api/languages';
+import type { SrsExampleSentenceDisplay } from '../utils/api/settings';
 import type { SrsDueCards, SrsStats, SrsForecast, SrsHeatmap, SrsAnalytics, SrsSuspendedCards } from '../utils/api/srs';
 import {
   createSessionQueue,
@@ -22,12 +23,15 @@ import {
   type WordStatus
 } from '../types/wordStatus';
 import ClozeReviewCard from '../components/srs/ClozeReviewCard';
+import SrsCardEditor from '../components/srs/SrsCardEditor';
 import SrsCardInfoModal from '../components/srs/SrsCardInfoModal';
+import SrsCardDisplaySettings from '../components/srs/SrsCardDisplaySettings';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
 import ChartDataTable from '../components/statistics/ChartDataTable';
 import { useCardReviewTimer } from '../hooks/useCardReviewTimer';
 import { formatDurationMs } from '../utils/srsStatistics';
 import { sentenceContainsTerm, splitSentenceAroundTerm } from '../utils/readerText';
+import type { SrsCardContent } from '../utils/api/srsCardContent';
 import './SrsReview.css';
 
 type DueCard = SrsDueCards[number];
@@ -59,6 +63,7 @@ const FLAG_LABELS = ['None', 'Red', 'Orange', 'Yellow', 'Green'];
 
 // Controls whether cloze and mixed card styles render ClozeReviewCard on the client.
 const CLOZE_REVIEW_ENABLED = true;
+const SESSION_SIZES = [10, 25, 50, 100, 200];
 
 const nextMixedModeSeed = (): number => Math.floor(Math.random() * 0x100000000);
 
@@ -88,10 +93,13 @@ const shouldRenderClozeForMixedMode = (cardId: number, sessionSeed: number): boo
 
 const SrsReview = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedLimit = Number(searchParams.get('limit'));
   const sessionLimit = Number.isInteger(requestedLimit) && requestedLimit > 0
     ? Math.min(200, requestedLimit) : 50;
+  const sessionSizes = SESSION_SIZES.includes(sessionLimit)
+    ? SESSION_SIZES
+    : [...SESSION_SIZES, sessionLimit].sort((a, b) => a - b);
 
   // Random seed for "mixed" SRS card type — see shouldRenderClozeForMixedMode.
   // Stable for the lifetime of this mounted component (one review session),
@@ -135,6 +143,8 @@ const SrsReview = () => {
     srsMaxIntervalDays: number | string;
     srsLapseMinimumIntervalDays: number | string;
     srsCardType: string;
+    srsAutoCaptureExampleSentence: boolean;
+    srsExampleSentenceDisplay: SrsExampleSentenceDisplay;
     srsRelearningStepMinutes: string;
     srsDesiredRetention: number | string;
     srsDayStartHour: number | string;
@@ -158,6 +168,8 @@ const SrsReview = () => {
     srsMaxIntervalDays: s?.srsMaxIntervalDays ?? 36500,
     srsLapseMinimumIntervalDays: s?.srsLapseMinimumIntervalDays ?? 1,
     srsCardType: s?.srsCardType ?? 'translation',
+    srsAutoCaptureExampleSentence: s?.srsAutoCaptureExampleSentence ?? true,
+    srsExampleSentenceDisplay: s?.srsExampleSentenceDisplay ?? 'front',
     srsRelearningStepMinutes: s?.srsRelearningStepMinutes ?? '10',
     srsDesiredRetention: s?.srsDesiredRetention ?? 0.9,
     srsDayStartHour: s?.srsDayStartHour ?? 4,
@@ -186,6 +198,7 @@ const SrsReview = () => {
   const [sessionComplete, setSessionComplete] = useState(false);
   const [reviewedCount, setReviewedCount] = useState(0);
   const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
+  const [editingCardId, setEditingCardId] = useState<number | null>(null);
   const [presentationId, setPresentationId] = useState(0);
   const [sessionDurationMs, setSessionDurationMs] = useState(0);
 
@@ -197,7 +210,7 @@ const SrsReview = () => {
   const { readDurationMs } = useCardReviewTimer({
     presentationId,
     isActive: sessionStarted && !sessionComplete && currentCard != null,
-    isPaused: inspectedCardId != null || showSettingsModal || submitting,
+    isPaused: inspectedCardId != null || editingCardId != null || showSettingsModal || submitting,
   });
 
   // Stats
@@ -323,6 +336,8 @@ const SrsReview = () => {
         srsMaxIntervalDays: maxInterval,
         srsLapseMinimumIntervalDays: lapseMin,
         srsCardType: localSettings.srsCardType,
+        srsAutoCaptureExampleSentence: localSettings.srsAutoCaptureExampleSentence,
+        srsExampleSentenceDisplay: localSettings.srsExampleSentenceDisplay,
         srsRelearningStepMinutes: localSettings.srsRelearningStepMinutes,
         srsDesiredRetention: desiredRetention,
         srsDayStartHour: dayStartHour,
@@ -345,6 +360,8 @@ const SrsReview = () => {
       updateSetting('srsMaxIntervalDays', maxInterval);
       updateSetting('srsLapseMinimumIntervalDays', lapseMin);
       updateSetting('srsCardType', localSettings.srsCardType);
+      updateSetting('srsAutoCaptureExampleSentence', localSettings.srsAutoCaptureExampleSentence);
+      updateSetting('srsExampleSentenceDisplay', localSettings.srsExampleSentenceDisplay);
       updateSetting('srsRelearningStepMinutes', localSettings.srsRelearningStepMinutes);
       updateSetting('srsDesiredRetention', desiredRetention);
       updateSetting('srsDayStartHour', dayStartHour);
@@ -376,20 +393,10 @@ const SrsReview = () => {
   }, [setQueue, setCurrentCard, setIsFlipped, setSessionComplete]);
 
   // Start review session
-  const startSession = useCallback(async () => {
-    if (!selectedLanguage) return;
-    if (sessionComplete) {
-      setMixedModeSessionSeed(nextMixedModeSeed());
-    }
+  const startSession = async () => {
+    if (!selectedLanguage || loading) return;
     setLoading(true);
     setError(null);
-    setSessionComplete(false);
-    setReviewedCount(0);
-    setSessionDurationMs(0);
-    setInspectedCardId(null);
-    setPresentationId(id => id + 1);
-    setLastGrade(null);
-    setUndoVisible(false);
 
     try {
       const data = await getSrsDueCards(selectedLanguage, {
@@ -397,6 +404,13 @@ const SrsReview = () => {
         onlyOneTarget,
         limit: sessionLimit
       });
+      if (sessionComplete) setMixedModeSessionSeed(nextMixedModeSeed());
+      setSessionComplete(false);
+      setReviewedCount(0);
+      setSessionDurationMs(0);
+      setInspectedCardId(null);
+      setLastGrade(null);
+      setUndoVisible(false);
       setSessionStarted(true);
       if (!advance(createSessionQueue(data ?? [], learningDueAt, Date.now()))) {
         loadStats();
@@ -406,7 +420,9 @@ const SrsReview = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedLanguage, statusFilter, onlyOneTarget, advance, loadStats, sessionComplete, sessionLimit]);
+  };
+
+  const exampleSentenceDisplay = currentCard?.exampleSentenceDisplay ?? settings?.srsExampleSentenceDisplay ?? 'front';
 
   // The due cards are all in the selected language; its substitutions are part of
   // how terms are keyed, so sentence matching needs them too.
@@ -418,6 +434,10 @@ const SrsReview = () => {
   // sentence with a soft hyphen, a decomposed accent or a curly apostrophe.
   const primaryPhrase = useMemo(() => {
     if (!currentCard?.phrases?.length || !currentCard?.term) return null;
+    if (currentCard.selectedExamplePhraseId != null) {
+      const selected = currentCard.phrases.find(phrase => phrase.srsPhraseId === currentCard.selectedExamplePhraseId);
+      if (selected) return selected;
+    }
     const term = currentCard.term;
     return currentCard.phrases.find(
       (phrase) => typeof phrase?.sentence === 'string'
@@ -426,12 +446,24 @@ const SrsReview = () => {
   }, [currentCard, languageSubstitutions, matchingLanguageCode]);
 
   const otherPhrases = useMemo(() => {
-    if (!currentCard?.phrases?.length) return [];
+    if (exampleSentenceDisplay === 'hidden' || !currentCard?.phrases?.length) return [];
     if (!primaryPhrase) return currentCard.phrases.slice(0, 2);
     return currentCard.phrases
       .filter((phrase) => phrase.srsPhraseId !== primaryPhrase.srsPhraseId)
       .slice(0, 2);
-  }, [currentCard, primaryPhrase]);
+  }, [currentCard, exampleSentenceDisplay, primaryPhrase]);
+
+  const handleCardSaved = (cardId: number, content: SrsCardContent) => {
+    const update = (card: DueCard): DueCard => card.srsCardReviewId === cardId ? { ...card, ...content } : card;
+    const updateQueue = (pending: SessionQueue<DueCard>): SessionQueue<DueCard> => ({
+      unseen: pending.unseen.map(update),
+      learning: pending.learning.map(item => ({ ...item, card: update(item.card) })),
+    });
+    setCurrentCard(card => card && update(card));
+    setQueue(updateQueue);
+    setLastGrade(last => last && { ...last, card: update(last.card), queue: updateQueue(last.queue) });
+    setEditingCardId(null);
+  };
 
   // Handle grading
   const handleGrade = useCallback(async (grade: number) => {
@@ -551,6 +583,7 @@ const SrsReview = () => {
         e.ctrlKey ||
         e.metaKey ||
         inspectedCardId != null ||
+        editingCardId != null ||
         showSettingsModal ||
         hasModalKeyboardOwner() ||
         isInteractiveKeyboardTarget(e.target)
@@ -559,6 +592,12 @@ const SrsReview = () => {
       if ((e.key === 'i' || e.key === 'I') && currentCard?.srsCardReviewId != null) {
         e.preventDefault();
         setInspectedCardId(currentCard.srsCardReviewId);
+        return;
+      }
+
+      if ((e.key === 'e' || e.key === 'E') && !submitting && currentCard?.srsCardReviewId != null) {
+        e.preventDefault();
+        setEditingCardId(currentCard.srsCardReviewId);
         return;
       }
 
@@ -580,7 +619,7 @@ const SrsReview = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sessionStarted, sessionComplete, isFlipped, handleGrade, inspectedCardId, showSettingsModal, currentCard?.srsCardReviewId]);
+  }, [sessionStarted, sessionComplete, isFlipped, handleGrade, inspectedCardId, editingCardId, showSettingsModal, submitting, currentCard?.srsCardReviewId]);
 
   const handleLanguageChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const langId = e.target.value;
@@ -735,6 +774,11 @@ const SrsReview = () => {
 
   // Setup Screen
   if (!sessionStarted) {
+    const availableToday = stats?.reviewableCount ?? stats?.dueCount;
+    const estimatedCards = Math.min(sessionLimit, availableToday ?? sessionLimit);
+    const recentPace = (stats?.timedReviewsCount30d ?? 0) >= 10 ? stats?.avgReviewDurationMs30d : null;
+    const estimatedMinutes = Math.max(1, Math.round(estimatedCards * (recentPace || 15_000) / 60_000));
+
     return (
       <Container className="mt-4" style={{ maxWidth: '700px' }}>
         <h2 className="mb-3">📚 SRS Review</h2>
@@ -1123,24 +1167,6 @@ const SrsReview = () => {
 
         <Card className="shadow-sm srs-setup-card">
           <Card.Body>
-            {(() => {
-              const hasRecentPace =
-                (stats?.timedReviewsCount30d ?? 0) >= 10 &&
-                stats?.avgReviewDurationMs30d != null &&
-                stats.avgReviewDurationMs30d > 0;
-              const estimatedMinutes = hasRecentPace
-                ? Math.max(1, Math.round((sessionLimit * stats!.avgReviewDurationMs30d!) / 60_000))
-                : Math.max(1, Math.round(sessionLimit / 4));
-              return (
-                <p className="text-muted small">
-                  A session of up to {sessionLimit} cards ·{' '}
-                  {hasRecentPace
-                    ? `~${estimatedMinutes} min at your recent pace`
-                    : `about ${estimatedMinutes} minutes`}
-                  . Learning cards may repeat.
-                </p>
-              );
-            })()}
             <Form.Group className="mb-3" controlId="srs-review-language">
               <div className="d-flex align-items-center justify-content-between mb-1">
                 <Form.Label className="mb-0">Language</Form.Label>
@@ -1152,6 +1178,29 @@ const SrsReview = () => {
                   <option key={lang.languageId} value={lang.languageId}>{lang.name}</option>
                 ))}
               </Form.Select>
+            </Form.Group>
+
+            <Form.Group className="mb-3" controlId="srs-session-size">
+              <Form.Label>Session size</Form.Label>
+              <Form.Select
+                value={sessionLimit}
+                aria-describedby="srs-session-size-help"
+                onChange={e => {
+                  const params = new URLSearchParams(searchParams);
+                  params.set('limit', e.target.value);
+                  setSearchParams(params, { replace: true });
+                }}
+              >
+                {sessionSizes.map(size => (
+                  <option key={size} value={size}>{size} {size === 1 ? 'card' : 'cards'}</option>
+                ))}
+              </Form.Select>
+              <Form.Text id="srs-session-size-help">
+                Your deck’s daily limits apply across sessions. Learning cards may repeat within a session.
+                {estimatedCards > 0 && selectedLanguage && (
+                  <> Up to {estimatedCards} {estimatedCards === 1 ? 'card' : 'cards'} this session, about {estimatedMinutes} min{recentPace ? ' at your recent pace' : ''}.</>
+                )}
+              </Form.Text>
             </Form.Group>
 
             <Form.Group className="mb-3">
@@ -1204,7 +1253,7 @@ const SrsReview = () => {
                 variant="outline-secondary"
                 size="lg"
                 onClick={openSettingsModal}
-                title="Shared SRS options"
+                aria-label="Shared SRS options"
               >
                 ⚙️ Options
               </Button>
@@ -1224,7 +1273,7 @@ const SrsReview = () => {
                 {settingsError}
               </Alert>
             )}
-            <p className="text-muted small">Each language uses these daily limits by default. Select a language and open Deck limits to customize them.</p>
+            <p className="text-muted small">Each language uses these daily limits by default. Select a language and open Deck options to customize them.</p>
             <Form.Group className="mb-3" controlId="srs-max-new-cards">
               <Form.Label>Maximum New Cards / Day</Form.Label>
               <Form.Control
@@ -1366,6 +1415,12 @@ const SrsReview = () => {
                 Cloze cards require a saved example containing the word; cards without one fall back to translation.
               </Form.Text>
             </Form.Group>
+            <SrsCardDisplaySettings
+              autoCaptureExampleSentence={localSettings.srsAutoCaptureExampleSentence}
+              exampleSentenceDisplay={localSettings.srsExampleSentenceDisplay}
+              onAutoCaptureExampleSentenceChange={value => setLocalSettings(p => ({ ...p, srsAutoCaptureExampleSentence: value }))}
+              onExampleSentenceDisplayChange={value => setLocalSettings(p => ({ ...p, srsExampleSentenceDisplay: value }))}
+            />
             <fieldset className="border-top pt-3 mb-3" data-testid="srs-status-sync-group">
               <legend className="fs-6">Word status sync</legend>
               <Form.Group className="mb-2" controlId="srs-auto-create-cards">
@@ -1557,7 +1612,7 @@ const SrsReview = () => {
                     {showNewPausedByReviewLimit && <div>New cards paused today while scheduled reviews fill your daily limit</div>}
                     {showNewLimitReached && <div>New card limit reached ({stats.maxNewCards}/day)</div>}
                     {showReviewLimitReached && <div>Review limit reached ({stats.maxReviews}/day)</div>}
-                    <div className="text-muted mt-1">Open Deck limits from setup to adjust this language’s limits.</div>
+                    <div className="text-muted mt-1">Open Deck options from setup to adjust this language’s limits.</div>
                   </Alert>
                 )}
               </>
@@ -1565,14 +1620,14 @@ const SrsReview = () => {
 
             <div className="d-flex gap-2 justify-content-center">
               {undoVisible && (
-                <Button variant="warning" onClick={handleUndo} disabled={submitting}>
+                <Button variant="warning" onClick={handleUndo} disabled={submitting || loading}>
                   ↩ Undo last ({undoTimer}s)
                 </Button>
               )}
-              <Button variant="primary" onClick={startSession} disabled={stats != null && remainingDueToday === 0}>
-                Review More
+              <Button variant="primary" onClick={startSession} disabled={loading || submitting || (stats != null && remainingDueToday === 0)}>
+                {loading ? 'Loading…' : 'Review More'}
               </Button>
-              <Button variant="outline-secondary" onClick={() => {
+              <Button variant="outline-secondary" disabled={loading || submitting} onClick={() => {
                 setSessionStarted(false);
                 setSessionComplete(false);
                 loadStats();
@@ -1580,6 +1635,7 @@ const SrsReview = () => {
                 Back to Setup
               </Button>
             </div>
+            {error && <Alert variant="danger" className="mt-3 mb-0" dismissible onClose={() => setError(null)}>{error}</Alert>}
           </Card.Body>
         </Card>
       </Container>
@@ -1608,6 +1664,7 @@ const SrsReview = () => {
           size="sm"
           onClick={() => {
             setInspectedCardId(null);
+            setEditingCardId(null);
             setSessionStarted(false);
             setSessionComplete(false);
             loadStats();
@@ -1628,7 +1685,7 @@ const SrsReview = () => {
         <Card className="srs-review-card" style={{ minHeight: '400px' }}>
           <Card.Body className="d-flex flex-column">
             {/* Card Header */}
-            <div className="d-flex justify-content-between align-items-center mb-2">
+            <div className="d-flex flex-wrap justify-content-between align-items-center gap-1 mb-2">
               <div className="d-flex align-items-center gap-1">
                 <Badge bg={STATUS_VARIANTS[currentCard.wordStatus as WordStatus]} title="Word status">
                   {STATUS_LABELS[currentCard.wordStatus as WordStatus]}
@@ -1642,7 +1699,7 @@ const SrsReview = () => {
                   <span title={`Flag: ${FLAG_LABELS[currentCard.flag!]}`}>{FLAG_COLORS[currentCard.flag!]}</span>
                 )}
               </div>
-              <div className="d-flex align-items-center gap-1">
+              <div className="d-flex flex-wrap align-items-center gap-1 ms-auto">
                 {/* Flag dropdown */}
                 <div className="dropdown d-inline-block">
                   <Button variant="outline-secondary" size="sm" className="py-0 px-1" data-bs-toggle="dropdown" title="Set flag">
@@ -1663,6 +1720,17 @@ const SrsReview = () => {
                 </Button>
                 <Button variant="outline-secondary" size="sm" className="py-0 px-1" onClick={() => currentCard.srsCardReviewId != null && handleBury(currentCard.srsCardReviewId)} title="Bury until tomorrow">
                   ⬇
+                </Button>
+                <Button
+                  variant="outline-secondary"
+                  size="sm"
+                  className="py-0 px-1"
+                  onClick={() => setEditingCardId(currentCard.srsCardReviewId ?? null)}
+                  disabled={submitting || currentCard.srsCardReviewId == null}
+                  title="Edit card (E)"
+                  aria-label="Edit card"
+                >
+                  Edit
                 </Button>
                 <Button
                   variant="outline-secondary"
@@ -1713,6 +1781,7 @@ const SrsReview = () => {
                     style={{ minHeight: '200px' }}
                   >
                     <ClozeReviewCard
+                      key={currentCard.clozeSentence}
                       cardId={currentCard.srsCardReviewId ?? 0}
                       clozeSentence={currentCard.clozeSentence!}
                       term={currentCard.term ?? ''}
@@ -1720,6 +1789,9 @@ const SrsReview = () => {
                       translation={currentCard.translation ?? ''}
                       isFlipped={isFlipped}
                       onReveal={() => setIsFlipped(true)}
+                      answerExample={exampleSentenceDisplay === 'answer' && primaryPhrase
+                        ? renderSentenceWithHighlight(primaryPhrase.sentence, currentCard.term)
+                        : undefined}
                       otherPhrases={otherPhrases}
                     />
                   </div>
@@ -1733,7 +1805,7 @@ const SrsReview = () => {
                   onClick={() => !isFlipped && setIsFlipped(true)}
                   data-testid="translation-review-card"
                 >
-                  {primaryPhrase ? (
+                  {exampleSentenceDisplay === 'front' && primaryPhrase ? (
                     <div>
                       <p className="srs-sentence mb-2">
                         {renderSentenceWithHighlight(primaryPhrase.sentence, currentCard.term)}
@@ -1758,6 +1830,12 @@ const SrsReview = () => {
                       <p className="srs-translation mb-2">
                         {currentCard.translation || <em className="text-muted">No translation</em>}
                       </p>
+
+                      {exampleSentenceDisplay === 'answer' && primaryPhrase && (
+                        <p className="srs-sentence mb-2">
+                          {renderSentenceWithHighlight(primaryPhrase.sentence, currentCard.term)}
+                        </p>
+                      )}
 
                       {otherPhrases.length > 0 && (
                         <div className="mt-2 text-start">
@@ -1797,6 +1875,15 @@ const SrsReview = () => {
         </Card>
       )}
 
+      {editingCardId != null && editingCardId === currentCard?.srsCardReviewId && (
+        <SrsCardEditor
+          cardId={editingCardId}
+          term={currentCard.term ?? ''}
+          currentExampleId={primaryPhrase?.srsPhraseId}
+          onClose={() => setEditingCardId(null)}
+          onSaved={content => handleCardSaved(editingCardId, content)}
+        />
+      )}
       <SrsCardInfoModal
         cardId={inspectedCardId}
         hideAnswer={sessionStarted && !sessionComplete && inspectedCardId === currentCard?.srsCardReviewId && !isFlipped}

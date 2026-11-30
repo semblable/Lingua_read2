@@ -101,6 +101,79 @@ public class ReaderAutomaticExampleTests
     }
 
     [Theory]
+    [InlineData("always", 2)]
+    [InlineData("with_sentence", 0)]
+    public async Task DisabledAutomaticCaptureStillSavesNewAndExistingWords(string preference, int expectedCards)
+    {
+        var (db, controller, _) = Setup(preference);
+        using (db)
+        {
+            (await db.UserSettings.SingleAsync()).SrsAutoCaptureExampleSentence = false;
+            await db.SaveChangesAsync();
+
+            Assert.IsType<NoContentResult>(await controller.UpdateWord(41,
+                new UpdateWordDto { Status = 2, TextId = 7, Sentence = "El gato duerme." }));
+            Assert.IsType<CreatedAtActionResult>((await controller.CreateWord(new CreateWordDto
+                { TextId = 7, Term = "duerme", Status = 1, Sentence = "El gato duerme." })).Result);
+
+            Assert.Equal(new[] { 1, 2 }, await db.Words.Select(w => w.Status).OrderBy(s => s).ToArrayAsync());
+            Assert.Empty(db.SrsPhrases);
+            Assert.Equal(expectedCards, await db.SrsCardReviews.CountAsync());
+        }
+    }
+
+    [Fact]
+    public async Task DisabledAutomaticCaptureKeepsPreviouslySavedExampleForCardCreation()
+    {
+        var (db, controller, userId) = Setup("with_sentence");
+        using (db)
+        {
+            (await db.UserSettings.SingleAsync()).SrsAutoCaptureExampleSentence = false;
+            db.SrsPhrases.Add(new SrsPhrase { UserId = userId, WordId = 41, TextId = 7, Sentence = "El gato duerme." });
+            await db.SaveChangesAsync();
+
+            Assert.IsType<NoContentResult>(await controller.UpdateWord(41,
+                new UpdateWordDto { Status = 2, TextId = 8, Sentence = "Otro gato salta." }));
+
+            Assert.Equal("El gato duerme.", (await db.SrsPhrases.SingleAsync()).Sentence);
+            Assert.Single(db.SrsCardReviews);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReaderBatchCapturesValidExamplesForNewLearningWordsWhenEnabled(bool captureExamples)
+    {
+        var (db, controller, _) = Setup("with_sentence");
+        using (db)
+        {
+            (await db.UserSettings.SingleAsync()).SrsAutoCaptureExampleSentence = captureExamples;
+            await db.SaveChangesAsync();
+
+            Assert.IsType<OkObjectResult>(await controller.AddTermsBatch(new AddTermBatchDto
+            {
+                LanguageId = 1,
+                ExampleTextId = 7,
+                KeepExistingStatus = true,
+                Terms =
+                [
+                    new() { Term = "gato", Status = 2, Sentence = "El gato duerme." },
+                    new() { Term = "duerme", Status = 2, Sentence = "El gato duerme." },
+                    new() { Term = "perro", Status = 2, Sentence = "El gato duerme." },
+                    new() { Term = "El", Status = 5, Sentence = "El gato duerme." },
+                ],
+            }));
+
+            Assert.Equal(4, await db.Words.CountAsync());
+            var examples = await db.SrsPhrases.Include(phrase => phrase.Word).OrderBy(phrase => phrase.Word.Term).ToArrayAsync();
+            Assert.Equal(captureExamples ? new[] { "duerme", "gato" } : Array.Empty<string>(), examples.Select(phrase => phrase.Word.Term));
+            Assert.All(examples, example => Assert.Equal(7, example.TextId));
+            Assert.Equal(captureExamples ? 2 : 0, await db.SrsCardReviews.CountAsync());
+        }
+    }
+
+    [Theory]
     [InlineData(5)]
     [InlineData(6)]
     public async Task KnownAndIgnoredSavesCreateNeitherCardsNorExamples(int status)

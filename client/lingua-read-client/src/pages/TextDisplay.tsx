@@ -2388,15 +2388,10 @@ const TextDisplay = () => {
     try {
       // Use the same canonical tokenizer the reader renders with, so apostrophe
       // words (incl. curly ’ normalized to ') are captured whole rather than split.
-      const textWords = extractWords(text.content, languageConfig);
       // Also extract parts of hyphenated words so they get individual translations
-      const allWords: string[] = [];
-      textWords.forEach((w: string) => {
-        allWords.push(w);
-        if (w.includes('-')) {
-          w.split('-').forEach((part: string) => { if (part) allWords.push(part); });
-        }
-      });
+      const extractBulkWords = (content: string): string[] => extractWords(content, languageConfig).flatMap(word =>
+        word.includes('-') ? [word, ...word.split('-').filter(Boolean)] : [word]);
+      const allWords = extractBulkWords(text.content);
       const unknownCandidates = getBulkWordCandidates(allWords)
         .filter(({ saved }) => !saved || ((saved.status ?? 0) <= 2 && !saved.translation));
       const unknownWords = unknownCandidates.map(({ key }) => key);
@@ -2409,18 +2404,40 @@ const TextDisplay = () => {
       // New words get the user's chosen status; words already tracked (Learning without a
       // translation) keep theirs and only get the translation.
       const newWordStatus = globalSettings.autoTranslateWordStatus || 5;
-      const termsToAdd = unknownCandidates.map(({ key, saved }) => ({
+      const translatedTerms = unknownCandidates.map(({ key, saved }) => ({
+        key,
+        newlyTracked: !saved?.status,
         term: (koreanWordLookup || isFrenchLookupLanguage ? saved?.term : null) || originalCaseMap.get(key) || key,
         translation: translations?.[key] || '',
         status: newWordStatus
-      })).filter((t: { translation: string }) => t.translation);
+      })).filter(term => term.translation);
 
-      if (termsToAdd.length === 0) { if (!silent) alert("No translations received."); setTranslatingUnknown(false); return; } // Exit early
+      if (translatedTerms.length === 0) { if (!silent) alert("No translations received."); setTranslatingUnknown(false); return; } // Exit early
+
+      const examplesByKey = new Map<string, string>();
+      if (newWordStatus <= 4 && globalSettings.srsAutoCaptureExampleSentence !== false && callingTextId != null) {
+        const remaining = new Set(translatedTerms.filter(term => term.newlyTracked).map(term => term.key));
+        for (const segment of sentenceSegments) {
+          if (remaining.size === 0) break;
+          if (segment.type === 'title') continue;
+          for (const { key } of getBulkWordCandidates(extractBulkWords(segment.text))) {
+            if (remaining.delete(key)) examplesByKey.set(key, segment.text);
+          }
+        }
+      }
+
+      const termsToAdd = translatedTerms.map(({ key, term, translation, status }) => ({
+        term, translation, status,
+        ...(examplesByKey.has(key) ? { sentence: examplesByKey.get(key) } : {}),
+      }));
 
       // Two-step workflow: first fetch translations, then save terms+translations
       let saved: AddTermsBatchResult;
       try {
-        saved = await addTermsBatch(text.languageId, termsToAdd, { keepExistingStatus: true });
+        saved = await addTermsBatch(text.languageId, termsToAdd, {
+          keepExistingStatus: true,
+          ...(examplesByKey.size > 0 && callingTextId != null ? { exampleTextId: callingTextId } : {}),
+        });
       } catch (saveError: unknown) {
         console.error("Error saving translated terms:", saveError);
         setTranslateUnknownError(`Failed to save terms: ${(saveError as Error)?.message}`);

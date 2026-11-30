@@ -3607,6 +3607,137 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Srs/cards/{cardId}/examples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    includeTexts?: boolean;
+                };
+                header?: never;
+                path: {
+                    cardId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsCardExampleOptionsDto"];
+                        "application/json": components["schemas"]["SrsCardExampleOptionsDto"];
+                        "text/json": components["schemas"]["SrsCardExampleOptionsDto"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/cards/{cardId}/examples/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    cardId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsCardExampleGenerationDto"];
+                    "text/json": components["schemas"]["SrsCardExampleGenerationDto"];
+                    "application/*+json": components["schemas"]["SrsCardExampleGenerationDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsExampleSuggestionDto"][];
+                        "application/json": components["schemas"]["SrsExampleSuggestionDto"][];
+                        "text/json": components["schemas"]["SrsExampleSuggestionDto"][];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/cards/{cardId}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    cardId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsCardContentUpdateDto"];
+                    "text/json": components["schemas"]["SrsCardContentUpdateDto"];
+                    "application/*+json": components["schemas"]["SrsCardContentUpdateDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsCardContentDto"];
+                        "application/json": components["schemas"]["SrsCardContentDto"];
+                        "text/json": components["schemas"]["SrsCardContentDto"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/Srs/decks/{languageId}/settings": {
         parameters: {
             query?: never;
@@ -6515,6 +6646,8 @@ export interface components {
             languageId: number;
             terms: components["schemas"]["NewTermDto"][];
             keepExistingStatus?: boolean;
+            /** Format: int32 */
+            exampleTextId?: number | null;
         };
         AddTermsBatchResultDto: {
             message?: string | null;
@@ -7556,6 +7689,7 @@ export interface components {
         NewTermDto: {
             term: string;
             translation?: string | null;
+            sentence?: string | null;
             /** Format: int32 */
             status?: number | null;
         };
@@ -7891,6 +8025,21 @@ export interface components {
             percentDaysLearned?: number;
             days?: components["schemas"]["SrsHeatmapDayDto"][] | null;
         };
+        SrsCardContentDto: {
+            translation?: string | null;
+            /** Format: int32 */
+            selectedExamplePhraseId?: number | null;
+            phrases?: components["schemas"]["SrsPhraseDto"][] | null;
+            /** Format: int32 */
+            unknownWordsInPhrase?: number;
+            clozeSentence?: string | null;
+        };
+        SrsCardContentUpdateDto: {
+            translation?: string | null;
+            expectedTranslation?: string | null;
+            example?: components["schemas"]["SrsCardExampleSelectionDto"];
+            expectedExample?: components["schemas"]["SrsCardExampleBaselineDto"];
+        };
         SrsCardCountsDto: {
             /** Format: int32 */
             new?: number;
@@ -7914,6 +8063,29 @@ export interface components {
             totalActive?: number;
             /** Format: int32 */
             totalAll?: number;
+        };
+        SrsCardExampleBaselineDto: {
+            /** Format: int32 */
+            selectedExamplePhraseId?: number | null;
+            exampleSentenceDisabled?: boolean;
+        };
+        SrsCardExampleGenerationDto: {
+            translation?: string | null;
+        };
+        SrsCardExampleOptionsDto: {
+            translation?: string | null;
+            /** Format: int32 */
+            selectedExamplePhraseId?: number | null;
+            exampleSentenceDisabled?: boolean;
+            saved?: components["schemas"]["SrsPhraseDto"][] | null;
+            sources?: components["schemas"]["SrsExampleSuggestionDto"][] | null;
+        };
+        SrsCardExampleSelectionDto: {
+            /** Format: int32 */
+            phraseId?: number | null;
+            sentence?: string | null;
+            /** Format: int32 */
+            textId?: number | null;
         };
         SrsCardInfoDto: {
             /** Format: int32 */
@@ -8006,11 +8178,13 @@ export interface components {
             /** Format: int32 */
             defaultMaxReviews?: number;
             defaultNewCardsIgnoreReviewLimit?: boolean;
+            defaultExampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
             /** Format: int32 */
             maxNewCards?: number | null;
             /** Format: int32 */
             maxReviews?: number | null;
             newCardsIgnoreReviewLimit?: boolean | null;
+            exampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
             /** Format: int32 */
             todayMaxNewCards?: number | null;
             /** Format: int32 */
@@ -8022,6 +8196,7 @@ export interface components {
             /** Format: int32 */
             maxReviews?: number | null;
             newCardsIgnoreReviewLimit?: boolean | null;
+            exampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
             /** Format: int32 */
             todayMaxNewCards?: number | null;
             /** Format: int32 */
@@ -8096,9 +8271,12 @@ export interface components {
             /** Format: int32 */
             flag?: number;
             tags?: string | null;
+            /** Format: int32 */
+            selectedExamplePhraseId?: number | null;
             phrases?: components["schemas"]["SrsPhraseDto"][] | null;
             /** Format: int32 */
             unknownWordsInPhrase?: number;
+            exampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
             clozeSentence?: string | null;
         };
         SrsEstimatedKnowledgeDto: {
@@ -8121,6 +8299,14 @@ export interface components {
             /** Format: double */
             desiredRetention?: number;
             usingCustomWeights?: boolean;
+        };
+        /** @enum {string} */
+        SrsExampleSentenceDisplay: "front" | "answer" | "hidden";
+        SrsExampleSuggestionDto: {
+            sentence?: string | null;
+            /** Format: int32 */
+            textId?: number | null;
+            textTitle?: string | null;
         };
         SrsForecastDto: {
             date?: string | null;
@@ -8972,6 +9158,8 @@ export interface components {
             /** Format: int32 */
             srsLapseMinimumIntervalDays?: number | null;
             srsCardType?: string | null;
+            srsAutoCaptureExampleSentence?: boolean | null;
+            srsExampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
             srsRelearningStepMinutes?: string | null;
             /** Format: double */
             srsDesiredRetention?: number | null;
@@ -9156,6 +9344,8 @@ export interface components {
             /** Format: int32 */
             srsLongestStreak?: number;
             srsCardType?: string | null;
+            srsAutoCaptureExampleSentence?: boolean;
+            srsExampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
             /** Format: date-time */
             createdAt?: string;
             /** Format: date-time */
@@ -9255,6 +9445,8 @@ export interface components {
             /** Format: int32 */
             srsLapseMinimumIntervalDays?: number;
             srsCardType?: string | null;
+            srsAutoCaptureExampleSentence?: boolean;
+            srsExampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
             srsRelearningStepMinutes?: string | null;
             /** Format: double */
             srsDesiredRetention?: number;

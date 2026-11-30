@@ -24,6 +24,7 @@ import {
   getSrsCardInfoByWord
 } from '../utils/api';
 import { SettingsContext } from '../contexts/SettingsContext';
+import { generateSrsCardExamples, getSrsCardExamples, saveSrsCardContent } from '../utils/api/srsCardContent';
 import '@testing-library/jest-dom';
 
 const { mockGetSrsCardInfo, mockGetSrsCardInfoByWord } = vi.hoisted(() => ({
@@ -35,6 +36,12 @@ vi.mock('../utils/api/srs', async (importOriginal) => ({
   ...(await importOriginal()),
   getSrsCardInfo: mockGetSrsCardInfo,
   getSrsCardInfoByWord: mockGetSrsCardInfoByWord
+}));
+
+vi.mock('../utils/api/srsCardContent', () => ({
+  generateSrsCardExamples: vi.fn(),
+  getSrsCardExamples: vi.fn(),
+  saveSrsCardContent: vi.fn(),
 }));
 
 vi.mock('../utils/api', () => ({
@@ -210,7 +217,7 @@ describe('SrsReview', () => {
     );
 
   const selectSpanish = async () => {
-    const select = await screen.findByRole('combobox');
+    const select = await screen.findByRole('combobox', { name: 'Language' });
     await waitFor(() => {
       expect(within(select).queryByText('Spanish')).toBeInTheDocument();
     });
@@ -218,11 +225,61 @@ describe('SrsReview', () => {
     return select;
   };
 
+  it('saves the selected text example and translation on a card that repeats in the session', async () => {
+    getSrsDueCards.mockResolvedValue([mockCards[0]]);
+    getSrsCardExamples.mockImplementation(async (_cardId, withTexts) => ({
+      translation: 'cat',
+      saved: mockCards[0].phrases,
+      sources: withTexts ? [{ sentence: 'Mi gato mira la luna.', textId: 19, textTitle: 'Chapter 1' }] : [],
+    }));
+    generateSrsCardExamples.mockResolvedValue([{ sentence: 'El gato abre los ojos.' }]);
+    saveSrsCardContent.mockResolvedValue({
+      translation: 'house cat',
+      selectedExamplePhraseId: 45,
+      phrases: [{ srsPhraseId: 45, sentence: 'Mi gato mira la luna.', textTitle: 'Chapter 1' }],
+      unknownWordsInPhrase: 3,
+      clozeSentence: null,
+    });
+    submitSrsReview.mockResolvedValue({
+      ...graduated(1),
+      result: { isLearning: true, nextReviewAt: new Date(Date.now() + 60_000).toISOString() },
+    });
+
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Edit card gato' }));
+    fireEvent.change(await editor.findByLabelText('Translation'), { target: { value: ' house cat ' } });
+    fireEvent.click(await editor.findByRole('button', { name: 'Generate with AI' }));
+    const aiExample = await editor.findByRole('radio', { name: 'El gato abre los ojos.' });
+    expect(aiExample).not.toBeChecked();
+    expect(generateSrsCardExamples).toHaveBeenCalledWith(101, { translation: 'house cat' });
+    expect(saveSrsCardContent).not.toHaveBeenCalled();
+    fireEvent.click(editor.getByRole('button', { name: 'Find in my texts' }));
+    fireEvent.click(await editor.findByRole('radio', { name: /Mi gato mira la luna.*Chapter 1/ }));
+    fireEvent.change(editor.getByLabelText('Translation'), { target: { value: 'house cat' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(saveSrsCardContent).toHaveBeenCalledWith(101, {
+      translation: 'house cat', expectedTranslation: 'cat', example: { sentence: 'Mi gato mira la luna.', textId: 19 },
+      expectedExample: { selectedExamplePhraseId: null, exampleSentenceDisabled: false },
+    });
+    const reviewCard = screen.getByTestId('translation-review-card');
+    expect(reviewCard).toHaveTextContent('Mi gato mira la luna.');
+    fireEvent.click(reviewCard);
+    expect(await screen.findByText('house cat')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Again/ }));
+    await waitFor(() => expect(screen.queryByText('house cat')).not.toBeInTheDocument());
+    expect(reviewCard).toHaveTextContent('Mi gato mira la luna.');
+  });
+
   it('renders setup phase initially with language options and a disabled Start button', async () => {
     renderComponent();
     expect(screen.getByText(/SRS Review/)).toBeInTheDocument();
 
-    const select = await screen.findByRole('combobox');
+    const select = await screen.findByRole('combobox', { name: 'Language' });
     await within(select).findByText('Spanish');
 
     const startBtn = screen.getByRole('button', { name: /Start Review/i });
@@ -237,6 +294,20 @@ describe('SrsReview', () => {
     await selectSpanish();
     fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
     await waitFor(() => expect(getSrsDueCards).toHaveBeenCalledWith('1', expect.objectContaining({ limit: expected })));
+  });
+
+  it('lets a 9999-review daily budget use a different per-session size', async () => {
+    getSrsStats.mockResolvedValue({ ...mockStats, reviewableCount: 680, maxReviews: 9999 });
+    renderComponent();
+    await selectSpanish();
+
+    const sessionSize = screen.getByRole('combobox', { name: 'Session size' });
+    expect(sessionSize).toHaveValue('50');
+    fireEvent.change(sessionSize, { target: { value: '200' } });
+    expect(sessionSize).toHaveValue('200');
+    expect(await screen.findByText('5/9999 reviews')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Start Review/i }));
+    await waitFor(() => expect(getSrsDueCards).toHaveBeenCalledWith('1', expect.objectContaining({ limit: 200 })));
   });
 
   it('loads stats and enables Start Review once a language is selected', async () => {
@@ -447,7 +518,7 @@ describe('SrsReview', () => {
   it('saves the FSRS options and rejects a retention outside 0.70-0.97', async () => {
     renderComponent();
     await selectSpanish();
-    fireEvent.click(await screen.findByRole('button', { name: /Options/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Shared SRS options' }));
 
     fireEvent.change(await screen.findByLabelText('Desired Retention'), { target: { value: '0.99' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
@@ -472,7 +543,7 @@ describe('SrsReview', () => {
   it('allows setting max new cards to 0, validates bounds inside the modal, and saves new card order and guardrail', async () => {
     renderComponent();
     await selectSpanish();
-    fireEvent.click(await screen.findByRole('button', { name: /Options/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Shared SRS options' }));
 
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Maximum New Cards / Day'), { target: { value: '-1' } });
@@ -499,52 +570,63 @@ describe('SrsReview', () => {
     });
   });
 
-  it('saves a deck limit and a today-only override independently for the selected language', async () => {
-    const defaults = { defaultMaxNewCards: 20, defaultMaxReviews: 100, studyDay: '2026-11-22' };
+  it('saves daily limits and an example display override for the selected language', async () => {
+    const defaults = {
+      defaultMaxNewCards: 20, defaultMaxReviews: 100, studyDay: '2026-11-22',
+      defaultExampleSentenceDisplay: 'answer',
+    };
     getSrsDeckSettings
       .mockResolvedValueOnce(defaults)
-      .mockResolvedValueOnce({ ...defaults, maxNewCards: 5, todayMaxNewCards: 0, newCardsIgnoreReviewLimit: false });
+      .mockResolvedValueOnce({
+        ...defaults, maxNewCards: 5, todayMaxNewCards: 0, newCardsIgnoreReviewLimit: false,
+        exampleSentenceDisplay: 'hidden',
+      });
     updateSrsDeckSettings.mockResolvedValue(defaults);
     renderComponent();
 
     await screen.findByRole('option', { name: 'French' });
     fireEvent.change(screen.getByLabelText('Language'), { target: { value: '2' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Deck limits' }));
-    const dialog = await screen.findByRole('dialog', { name: 'French deck limits' });
+    fireEvent.click(screen.getByRole('button', { name: 'Deck options' }));
+    const dialog = await screen.findByRole('dialog', { name: 'French deck options' });
     const newLimits = within(await within(dialog).findByRole('group', { name: 'New cards/day' }));
     expect(newLimits.getByLabelText('Deck limit')).toHaveAttribute('placeholder', '20');
     fireEvent.change(newLimits.getByLabelText('Deck limit'), { target: { value: '5' } });
     fireEvent.change(newLimits.getByLabelText('Today only'), { target: { value: '0' } });
     fireEvent.change(within(dialog).getByLabelText('New cards ignore review limit'), { target: { value: 'false' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save deck limits' }));
+    expect(within(dialog).getByRole('option', { name: 'Use shared default (After revealing the answer)' })).toBeVisible();
+    fireEvent.change(within(dialog).getByLabelText('Example sentence display'), { target: { value: 'hidden' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save deck options' }));
 
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(getSrsDeckSettings).toHaveBeenCalledWith(2);
     const values = {
       studyDay: '2026-11-22', maxNewCards: 5, todayMaxNewCards: 0,
       maxReviews: null, todayMaxReviews: null, newCardsIgnoreReviewLimit: false,
+      exampleSentenceDisplay: 'hidden',
     };
     expect(updateSrsDeckSettings).toHaveBeenLastCalledWith(2, values);
     expect(getSrsStats.mock.calls.filter(([id]) => id === '2')).toHaveLength(2);
     expect(updateUserSettings).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Deck limits' }));
-    const reopened = within(await screen.findByRole('dialog', { name: 'French deck limits' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deck options' }));
+    const reopened = within(await screen.findByRole('dialog', { name: 'French deck options' }));
     const reopenedNewLimits = within(await reopened.findByRole('group', { name: 'New cards/day' }));
     expect(reopenedNewLimits.getByLabelText('Deck limit')).toHaveValue(5);
     expect(reopenedNewLimits.getByLabelText('Today only')).toHaveValue(0);
     fireEvent.change(reopenedNewLimits.getByLabelText('Deck limit'), { target: { value: '' } });
     fireEvent.change(reopenedNewLimits.getByLabelText('Today only'), { target: { value: '' } });
-    fireEvent.click(reopened.getByRole('button', { name: 'Save deck limits' }));
+    expect(reopened.getByLabelText('Example sentence display')).toHaveValue('hidden');
+    fireEvent.change(reopened.getByLabelText('Example sentence display'), { target: { value: '' } });
+    fireEvent.click(reopened.getByRole('button', { name: 'Save deck options' }));
     await waitFor(() => expect(updateSrsDeckSettings).toHaveBeenLastCalledWith(2, {
-      ...values, maxNewCards: null, todayMaxNewCards: null,
+      ...values, maxNewCards: null, todayMaxNewCards: null, exampleSentenceDisplay: null,
     }));
   });
 
   it('discards dirty edits and clears modal validation errors when cancelling Options', async () => {
     renderComponent();
     await selectSpanish();
-    fireEvent.click(await screen.findByRole('button', { name: /Options/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Shared SRS options' }));
 
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Maximum New Cards / Day'), { target: { value: '-5' } });
@@ -554,7 +636,7 @@ describe('SrsReview', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /Cancel/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /Options/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Shared SRS options' }));
     const reopened = await screen.findByRole('dialog');
     expect(within(reopened).getByLabelText('Maximum New Cards / Day')).toHaveValue(20);
     expect(within(reopened).queryByText(/Max new cards must be between 0 and 9999/)).not.toBeInTheDocument();
@@ -622,7 +704,7 @@ describe('SrsReview', () => {
     expect(await screen.findByText('Session Complete')).toBeInTheDocument();
     const alert = screen.getByTestId('srs-limit-reached-alert');
     expect(alert).toHaveTextContent('Review limit reached (100/day)');
-    expect(alert).toHaveTextContent('Open Deck limits from setup');
+    expect(alert).toHaveTextContent('Open Deck options from setup');
     expect(alert).not.toHaveTextContent('New card limit reached');
     expect(alert).not.toHaveTextContent('New cards paused (0/day)');
     expect(screen.getByRole('button', { name: /Review More/i })).toBeDisabled();
@@ -741,7 +823,7 @@ describe('SrsReview', () => {
   it('saves the word-status sync options and checks the thresholds rise', async () => {
     renderComponent();
     await selectSpanish();
-    fireEvent.click(await screen.findByRole('button', { name: /Options/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Shared SRS options' }));
 
     fireEvent.change(await screen.findByLabelText(/Status 4 at/), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
@@ -854,11 +936,11 @@ describe('SrsReview', () => {
   });
 
   describe('card type setting (Feature 1)', () => {
-    const renderWithCardType = (cardType) =>
+    const renderWithCardType = (cardType, exampleSentenceDisplay) =>
       render(
         <SettingsContext.Provider
           value={{
-            settings: { ...mockSettings, srsCardType: cardType },
+            settings: { ...mockSettings, srsCardType: cardType, srsExampleSentenceDisplay: exampleSentenceDisplay },
             updateSetting: vi.fn(),
             loadingSettings: false,
           }}
@@ -881,6 +963,46 @@ describe('SrsReview', () => {
       await screen.findByText(/duerme/);
       expect(screen.getByTestId('translation-review-card')).toBeInTheDocument();
       expect(screen.queryByTestId('cloze-review-card')).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['answer', null, true],
+      ['front', 'hidden', false],
+    ])('applies %s sentence display with a %s deck override', async (display, deckDisplay, showAfterReveal) => {
+      getSrsDueCards.mockResolvedValue([{
+        ...mockCards[0],
+        exampleSentenceDisplay: deckDisplay,
+        phrases: [...mockCards[0].phrases, { srsPhraseId: 3, sentence: 'Mi gato tiene hambre.' }],
+      }]);
+      renderWithCardType('translation', display);
+      await selectSpanish();
+      fireEvent.click(screen.getByRole('button', { name: 'Start Review' }));
+
+      const card = await screen.findByTestId('translation-review-card');
+      expect(card).toHaveTextContent('gato');
+      expect(card).not.toHaveTextContent('El gato duerme.');
+      fireEvent.click(card);
+      expect(card).toHaveTextContent('cat');
+      if (showAfterReveal) {
+        expect(card).toHaveTextContent('El gato duerme.');
+        expect(card).toHaveTextContent('Mi gato tiene hambre.');
+      } else {
+        expect(card).not.toHaveTextContent('El gato duerme.');
+        expect(card).not.toHaveTextContent('Mi gato tiene hambre.');
+      }
+    });
+
+    it('keeps the masked cloze prompt and reveals the full example on the answer', async () => {
+      getSrsDueCards.mockResolvedValue([clozeCard]);
+      renderWithCardType('cloze', 'answer');
+      await selectSpanish();
+      fireEvent.click(screen.getByRole('button', { name: 'Start Review' }));
+
+      const card = await screen.findByTestId('cloze-review-card');
+      expect(card).toHaveTextContent('El ___ duerme.');
+      expect(card).not.toHaveTextContent('El gato duerme.');
+      fireEvent.keyDown(within(card).getByTestId('cloze-input'), { key: 'Enter' });
+      expect(card).toHaveTextContent('El gato duerme.');
     });
 
     it('shows a mined sentence that only contains the term once normalized', async () => {
@@ -983,7 +1105,7 @@ describe('SrsReview', () => {
       }
     });
 
-    it('shows the active review style without overwriting a saved preference when saving options', async () => {
+    it('saves card style, example display, and automatic capture preferences independently', async () => {
       const updateSetting = vi.fn();
       render(
         <SettingsContext.Provider
@@ -996,24 +1118,33 @@ describe('SrsReview', () => {
       );
       await selectSpanish();
       // Open settings modal
-      fireEvent.click(await screen.findByRole('button', { name: /Options/i }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Shared SRS options' }));
 
       const group = await screen.findByTestId('srs-card-type-group');
       const select = within(group).getByTestId('srs-card-type-select');
       expect(select).toHaveValue('cloze');
 
-      // Switch to mixed and save
       fireEvent.change(select, { target: { value: 'mixed' } });
       expect(select).toHaveValue('mixed');
+      fireEvent.change(screen.getByLabelText('Example sentence display'), { target: { value: 'answer' } });
+      const capture = screen.getByLabelText('Save the source sentence when adding a learning word');
+      expect(capture).toBeChecked();
+      fireEvent.click(capture);
 
       fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
 
       await waitFor(() => {
         expect(updateUserSettings).toHaveBeenCalledWith(
-          expect.objectContaining({ srsCardType: 'mixed' })
+          expect.objectContaining({
+            srsCardType: 'mixed',
+            srsExampleSentenceDisplay: 'answer',
+            srsAutoCaptureExampleSentence: false,
+          })
         );
       });
       expect(updateSetting).toHaveBeenCalledWith('srsCardType', 'mixed');
+      expect(updateSetting).toHaveBeenCalledWith('srsExampleSentenceDisplay', 'answer');
+      expect(updateSetting).toHaveBeenCalledWith('srsAutoCaptureExampleSentence', false);
     });
   });
 
@@ -1283,7 +1414,7 @@ describe('SrsReview', () => {
       renderComponent();
       await selectSpanish();
 
-      expect(await screen.findByText(/A session of up to 50 cards · ~10 min at your recent pace\./)).toBeInTheDocument();
+      expect(await screen.findByText(/Up to 10 cards this session, about 2 min at your recent pace\./)).toBeInTheDocument();
     });
 
     it('ignores Alt+H in Cloze mode while SrsCardInfoModal is open', async () => {

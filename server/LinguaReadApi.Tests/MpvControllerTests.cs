@@ -618,6 +618,11 @@ public class MpvControllerTests
             Assert.Equal(4, bienEtre.Status);
             Assert.Equal("well-being", bienEtre.Translation.Translation);
 
+            var examples = await db.SrsPhrases.Where(p => p.TextId == textId).ToListAsync();
+            Assert.Equal(6, examples.Count);
+            Assert.Contains(examples, p => p.WordId == quotidien.WordId && p.Sentence.Contains("quotidien"));
+            Assert.DoesNotContain(examples, p => p.WordId == chat.WordId);
+
             var updatedText = await db.Texts.SingleAsync(t => t.TextId == textId);
             Assert.Equal(8, updatedText.TotalWords);
             Assert.Equal(7, updatedText.KnownWords); // 6 newly raised to 4 + existing "maison" (5)

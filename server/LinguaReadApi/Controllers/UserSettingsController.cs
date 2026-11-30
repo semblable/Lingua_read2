@@ -177,6 +177,8 @@ namespace LinguaReadApi.Controllers
                 SrsMaxIntervalDays = settings.SrsMaxIntervalDays,
                 SrsLapseMinimumIntervalDays = settings.SrsLapseMinimumIntervalDays,
                 SrsCardType = NormalizeSrsCardType(settings.SrsCardType),
+                SrsAutoCaptureExampleSentence = settings.SrsAutoCaptureExampleSentence,
+                SrsExampleSentenceDisplay = settings.SrsExampleSentenceDisplay,
                 SrsRelearningStepMinutes = settings.SrsRelearningStepMinutes ?? "10",
                 SrsDesiredRetention = settings.SrsDesiredRetention,
                 SrsDayStartHour = settings.SrsDayStartHour,
@@ -476,6 +478,10 @@ namespace LinguaReadApi.Controllers
             }
             settings.SrsNewCardsIgnoreReviewLimit =
                 updateDto.SrsNewCardsIgnoreReviewLimit ?? settings.SrsNewCardsIgnoreReviewLimit;
+            settings.SrsAutoCaptureExampleSentence =
+                updateDto.SrsAutoCaptureExampleSentence ?? settings.SrsAutoCaptureExampleSentence;
+            settings.SrsExampleSentenceDisplay =
+                updateDto.SrsExampleSentenceDisplay ?? settings.SrsExampleSentenceDisplay;
             if (updateDto.SrsLearningStepMinutes != null)
             {
                 settings.SrsLearningStepMinutes = string.IsNullOrWhiteSpace(updateDto.SrsLearningStepMinutes)
@@ -648,6 +654,8 @@ namespace LinguaReadApi.Controllers
                 SrsMaxIntervalDays = settings.SrsMaxIntervalDays,
                 SrsLapseMinimumIntervalDays = settings.SrsLapseMinimumIntervalDays,
                 SrsCardType = NormalizeSrsCardType(settings.SrsCardType),
+                SrsAutoCaptureExampleSentence = settings.SrsAutoCaptureExampleSentence,
+                SrsExampleSentenceDisplay = settings.SrsExampleSentenceDisplay,
                 SrsRelearningStepMinutes = settings.SrsRelearningStepMinutes ?? "10",
                 SrsDesiredRetention = settings.SrsDesiredRetention,
                 SrsDayStartHour = settings.SrsDayStartHour,
@@ -1053,6 +1061,8 @@ namespace LinguaReadApi.Controllers
         public int SrsMaxIntervalDays { get; set; } = 36500;
         public int SrsLapseMinimumIntervalDays { get; set; } = 1;
         public string SrsCardType { get; set; } = "translation";
+        public bool SrsAutoCaptureExampleSentence { get; set; } = true;
+        public SrsExampleSentenceDisplay SrsExampleSentenceDisplay { get; set; } = SrsExampleSentenceDisplay.Front;
         public string SrsRelearningStepMinutes { get; set; } = "10";
         public double SrsDesiredRetention { get; set; } = 0.9;
         public int SrsDayStartHour { get; set; } = 4;
@@ -1218,6 +1228,10 @@ namespace LinguaReadApi.Controllers
 
         [StringLength(20)]
         public string? SrsCardType { get; set; }
+
+        public bool? SrsAutoCaptureExampleSentence { get; set; }
+
+        public SrsExampleSentenceDisplay? SrsExampleSentenceDisplay { get; set; }
 
         [StringLength(50)]
         public string? SrsRelearningStepMinutes { get; set; }

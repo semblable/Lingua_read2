@@ -523,9 +523,9 @@ describe('TextDisplay', () => {
       window.alert = originalAlert;
     });
 
-    test('Auto ? saves new words at the chosen status and keeps tracked words\' status', async () => {
+    test.each([true, false])('Auto ? saves new words and respects automatic sentence capture (%s)', async (captureExamples) => {
       batchTranslateWords.mockResolvedValue({ hello: 'hola', world: 'mundo' });
-      renderTextDisplay({ autoTranslateWordStatus: 1 });
+      renderTextDisplay({ autoTranslateWordStatus: 1, srsAutoCaptureExampleSentence: captureExamples });
       await screen.findByText('Hello');
       await waitFor(() => expect(global.fetch).toHaveBeenCalled());
 
@@ -538,9 +538,9 @@ describe('TextDisplay', () => {
       expect(languageId).toBe(5);
       expect(terms).toEqual(expect.arrayContaining([
         { term: 'Hello', translation: 'hola', status: 1 },
-        { term: 'world', translation: 'mundo', status: 1 }
+        { term: 'world', translation: 'mundo', status: 1, ...(captureExamples ? { sentence: 'Hello world.' } : {}) }
       ]));
-      expect(options).toEqual({ keepExistingStatus: true });
+      expect(options).toEqual({ keepExistingStatus: true, ...(captureExamples ? { exampleTextId: 1 } : {}) });
     });
 
     test('All Known saves untracked words as Known, including ones linking stored at status 0', async () => {

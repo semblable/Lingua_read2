@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
@@ -430,9 +431,9 @@ public class PostgresStudyActivityTests
             WordCount = 123, Timestamp = DateTime.UtcNow.AddYears(-1) });
         c.WordTranslations.Add(new WordTranslation { WordId = 1, Translation = "edited meaning" });
         c.SrsPhrases.Add(new SrsPhrase { UserId = UserId, WordId = 1, TextId = 1, Sentence = "one two.", TextTitle = "Synthetic" });
-        c.SrsCardReviews.Add(new SrsCardReview { SrsCardReviewId = 1, WordId = 1, UserId = UserId, Stability = 4.5,
-            Difficulty = 3.2, NextReviewAt = DateTime.UtcNow.AddDays(12) });
         await c.SaveChangesAsync();
+        await SeedLegacySrsCard(c, new SrsCardReview { SrsCardReviewId = 1, WordId = 1, UserId = UserId, Stability = 4.5,
+            Difficulty = 3.2, NextReviewAt = DateTime.UtcNow.AddDays(12) });
         await c.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "SrsReviewLogs" ("SrsCardReviewId", "UserId", "Grade", "ReviewedAt", "OldInterval", "OldRepetitions", "OldNextReviewAt")
             VALUES (1, {UserId}, 2, {DateTime.UtcNow}, 0, 0, {DateTime.UtcNow})
@@ -470,15 +471,17 @@ public class PostgresStudyActivityTests
         var day = new DateTime(2026, 11, 22, 0, 0, 0, DateTimeKind.Utc);
         await migrator.MigrateAsync(before);
         await Seed(c);
-        c.UserSettings.Add(new UserSettings
+        var legacySettings = JsonSerializer.Serialize(new UserSettings
         {
             UserId = UserId, SrsMaxNewCards = 0, SrsMaxReviews = 91, SrsNewCardsIgnoreReviewLimit = true,
             SrsNewCardOrder = "oldest", SrsDayStartHour = 6, SrsDailyStudyDate = day,
             SrsCurrentStreak = 8, SrsLongestStreak = 14, SrsDailyNewCardsStudied = 3, SrsDailyReviewsStudied = 17
         });
-        var card = new SrsCardReview { UserId = UserId, WordId = 1 };
-        c.SrsCardReviews.Add(card);
-        await c.SaveChangesAsync();
+        await c.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "UserSettings" SELECT * FROM jsonb_populate_record(NULL::"UserSettings", CAST({legacySettings} AS jsonb))
+            """);
+        const int cardId = 1;
+        await SeedLegacySrsCard(c, new SrsCardReview { SrsCardReviewId = cardId, UserId = UserId, WordId = 1 });
         var accountSrs = c.UserSettings.AsNoTracking().Select(s => new
         {
             s.SrsMaxNewCards, s.SrsMaxReviews, s.SrsNewCardsIgnoreReviewLimit, s.SrsNewCardOrder, s.SrsDayStartHour,
@@ -487,6 +490,14 @@ public class PostgresStudyActivityTests
         var savedDefaults = await accountSrs.SingleAsync();
         await migrator.MigrateAsync();
         Assert.Equal(savedDefaults, await accountSrs.SingleAsync());
+        var exampleDefaults = await c.UserSettings.Select(s => new
+            { s.SrsAutoCaptureExampleSentence, s.SrsExampleSentenceDisplay }).SingleAsync();
+        Assert.True(exampleDefaults.SrsAutoCaptureExampleSentence);
+        Assert.Equal(SrsExampleSentenceDisplay.Front, exampleDefaults.SrsExampleSentenceDisplay);
+        var cardExample = await c.SrsCardReviews.Select(card => new
+            { card.SelectedExamplePhraseId, card.ExampleSentenceDisabled }).SingleAsync();
+        Assert.Null(cardExample.SelectedExamplePhraseId);
+        Assert.False(cardExample.ExampleSentenceDisabled);
 
         async Task AssertDowngradeRefused()
         {
@@ -505,7 +516,7 @@ public class PostgresStudyActivityTests
 
         c.SrsDeckSettings.Remove(deck);
         var studyDay = DateOnly.FromDateTime(day);
-        var log = new SrsReviewLog { UserId = UserId, SrsCardReviewId = card.SrsCardReviewId, StudyDay = studyDay };
+        var log = new SrsReviewLog { UserId = UserId, SrsCardReviewId = cardId, StudyDay = studyDay };
         c.SrsReviewLogs.Add(log);
         await c.SaveChangesAsync();
         await AssertDowngradeRefused();
@@ -527,13 +538,12 @@ public class PostgresStudyActivityTests
         const string before = "20261122143221_AddSrsDeckSettings";
         await migrator.MigrateAsync(before);
         await Seed(c);
-        var card = new SrsCardReview { UserId = UserId, WordId = 1 };
-        c.SrsCardReviews.Add(card);
-        await c.SaveChangesAsync();
+        const int cardId = 1;
+        await SeedLegacySrsCard(c, new SrsCardReview { SrsCardReviewId = cardId, UserId = UserId, WordId = 1 });
         var now = DateTime.UtcNow;
         await c.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "SrsReviewLogs" ("SrsCardReviewId", "UserId", "Grade", "Kind", "ReviewedAt", "OldInterval", "OldRepetitions", "OldNextReviewAt", "OldIsLearning", "OldCurrentLearningStepIndex", "OldHasEverGraduated", "OldLapses")
-            VALUES ({card.SrsCardReviewId}, {UserId}, 2, 1, {now}, 0, 0, {now}, FALSE, 0, FALSE, 0)
+            VALUES ({cardId}, {UserId}, 2, 1, {now}, 0, 0, {now}, FALSE, 0, FALSE, 0)
             """);
 
         await migrator.MigrateAsync();
@@ -785,11 +795,23 @@ public class PostgresStudyActivityTests
             SELECT (to_jsonb(log) - 'WordStatusIntentAt' - 'StudyDay' - 'DurationMs')::text AS "Value"
             FROM "SrsReviewLogs" log ORDER BY "SrsReviewLogId"
             """).ToArrayAsync();
+        var cards = await c.Database.SqlQueryRaw<string>("""
+            SELECT (to_jsonb(card) - 'ExampleSentenceDisabled' - 'SelectedExamplePhraseId')::text AS "Value"
+            FROM "SrsCardReviews" card ORDER BY "SrsCardReviewId"
+            """).ToArrayAsync();
         Array[] rows = [await c.WordTranslations.ToArrayAsync(), await c.SrsPhrases.ToArrayAsync(),
-            await c.SrsCardReviews.ToArrayAsync(), await c.UserActivities.ToArrayAsync()];
+            await c.UserActivities.ToArrayAsync()];
         var tables = rows.Select(a => a.Cast<object>().Select(e => c.Entry(e).Properties
             .ToDictionary(p => p.Metadata.Name, p => p.CurrentValue)).ToArray()).ToArray();
-        return System.Text.Json.JsonSerializer.Serialize(new { words, reviewLogs, tables });
+        return JsonSerializer.Serialize(new { words, cards, reviewLogs, tables });
+    }
+    private static Task SeedLegacySrsCard(AppDbContext c, SrsCardReview card)
+    {
+        // The historical table's row type only accepts the properties it had before this upgrade.
+        var json = JsonSerializer.Serialize(card);
+        return c.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "SrsCardReviews" SELECT * FROM jsonb_populate_record(NULL::"SrsCardReviews", CAST({json} AS jsonb))
+            """);
     }
     private sealed class Database(string schema, DbContextOptions<AppDbContext> options) : IAsyncDisposable
     {

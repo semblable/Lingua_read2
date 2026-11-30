@@ -237,6 +237,9 @@ namespace LinguaReadApi.Data
             modelBuilder.Entity<UserSettings>()
                 .Property(us => us.SrsNewCardsIgnoreReviewLimit)
                 .HasDefaultValue(false);
+            modelBuilder.Entity<UserSettings>()
+                .Property(us => us.SrsAutoCaptureExampleSentence)
+                .HasDefaultValue(true);
 
             // Encrypt secret UserSettings columns at rest. Transparent to every reader/writer; the
             // columns are unbounded text (see UserSettings) because ciphertext is longer than input.
@@ -441,6 +444,12 @@ namespace LinguaReadApi.Data
                 .WithMany()
                 .HasForeignKey(scr => scr.WordId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<SrsCardReview>()
+                .HasOne(scr => scr.SelectedExamplePhrase)
+                .WithMany()
+                .HasForeignKey(scr => scr.SelectedExamplePhraseId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             // Configure SrsReviewLog entity
             modelBuilder.Entity<SrsReviewLog>()

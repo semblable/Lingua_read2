@@ -107,8 +107,9 @@ namespace LinguaReadApi.Services.Srs
             }
         }
 
-        /// <summary>Batched <see cref="ApplyStatusRulesAsync(AppDbContext, Word, bool, UserSettings?)"/> for saved words without sentences.</summary>
-        public static async Task ApplyStatusRulesAsync(AppDbContext db, Guid userId, IReadOnlyCollection<Word> words, UserSettings? settings)
+        /// <summary>Batched <see cref="ApplyStatusRulesAsync(AppDbContext, Word, bool, UserSettings?)"/> for saved words.</summary>
+        public static async Task ApplyStatusRulesAsync(AppDbContext db, Guid userId, IReadOnlyCollection<Word> words,
+            UserSettings? settings, IReadOnlySet<Word>? wordsWithExamples = null)
         {
             if (words.Count == 0) return;
             var wordIds = words.Select(w => w.WordId).Distinct().ToList();
@@ -119,7 +120,8 @@ namespace LinguaReadApi.Services.Srs
 
             foreach (var word in words)
             {
-                var created = ApplyStatusRules(word, cardsByWord.GetValueOrDefault(word.WordId), hasSentence: false, settings);
+                var created = ApplyStatusRules(word, cardsByWord.GetValueOrDefault(word.WordId),
+                    wordsWithExamples?.Contains(word) == true, settings);
                 if (created == null) continue;
                 db.SrsCardReviews.Add(created);
                 cardsByWord[word.WordId] = created;

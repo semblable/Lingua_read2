@@ -204,12 +204,13 @@ export const exportWordsCsv = (
  */
 // `status` (1-5, Known when left out) is for words not saved yet: new ones, and the status-0 rows
 // linking a text leaves.
-export type BatchTerm = { term: string; translation: string; status?: number };
+export type BatchTerm = { term: string; translation: string; status?: number; sentence?: string };
 
 export type AddTermsBatchOptions = {
   // Leave the status of saved words alone and only fill in their translation. Otherwise a saved
   // word below Known is raised to Known.
   keepExistingStatus?: boolean;
+  exampleTextId?: number;
 };
 
 // `words` holds the batch's words as now stored (see mergeSavedWords).

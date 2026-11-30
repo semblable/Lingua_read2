@@ -67,7 +67,7 @@ test('production setup, upload, vocabulary and review persist through reload and
   }).toBe('cat — edited offline');
 
   await page.goto('/srs');
-  await page.locator('.srs-setup-card').getByRole('combobox').selectOption(languageId);
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption(languageId);
   await page.getByRole('button', { name: /Start Review/i }).click();
   const card = page.getByTestId('translation-review-card');
   await expect(card).toContainText('gato');

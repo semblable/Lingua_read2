@@ -156,6 +156,8 @@ namespace LinguaReadApi.Services.Srs
         /// Simulates daily review workload and expected memorized vocabulary over
         /// <paramref name="request"/>.<see cref="SrsSimulationRequestDto.Days"/> days.
         /// </summary>
+        /// <param name="newCardsAvailableByDay">In finite mode, the number of untouched new cards
+        /// first available on each day, including day zero. Without a schedule the entire backlog is available immediately.</param>
         public static SrsSimulationResultDto Simulate(
             IReadOnlyList<SimInputCard> cards,
             SimGradeProfile gradeProfile,
@@ -168,7 +170,8 @@ namespace LinguaReadApi.Services.Srs
             double? avgReviewDurationMs = null,
             CancellationToken cancellationToken = default,
             int? untouchedNewCountOverride = null,
-            int? totalStartedCountOverride = null)
+            int? totalStartedCountOverride = null,
+            IReadOnlyList<int>? newCardsAvailableByDay = null)
         {
             ArgumentNullException.ThrowIfNull(cards);
             ArgumentNullException.ThrowIfNull(gradeProfile);
@@ -176,6 +179,7 @@ namespace LinguaReadApi.Services.Srs
 
             var (startedDeck, totalStarted, untouchedNewCount, wasSampled) =
                 PrepareDeck(cards, untouchedNewCountOverride, totalStartedCountOverride);
+            untouchedNewCount = newCardsAvailableByDay?.Sum() ?? untouchedNewCount;
             var fsrs = new FsrsAlgorithm(parameters ?? FsrsParameters.Default);
             double startedCardWeight = wasSampled ? totalStarted / (double)MaxSimulatedDeckSize : 1.0;
 
@@ -205,6 +209,7 @@ namespace LinguaReadApi.Services.Srs
             var result = RunCore(
                 startedDeck,
                 untouchedNewCount,
+                newCardsAvailableByDay,
                 startedCardWeight,
                 gradeProfile,
                 fsrs,
@@ -228,6 +233,7 @@ namespace LinguaReadApi.Services.Srs
                 result.TradeoffCurve = RunTradeoffCurveCore(
                     startedDeck,
                     untouchedNewCount,
+                    newCardsAvailableByDay,
                     startedCardWeight,
                     gradeProfile,
                     fsrs,
@@ -300,6 +306,7 @@ namespace LinguaReadApi.Services.Srs
             return RunTradeoffCurveCore(
                 startedDeck,
                 untouchedNewCount,
+                newCardsAvailableByDay: null,
                 startedCardWeight,
                 gradeProfile,
                 fsrs,
@@ -322,6 +329,7 @@ namespace LinguaReadApi.Services.Srs
         private static List<SrsRetentionTradeoffPointDto> RunTradeoffCurveCore(
             IReadOnlyList<SimInputCard> startedDeck,
             int untouchedNewCount,
+            IReadOnlyList<int>? newCardsAvailableByDay,
             double startedCardWeight,
             SimGradeProfile gradeProfile,
             FsrsAlgorithm fsrs,
@@ -355,6 +363,7 @@ namespace LinguaReadApi.Services.Srs
                     run = RunCore(
                         startedDeck,
                         untouchedNewCount,
+                        newCardsAvailableByDay,
                         startedCardWeight,
                         gradeProfile,
                         fsrs,
@@ -492,6 +501,7 @@ namespace LinguaReadApi.Services.Srs
         private static SrsSimulationResultDto RunCore(
             IReadOnlyList<SimInputCard> startedDeck,
             int untouchedNewCount,
+            IReadOnlyList<int>? newCardsAvailableByDay,
             double startedCardWeight,
             SimGradeProfile gradeProfile,
             FsrsAlgorithm fsrs,
@@ -581,7 +591,7 @@ namespace LinguaReadApi.Services.Srs
             var dailyNewCards = computeDailyProjection ? new int[days] : null;
             var dailyMemorized = computeDailyProjection ? new double[days] : null;
 
-            int remainingNewCards = untouchedNewCount;
+            int remainingNewCards = newCardsAvailableByDay == null ? untouchedNewCount : 0;
             double pendingReviewWork = 0.0;
             double sampledRoundingRemainder = 0.0;
             int lastExactMemorizedDay = -1;
@@ -649,6 +659,8 @@ namespace LinguaReadApi.Services.Srs
                 int newToIntroduce = Math.Min(newCardsPerDay, Math.Min(remainingWholeSlots, maxReviewsPerDay - reportedReviews));
                 if (!unlimitedNewCards)
                 {
+                    if (newCardsAvailableByDay != null && d < newCardsAvailableByDay.Count)
+                        remainingNewCards += newCardsAvailableByDay[d];
                     newToIntroduce = Math.Min(newToIntroduce, remainingNewCards);
                     remainingNewCards -= newToIntroduce;
                 }

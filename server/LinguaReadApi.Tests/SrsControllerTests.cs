@@ -807,7 +807,7 @@ public class SrsControllerTests
     {
         using var context = CreateContext();
         var userId = Guid.NewGuid();
-        SeedCardWithPhrase(context, userId, 400, "gato", "El perro corre.", cardType: "cloze");
+        SeedCardWithPhrase(context, userId, 400, "gato", "El gatote corre.", cardType: "cloze");
         context.Words.AddRange(new Word { UserId = userId, LanguageId = 1, Term = "el", Status = 5 },
             new Word { UserId = userId, LanguageId = 1, Term = "corre", Status = 5 });
         context.SaveChanges();
@@ -820,6 +820,7 @@ public class SrsControllerTests
         // No matching surface form in the phrase → cloze unavailable; client should
         // fall back to translation rendering for this card.
         Assert.Null(card.ClozeSentence);
+        Assert.Null(card.PrimaryExamplePhraseId);
         Assert.Equal("gato", card.Term);
         Assert.Equal(0, card.UnknownWordsInPhrase);
         Assert.Empty((await controller.GetDueCards(onlyOneTarget: true)).Value!);
@@ -851,6 +852,8 @@ public class SrsControllerTests
         var card = Assert.Single(cards);
         Assert.Equal("El ___ duerme.", card.ClozeSentence);
         Assert.Equal("El gato duerme.", card.Phrases[0].Sentence);
+        Assert.Equal(card.Phrases[0].SrsPhraseId, card.PrimaryExamplePhraseId);
+        Assert.Null(card.SelectedExamplePhraseId);
         Assert.Equal(1, card.UnknownWordsInPhrase);
         Assert.Single((await controller.GetDueCards(onlyOneTarget: true)).Value!);
 
@@ -909,6 +912,7 @@ public class SrsControllerTests
         Assert.Equal("cat", edited.Translation);
         Assert.Equal("El ___ cuesta 3.14 euros.", edited.ClozeSentence);
         Assert.Equal(edited.Phrases[0].SrsPhraseId, edited.SelectedExamplePhraseId);
+        Assert.Equal(edited.SelectedExamplePhraseId, edited.PrimaryExamplePhraseId);
         Assert.NotEqual(original.SrsPhraseId, edited.SelectedExamplePhraseId);
         Assert.Equal(edited.SelectedExamplePhraseId, Assert.Single((await controller.GetDueCards()).Value!).SelectedExamplePhraseId);
 
@@ -931,6 +935,7 @@ public class SrsControllerTests
         var selected = Assert.Single((await controller.GetDueCards()).Value!);
         Assert.Equal("El ___ duerme.", selected.ClozeSentence);
         Assert.Equal(original.SrsPhraseId, selected.SelectedExamplePhraseId);
+        Assert.Equal(original.SrsPhraseId, selected.PrimaryExamplePhraseId);
 
         Assert.IsType<OkObjectResult>((await controller.UpdateCardContent(cardId, new()
         {
@@ -945,6 +950,7 @@ public class SrsControllerTests
         Assert.IsType<ConflictObjectResult>(staleHiddenState.Result);
         var hidden = Assert.Single((await controller.GetDueCards()).Value!);
         Assert.Null(hidden.ClozeSentence);
+        Assert.Null(hidden.PrimaryExamplePhraseId);
         Assert.Empty(hidden.Phrases);
         Assert.Equal(0, hidden.UnknownWordsInPhrase);
         Assert.Equal(nextReviewAt, hidden.NextReviewAt);

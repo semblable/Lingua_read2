@@ -226,7 +226,7 @@ describe('SrsReview', () => {
   };
 
   it('saves the selected text example and translation on a card that repeats in the session', async () => {
-    getSrsDueCards.mockResolvedValue([mockCards[0]]);
+    getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: 1 }]);
     getSrsCardExamples.mockImplementation(async (_cardId, withTexts) => ({
       translation: 'cat',
       saved: mockCards[0].phrases,
@@ -236,6 +236,7 @@ describe('SrsReview', () => {
     saveSrsCardContent.mockResolvedValue({
       translation: 'house cat',
       selectedExamplePhraseId: 45,
+      primaryExamplePhraseId: 45,
       phrases: [{ srsPhraseId: 45, sentence: 'Mi gato mira la luna.', textTitle: 'Chapter 1' }],
       unknownWordsInPhrase: 3,
       clozeSentence: null,
@@ -273,6 +274,23 @@ describe('SrsReview', () => {
     fireEvent.click(screen.getByRole('button', { name: /Again/ }));
     await waitFor(() => expect(screen.queryByText('house cat')).not.toBeInTheDocument());
     expect(reviewCard).toHaveTextContent('Mi gato mira la luna.');
+  });
+
+  it.each([[2, 'El gato duerme.'], [null, 'gato']])('uses the server primary example %s for the review prompt', async (primaryExamplePhraseId, prompt) => {
+    getSrsDueCards.mockResolvedValue([{
+      ...mockCards[0],
+      primaryExamplePhraseId,
+      phrases: [{ srsPhraseId: 1, sentence: 'El gatote corre.' }, { srsPhraseId: 2, sentence: 'El gato duerme.' }],
+    }]);
+
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+
+    const card = await screen.findByTestId('translation-review-card');
+    expect(card).toHaveTextContent(prompt);
+    expect(card).not.toHaveTextContent('El gatote corre.');
+    if (primaryExamplePhraseId == null) expect(card).not.toHaveTextContent('El gato duerme.');
   });
 
   it('renders setup phase initially with language options and a disabled Start button', async () => {

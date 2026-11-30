@@ -338,17 +338,17 @@ export const SrsTrueRetentionSection = ({
       <Col xs={12}>
         <Card className="stats-card shadow-sm">
           <Card.Body>
-            <Card.Title className="stats-eyebrow mb-2">Retention by Reader Word Status</Card.Title>
+            <Card.Title className="stats-eyebrow mb-2">Retention by Current Word Status</Card.Title>
             <div className="small text-muted mb-3">
-              Graduated review pass rate grouped by the word&apos;s reading status
+              Past review pass rates grouped by each word&apos;s current status in the reader.
             </div>
             {wordStatusRows.length > 0 ? (
               <>
-                <div className="srs-retention-matrix" tabIndex={0} role="region" aria-label="Retention by reader word status">
+                <div className="srs-retention-matrix" tabIndex={0} role="region" aria-label="Retention by current word status">
                   <Table size="sm" bordered className="align-middle mb-0">
                     <thead>
                       <tr>
-                        <th scope="col">Word Status</th>
+                        <th scope="col">Current Word Status</th>
                         <th scope="col">Pass Rate</th>
                         <th scope="col">Passed / Total</th>
                       </tr>
@@ -381,9 +381,9 @@ export const SrsTrueRetentionSection = ({
                   </Table>
                 </div>
                 <ChartDataTable
-                  caption="Retention by reader word status"
+                  caption="Retention by current word status"
                   columns={[
-                    { key: 'statusLabel', label: 'Word status' },
+                    { key: 'statusLabel', label: 'Current word status' },
                     { key: 'retentionRate', label: 'Pass rate' },
                     { key: 'goodReviews', label: 'Passed' },
                     { key: 'totalReviews', label: 'Total reviews' },

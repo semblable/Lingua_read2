@@ -650,4 +650,37 @@ public class SrsDetailedStatsTests
         var badResult = await controllerA.SimulateWorkload(new SrsSimulationRequestDto { Days = 0 });
         Assert.IsType<BadRequestObjectResult>(badResult.Result);
     }
+
+    [Fact]
+    public async Task SimulateWorkload_FiniteNewCardsWaitUntilDueAndUnburied()
+    {
+        using var context = CreateContext();
+        var clock = new FakeTimeProvider(new DateTimeOffset(FixedNowUtc));
+        var userId = SeedBase(context);
+        const int offset = 330;
+        const int dayStart = SrsDay.DefaultDayStartHour;
+        var today = SrsDay.UserDay(FixedNowUtc, offset, dayStart);
+        var tomorrow = SrsDay.DayStartUtc(today.AddDays(1), offset, dayStart);
+
+        for (int id = 1; id <= 4; id++) AddWord(context, userId, id, languageId: 1);
+        context.SrsCardReviews.AddRange(
+            new SrsCardReview { WordId = 1, UserId = userId, NextReviewAt = FixedNowUtc, BuriedUntil = tomorrow },
+            new SrsCardReview { WordId = 2, UserId = userId, NextReviewAt = tomorrow.AddDays(1) },
+            new SrsCardReview { WordId = 3, UserId = userId, NextReviewAt = tomorrow.AddDays(2) },
+            new SrsCardReview { WordId = 4, UserId = userId, NextReviewAt = FixedNowUtc, IsSuspended = true });
+        await context.SaveChangesAsync();
+
+        var result = Unwrap(await CreateController(context, userId, clock).SimulateWorkload(new SrsSimulationRequestDto
+        {
+            LanguageId = 1,
+            Days = 3,
+            NewCardsPerDay = 5,
+            MaxReviewsPerDay = 50,
+            UnlimitedNewCards = false,
+            IncludeTradeoffCurve = true,
+            TimezoneOffsetMinutes = offset,
+        }));
+        Assert.Equal(new[] { 0, 1, 1 }, result.DailyProjection.Select(day => day.NewCards));
+        Assert.Equal(5, result.TradeoffCurve?.Count);
+    }
 }

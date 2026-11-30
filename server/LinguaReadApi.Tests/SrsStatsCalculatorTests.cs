@@ -301,17 +301,22 @@ public class SrsStatsCalculatorTests
         var acc = CreateAccumulator();
         var yesterday = Today.AddDays(-1);
         acc.AddLog(MakeLog(1, NowUtc.AddDays(-1), studyDay: yesterday, grade: 0, oldInterval: 21));
-        acc.AddLog(MakeLog(1, NowUtc.AddMinutes(-10), studyDay: Today));
+        acc.AddLog(MakeLog(1, NowUtc.AddMinutes(-10), studyDay: Today, grade: 0));
         acc.AddLog(MakeLog(1, NowUtc.AddMinutes(-5), studyDay: yesterday, oldInterval: 21));
+        acc.AddLog(MakeLog(1, NowUtc.AddMinutes(-2), studyDay: Today));
         acc.AddLog(MakeLog(2, NowUtc, studyDay: Today));
 
         var dto = acc.Build();
         var retention = dto.TrueRetention.Periods.Single(p => p.PeriodKey == "7d");
-        Assert.Equal((0, 1, 2, 3), (retention.MaturePassed, retention.MatureTotal, retention.TotalPassed, retention.TotalTotal));
-        Assert.Equal(66.7, dto.TrueRetention.Trend[^1].Rolling7dRatePct);
+        Assert.Equal((0, 1, 1, 3), (retention.MaturePassed, retention.MatureTotal, retention.TotalPassed, retention.TotalTotal));
+        Assert.Equal(33.3, dto.TrueRetention.Trend[^1].Rolling7dRatePct);
         Assert.Equal(3, Assert.Single(dto.TrueRetention.ByWordStatus).TotalReviews);
-        Assert.Equal(4, dto.ReviewsHistory.TotalReviews);
+        Assert.Equal(5, dto.ReviewsHistory.TotalReviews);
         Assert.Equal(2, dto.AnswerButtons.Mature.Total);
+        Assert.Equal((1, 1), (dto.Today.PassedGraduated, dto.Today.FailedGraduated));
+        Assert.Equal(3, dto.Today.YoungReviews);
+        Assert.Equal(50.0, dto.Today.TrueRetentionPct);
+        Assert.Equal(dto.TrueRetention.Periods.Single(p => p.PeriodKey == "today").TotalRatePct, dto.Today.TrueRetentionPct);
     }
 
     [Fact]

@@ -8029,6 +8029,8 @@ export interface components {
             translation?: string | null;
             /** Format: int32 */
             selectedExamplePhraseId?: number | null;
+            /** Format: int32 */
+            primaryExamplePhraseId?: number | null;
             phrases?: components["schemas"]["SrsPhraseDto"][] | null;
             /** Format: int32 */
             unknownWordsInPhrase?: number;
@@ -8273,6 +8275,8 @@ export interface components {
             tags?: string | null;
             /** Format: int32 */
             selectedExamplePhraseId?: number | null;
+            /** Format: int32 */
+            primaryExamplePhraseId?: number | null;
             phrases?: components["schemas"]["SrsPhraseDto"][] | null;
             /** Format: int32 */
             unknownWordsInPhrase?: number;

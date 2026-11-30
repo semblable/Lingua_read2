@@ -113,7 +113,7 @@ test('SRS true retention tables use semantic headers, non-color cues, and — fo
   expect(cells[0]).toHaveTextContent('— (No data)');
   expect(cells[1]).toHaveTextContent('90.0% (Above target)');
 
-  const statusRegion = screen.getByRole('region', { name: 'Retention by reader word status' });
+  const statusRegion = screen.getByRole('region', { name: 'Retention by current word status' });
   const statusTable = within(statusRegion).getByRole('table');
   const newRow = within(statusTable).getByRole('rowheader', { name: 'New' }).closest('tr')!;
   expect(within(newRow).getAllByRole('cell')[0]).toHaveTextContent('— (No data)');

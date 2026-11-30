@@ -518,8 +518,9 @@ namespace LinguaReadApi.Services.Srs
             if (request.LanguageId.HasValue)
                 baseCardQuery = baseCardQuery.Where(c => c.Word.LanguageId == request.LanguageId.Value);
 
-            int untouchedNewCount = await baseCardQuery
-                .CountAsync(c => !c.IsLearning && c.LastReviewedAt == null, cancellationToken);
+            var newCardsAvailableByDay = !request.UnlimitedNewCards && request.NewCardsPerDay > 0
+                ? await LoadNewCardAvailabilityAsync(baseCardQuery, today, request.Days, options, cancellationToken)
+                : null;
 
             var startedBaseQuery = baseCardQuery
                 .Where(c => c.IsLearning || c.LastReviewedAt != null);
@@ -664,8 +665,30 @@ namespace LinguaReadApi.Services.Srs
                 now,
                 avgDurationMs,
                 cancellationToken,
-                untouchedNewCountOverride: untouchedNewCount,
-                totalStartedCountOverride: totalStartedCount);
+                untouchedNewCountOverride: 0,
+                totalStartedCountOverride: totalStartedCount,
+                newCardsAvailableByDay: newCardsAvailableByDay);
+        }
+
+        private static async Task<int[]> LoadNewCardAvailabilityAsync(IQueryable<SrsCardReview> cards,
+            DateOnly today, int days, SrsSchedulerOptions options, CancellationToken cancellationToken)
+        {
+            var availability = new int[Math.Clamp(days, 1, 365)];
+            int offset = options.TimezoneOffsetMinutes - 60 * options.DayStartHour;
+            var todayStart = SrsDay.DayStartUtc(today, options.TimezoneOffsetMinutes, options.DayStartHour);
+            var horizonEnd = SrsDay.DayStartUtc(today.AddDays(availability.Length), options.TimezoneOffsetMinutes, options.DayStartHour);
+            var todayKey = today.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            var counts = await cards.Where(c => !c.IsLearning && c.LastReviewedAt == null)
+                .Select(c => c.BuriedUntil > c.NextReviewAt ? c.BuriedUntil!.Value : c.NextReviewAt)
+                .Where(availableAt => availableAt < horizonEnd)
+                .GroupBy(availableAt => availableAt < todayStart ? todayKey : availableAt.AddMinutes(offset).Date)
+                .Select(g => new { Day = g.Key, Count = g.Count() })
+                .ToListAsync(cancellationToken);
+
+            foreach (var count in counts)
+                availability[DateOnly.FromDateTime(count.Day).DayNumber - today.DayNumber] = count.Count;
+
+            return availability;
         }
     }
 }

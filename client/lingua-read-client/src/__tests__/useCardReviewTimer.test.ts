@@ -4,6 +4,7 @@ import { useCardReviewTimer, type UseCardReviewTimerArgs } from '../hooks/useCar
 
 describe('useCardReviewTimer', () => {
   let visibilityState: DocumentVisibilityState = 'visible';
+  let windowFocused = true;
 
   const setDocumentVisibility = (nextState: DocumentVisibilityState) => {
     visibilityState = nextState;
@@ -12,8 +13,15 @@ describe('useCardReviewTimer', () => {
     });
   };
 
+  const setWindowFocus = (focused: boolean) => {
+    windowFocused = focused;
+    act(() => { window.dispatchEvent(new Event(focused ? 'focus' : 'blur')); });
+  };
+
   beforeEach(() => {
     visibilityState = 'visible';
+    windowFocused = true;
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => windowFocused);
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       get: () => visibilityState,
@@ -23,6 +31,7 @@ describe('useCardReviewTimer', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     Reflect.deleteProperty(document, 'visibilityState');
   });
 
@@ -57,6 +66,25 @@ describe('useCardReviewTimer', () => {
     setDocumentVisibility('visible');
     vi.advanceTimersByTime(700);
     expect(result.current.readDurationMs()).toBe(2200);
+  });
+
+  test('pauses while a visible window is unfocused and resumes only when focused', () => {
+    const { result, rerender } = renderHook(
+      (props: UseCardReviewTimerArgs) => useCardReviewTimer(props),
+      { initialProps: { presentationId: 1, isActive: true, isPaused: false } }
+    );
+
+    vi.advanceTimersByTime(1000);
+    setWindowFocus(false);
+    vi.advanceTimersByTime(3500);
+    rerender({ presentationId: 1, isActive: true, isPaused: true });
+    rerender({ presentationId: 1, isActive: true, isPaused: false });
+    vi.advanceTimersByTime(500);
+    expect(result.current.readDurationMs()).toBe(1000);
+
+    setWindowFocus(true);
+    vi.advanceTimersByTime(700);
+    expect(result.current.readDurationMs()).toBe(1700);
   });
 
   test('pauses while isPaused is true and resumes when isPaused becomes false', () => {

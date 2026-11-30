@@ -261,9 +261,9 @@ describe('SrsTrueRetentionSection', () => {
     expect(screen.getByText('Daily True Retention Trend')).toBeInTheDocument();
     expect(screen.getByText('View data table: Daily true retention trend')).toBeInTheDocument();
 
-    expect(screen.getByText('Retention by Reader Word Status')).toBeInTheDocument();
+    expect(screen.getByText('Retention by Current Word Status')).toBeInTheDocument();
     const statusTable = within(
-      screen.getByRole('region', { name: 'Retention by reader word status' })
+      screen.getByRole('region', { name: 'Retention by current word status' })
     ).getByRole('table');
     expect(within(statusTable).getByRole('rowheader', { name: 'Learning' })).toBeInTheDocument();
     expect(within(statusTable).getByRole('rowheader', { name: 'Advanced' })).toBeInTheDocument();

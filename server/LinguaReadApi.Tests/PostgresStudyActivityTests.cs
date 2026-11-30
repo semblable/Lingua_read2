@@ -5,6 +5,7 @@ using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
 using LinguaReadApi.Services.Srs;
+using LinguaReadApi.Utilities;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -727,15 +728,30 @@ public class PostgresStudyActivityTests
         Assert.Equal(1, forecast.Days[0].Count);
         Assert.Equal(1, forecast.Days[1].Count);
 
+        const int simulationOffset = 330;
+        var nextStudyDay = SrsDay.DayStartUtc(today.AddDays(2), simulationOffset, 4);
+        c.SrsCardReviews.Add(new SrsCardReview
+        {
+            UserId = UserId,
+            Word = new Word { WordId = 6, UserId = UserId, LanguageId = 1, Term = "buried-new", Status = 2 },
+            NextReviewAt = now,
+            BuriedUntil = nextStudyDay.AddMinutes(-5),
+        });
+        await c.SaveChangesAsync();
+
         var sim = await analytics.SimulateWorkloadAsync(UserId, new SrsSimulationRequestDto
         {
             LanguageId = 1,
             Days = 14,
             NewCardsPerDay = 5,
             MaxReviewsPerDay = 50,
+            UnlimitedNewCards = false,
+            TimezoneOffsetMinutes = simulationOffset,
             IncludeTradeoffCurve = true,
         });
         Assert.Equal(14, sim.DailyProjection.Count);
+        Assert.Equal(0, sim.DailyProjection[0].NewCards);
+        Assert.Equal(1, sim.DailyProjection[1].NewCards);
         Assert.Equal(5, sim.TradeoffCurve?.Count);
     }
 

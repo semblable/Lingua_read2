@@ -183,7 +183,7 @@ public partial class SrsController
         }
 
         if (card.ExampleSentenceDisabled)
-            return Ok(new SrsCardContentDto(word.Translation?.Translation ?? "", null, [], 0, null));
+            return Ok(new SrsCardContentDto(word.Translation?.Translation ?? "", null, null, [], 0, null));
 
         Language? SourceLanguage(SrsPhrase phrase) => ExampleSourceLanguage(phrase, word, sources);
         var cardType = NormalizeCardType(await _context.UserSettings.AsNoTracking().Where(s => s.UserId == userId)
@@ -194,7 +194,7 @@ public partial class SrsController
             [new(cardId, word.WordId, word.LanguageId, primary.Sentence, SourceLanguage(primary))],
             new Dictionary<int, Language> { [word.LanguageId] = word.Language }, cancellationToken)).GetValueOrDefault(cardId);
         return Ok(new SrsCardContentDto(word.Translation?.Translation ?? "", card.SelectedExamplePhraseId,
-            examples.Select(ToPhraseDto).ToList(), unknown, cloze));
+            primary?.SrsPhraseId, examples.Select(ToPhraseDto).ToList(), unknown, cloze));
     }
 
     private IQueryable<SrsCardReview> CardContentQuery(Guid userId) =>
@@ -343,7 +343,7 @@ public sealed record SrsCardExampleGenerationDto(string? Translation);
 public sealed record SrsCardExampleOptionsDto(string Translation, int? SelectedExamplePhraseId,
     bool ExampleSentenceDisabled, List<SrsPhraseDto> Saved, List<SrsExampleSuggestionDto> Sources);
 
-public sealed record SrsCardContentDto(string Translation, int? SelectedExamplePhraseId,
+public sealed record SrsCardContentDto(string Translation, int? SelectedExamplePhraseId, int? PrimaryExamplePhraseId,
     List<SrsPhraseDto> Phrases, int UnknownWordsInPhrase, string? ClozeSentence);
 
 public sealed record SrsCardExampleBaselineDto(int? SelectedExamplePhraseId, bool ExampleSentenceDisabled);

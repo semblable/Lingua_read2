@@ -430,10 +430,12 @@ const SrsReview = () => {
   const matchingLanguageCode = selectedDeck?.code;
   const languageSubstitutions = selectedDeck?.characterSubstitutions ?? null;
 
-  // Same normalized match as the highlight: a raw includes() misses a mined
-  // sentence with a soft hyphen, a decomposed accent or a curly apostrophe.
   const primaryPhrase = useMemo(() => {
     if (!currentCard?.phrases?.length || !currentCard?.term) return null;
+    const primaryId = currentCard.primaryExamplePhraseId;
+    if (primaryId === null) return null;
+    if (primaryId !== undefined) return currentCard.phrases.find(phrase => phrase.srsPhraseId === primaryId) ?? null;
+    // Older cached decks do not carry the server's primary example ID.
     if (currentCard.selectedExamplePhraseId != null) {
       const selected = currentCard.phrases.find(phrase => phrase.srsPhraseId === currentCard.selectedExamplePhraseId);
       if (selected) return selected;

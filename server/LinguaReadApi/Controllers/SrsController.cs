@@ -235,7 +235,7 @@ namespace LinguaReadApi.Controllers
             }
 
             var examples = new List<SrsUnknownWordCounter.Sentence>();
-            var clozes = new Dictionary<int, string>();
+            var prompts = new Dictionary<int, (int? PhraseId, string? Cloze)>();
             foreach (var card in allFetchedCards)
             {
                 if (card.ExampleSentenceDisabled || !phrasesByWordId.TryGetValue(card.WordId, out var cardPhrases)) continue;
@@ -244,7 +244,7 @@ namespace LinguaReadApi.Controllers
                 var primary = PlacePrimaryExampleFirst(card, cardPhrases, cardLanguage,
                     phrase => MinedSourceLanguage(phrase, languageIdForCard), emitClozeSentence, out var cloze);
                 if (primary == null) continue;
-                if (cloze != null) clozes[card.SrsCardReviewId] = cloze;
+                prompts[card.SrsCardReviewId] = (primary.SrsPhraseId, cloze);
                 examples.Add(new SrsUnknownWordCounter.Sentence(card.SrsCardReviewId, card.WordId, languageIdForCard,
                     primary.Sentence, MinedSourceLanguage(primary, languageIdForCard)));
             }
@@ -257,8 +257,9 @@ namespace LinguaReadApi.Controllers
                 var cardPhrases = card.ExampleSentenceDisabled
                     ? new List<SrsPhrase>() : phrasesByWordId.GetValueOrDefault(card.WordId) ?? new List<SrsPhrase>();
                 int unknownWordsInBestPhrase = unknownCounts.GetValueOrDefault(card.SrsCardReviewId);
+                var (phraseId, cloze) = prompts.GetValueOrDefault(card.SrsCardReviewId);
                 return ToDueCardDto(card, cardPhrases, unknownWordsInBestPhrase,
-                    clozes.GetValueOrDefault(card.SrsCardReviewId), scheduler, now,
+                    phraseId, cloze, scheduler, now,
                     budgets.GetValueOrDefault(card.Word.LanguageId)?.ExampleSentenceDisplay);
             }
 
@@ -1306,6 +1307,7 @@ namespace LinguaReadApi.Controllers
             SrsCardReview card,
             IEnumerable<SrsPhrase> phrases,
             int unknownWordsInPhrase,
+            int? primaryExamplePhraseId,
             string? clozeSentence,
             SrsScheduler scheduler,
             DateTime now,
@@ -1334,6 +1336,7 @@ namespace LinguaReadApi.Controllers
                 Retrievability = scheduler.Retrievability(snapshot, now),
                 NextIntervals = PreviewSeconds(scheduler, snapshot, now),
                 SelectedExamplePhraseId = card.SelectedExamplePhraseId,
+                PrimaryExamplePhraseId = primaryExamplePhraseId,
                 Phrases = phrases.Select(ToPhraseDto).ToList(),
                 UnknownWordsInPhrase = unknownWordsInPhrase,
                 ExampleSentenceDisplay = exampleSentenceDisplay,
@@ -1977,6 +1980,7 @@ namespace LinguaReadApi.Controllers
         public int Flag { get; set; }
         public string? Tags { get; set; }
         public int? SelectedExamplePhraseId { get; set; }
+        public int? PrimaryExamplePhraseId { get; set; }
         public List<SrsPhraseDto> Phrases { get; set; } = new();
         public int UnknownWordsInPhrase { get; set; }
         public SrsExampleSentenceDisplay? ExampleSentenceDisplay { get; set; }

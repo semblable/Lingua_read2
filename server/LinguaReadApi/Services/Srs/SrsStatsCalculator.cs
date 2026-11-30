@@ -298,8 +298,6 @@ namespace LinguaReadApi.Services.Srs
         private int _todayRelearnReviews;
         private int _todayYoungReviews;
         private int _todayMatureReviews;
-        private int _todayPassedGraduated;
-        private int _todayFailedGraduated;
         private readonly HashSet<int> _maturedTodayCardIds = new();
         private readonly HashSet<int> _maturedThisWeekCardIds = new();
         private long _todayDurationMs;
@@ -553,9 +551,6 @@ namespace LinguaReadApi.Services.Srs
                     case (int)SrsReviewKind.Review:
                         if (isMature) _todayMatureReviews++;
                         else _todayYoungReviews++;
-
-                        if (isPassed) _todayPassedGraduated++;
-                        else _todayFailedGraduated++;
                         break;
                 }
 
@@ -702,7 +697,7 @@ namespace LinguaReadApi.Services.Srs
             var heatmap = BuildCalendarHeatmap();
 
             // 4. Today summary
-            int todayGradTotal = _todayPassedGraduated + _todayFailedGraduated;
+            var todayRetention = _trToday.ToDto();
             var todaySummary = new SrsTodaySummaryDto
             {
                 ReviewsCount = _todayReviewsCount,
@@ -711,9 +706,9 @@ namespace LinguaReadApi.Services.Srs
                 RelearnReviews = _todayRelearnReviews,
                 YoungReviews = _todayYoungReviews,
                 MatureReviews = _todayMatureReviews,
-                PassedGraduated = _todayPassedGraduated,
-                FailedGraduated = _todayFailedGraduated,
-                TrueRetentionPct = SrsStatsCalculator.RatePct(_todayPassedGraduated, todayGradTotal),
+                PassedGraduated = todayRetention.TotalPassed,
+                FailedGraduated = todayRetention.TotalTotal - todayRetention.TotalPassed,
+                TrueRetentionPct = todayRetention.TotalRatePct,
                 CardsMaturedToday = _maturedTodayCardIds.Count,
                 TotalDurationMs = _todayDurationMs,
                 TimedReviewsCount = _todayTimedReviewsCount,
@@ -728,7 +723,7 @@ namespace LinguaReadApi.Services.Srs
                 TargetRetentionPct = Math.Round(_options.DesiredRetention * 100.0, 1),
                 Periods = new List<SrsTrueRetentionRowDto>
                 {
-                    _trToday.ToDto(),
+                    todayRetention,
                     _tr7d.ToDto(),
                     _tr30d.ToDto(),
                     _tr90d.ToDto(),

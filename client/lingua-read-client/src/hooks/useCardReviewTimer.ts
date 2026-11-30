@@ -12,13 +12,10 @@ export type UseCardReviewTimerResult = {
   readDurationMs: () => number;
 };
 
-const isDocumentVisible = (): boolean =>
-  typeof document === 'undefined' || document.visibilityState === 'visible';
-
 /**
  * Tracks foreground review time for a single card presentation in milliseconds,
  * resetting whenever `presentationId` changes and pausing while inactive,
- * explicitly paused (e.g. modal open), or when the tab is hidden.
+ * explicitly paused (e.g. modal open), or when the document is hidden or unfocused.
  */
 export const useCardReviewTimer = ({
   presentationId,
@@ -29,49 +26,37 @@ export const useCardReviewTimer = ({
   const startedAtRef = useRef<number | null>(null);
   const lastPresentationIdRef = useRef<number>(presentationId);
 
-  const pauseClock = useCallback((now: number = performance.now()) => {
-    if (startedAtRef.current !== null) {
-      accumulatedMsRef.current += Math.max(0, now - startedAtRef.current);
-      startedAtRef.current = null;
-    }
-  }, []);
-
-  const resumeClock = useCallback((now: number = performance.now()) => {
-    if (startedAtRef.current === null) {
-      startedAtRef.current = now;
-    }
-  }, []);
-
   useEffect(() => {
-    const now = performance.now();
     if (lastPresentationIdRef.current !== presentationId) {
       lastPresentationIdRef.current = presentationId;
       accumulatedMsRef.current = 0;
       startedAtRef.current = null;
     }
 
-    if (isActive && !isPaused && isDocumentVisible()) {
-      resumeClock(now);
-    } else {
-      pauseClock(now);
-    }
-  }, [presentationId, isActive, isPaused, pauseClock, resumeClock]);
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return undefined;
-
-    const handleVisibilityChange = () => {
-      const now = performance.now();
-      if (isActive && !isPaused && isDocumentVisible()) {
-        resumeClock(now);
+    const pauseClock = () => {
+      if (startedAtRef.current !== null) {
+        accumulatedMsRef.current += Math.max(0, performance.now() - startedAtRef.current);
+        startedAtRef.current = null;
+      }
+    };
+    const updateClock = () => {
+      if (isActive && !isPaused && document.visibilityState === 'visible' && document.hasFocus()) {
+        startedAtRef.current ??= performance.now();
       } else {
-        pauseClock(now);
+        pauseClock();
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isActive, isPaused, pauseClock, resumeClock]);
+    updateClock();
+    document.addEventListener('visibilitychange', updateClock);
+    window.addEventListener('focus', updateClock);
+    window.addEventListener('blur', pauseClock);
+    return () => {
+      document.removeEventListener('visibilitychange', updateClock);
+      window.removeEventListener('focus', updateClock);
+      window.removeEventListener('blur', pauseClock);
+    };
+  }, [presentationId, isActive, isPaused]);
 
   const readDurationMs = useCallback((): number => {
     const now = performance.now();

@@ -226,9 +226,11 @@ test('the desktop divider reports the applied split and responds to keyboard and
   await expect.poll(displayedWidth).toBe(85);
   const increase = appearance.getByRole('button', { name: 'Increase reading area' });
   await expect(increase).toBeEnabled();
+  const wideLimit = Number(await divider.getAttribute('aria-valuemax'));
+  expect(wideLimit).toBeGreaterThan(85);
   await increase.click();
-  expect(await displayedWidth()).toBeGreaterThan(85);
-  expect(await displayedWidth()).toBe(await appliedWidth());
+  await expect.poll(displayedWidth).toBe(wideLimit);
+  await expect.poll(appliedWidth).toBe(wideLimit);
 });
 
 test('indentation and paragraph spacing visibly change modern text lessons', async ({ page, openLayout }, info) => {

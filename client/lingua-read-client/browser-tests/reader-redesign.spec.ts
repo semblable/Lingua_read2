@@ -177,6 +177,85 @@ test('text width fills the reading pane at the slider endpoint @desktop-only', a
   await expect.poll(async () => (await paragraph.boundingBox())!.width).toBeGreaterThan(2400);
 });
 
+test('the desktop divider reports the applied split and responds to keyboard and drag @desktop-only', async ({ page, openLayout, appearanceWrites }, info) => {
+  await openLayout('texts/801?redesign=1&mode=modern');
+  const divider = page.getByRole('separator', { name: 'Reading pane width' });
+  const pane = page.locator('.left-panel');
+  const split = page.locator('.resizable-container');
+  const displayedWidth = () => divider.getAttribute('aria-valuenow').then(Number);
+  const appliedWidth = async () => Math.round((await pane.boundingBox())!.width / (await split.boundingBox())!.width * 100);
+  await expect(divider).toBeVisible();
+  await expect.poll(displayedWidth).toBe(await appliedWidth());
+  const initialWidth = await displayedWidth();
+  expect(initialWidth).toBeLessThan(85);
+
+  await divider.press('ArrowLeft');
+  await expect.poll(displayedWidth).toBe(initialWidth - 1);
+  const bounds = (await divider.boundingBox())!;
+  const x = bounds.x + bounds.width / 2;
+  await page.mouse.move(x, bounds.y + 27);
+  await page.mouse.down();
+  await page.mouse.move(x - 100, bounds.y + 27, { steps: 4 });
+  const draggedWidth = await displayedWidth();
+  expect(draggedWidth).toBeLessThan(initialWidth - 1);
+  expect(draggedWidth).toBe(await appliedWidth());
+  await expect(pane).toHaveCSS('flex-basis', `${draggedWidth}%`);
+
+  await page.mouse.up();
+  await expect(pane).toHaveCSS('flex-basis', 'auto');
+  expect(draggedWidth).toBe(await appliedWidth());
+  await expect.poll(() => appearanceWrites.some(patch => patch.leftPanelWidth === draggedWidth)).toBe(true);
+
+  await openTools(page);
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  const appearance = page.getByRole('dialog', { name: 'Reader appearance' });
+  await appearance.getByText('Advanced layout', { exact: true }).click();
+  await expect(appearance.getByLabel('Reading area width')).toHaveText(`${draggedWidth}%`);
+  await expect(appearance.getByRole('group', { name: 'Reading density' })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('desktop-reading-split.png') });
+
+  const slider = appearance.getByRole('slider', { name: 'Text column width' });
+  await slider.press('End');
+  await appearance.getByRole('button', { name: 'Reset reading appearance' }).click();
+  await expect(slider).toHaveAttribute('aria-valuetext', '740 px');
+  await expect(pane).toHaveClass(/left-panel-modern/);
+  await expect.poll(displayedWidth).toBe(initialWidth);
+  await expect.poll(() => appearanceWrites.some(patch => patch.readerContentWidth === 740 && patch.leftPanelWidth === 85)).toBe(true);
+
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  await expect.poll(displayedWidth).toBe(85);
+  const increase = appearance.getByRole('button', { name: 'Increase reading area' });
+  await expect(increase).toBeEnabled();
+  await increase.click();
+  expect(await displayedWidth()).toBeGreaterThan(85);
+  expect(await displayedWidth()).toBe(await appliedWidth());
+});
+
+test('indentation and paragraph spacing visibly change modern text lessons', async ({ page, openLayout }, info) => {
+  await openLayout('texts/801?redesign=1&mode=modern');
+  await openTools(page);
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  const appearance = page.getByRole('dialog', { name: 'Reader appearance' });
+  const isNarrow = page.viewportSize()!.width <= 768;
+  const paragraph = page.locator(isNarrow ? '.reading-block' : '.reader-paragraph').first();
+  const paragraphGroup = isNarrow ? page.locator('.reading-block-group').first() : paragraph;
+  const initialMargin = parseFloat(await paragraphGroup.evaluate(element => getComputedStyle(element).marginBottom));
+  const indentation = appearance.getByRole('switch', { name: 'Indent paragraphs' });
+
+  await expect(paragraph).not.toHaveCSS('text-indent', '0px');
+  await indentation.uncheck();
+  await expect(paragraph).toHaveCSS('text-indent', '0px');
+  await indentation.check();
+  await expect(paragraph).not.toHaveCSS('text-indent', '0px');
+  await appearance.getByRole('button', { name: 'Set relaxed paragraph spacing' }).click();
+  await expect.poll(async () => parseFloat(await paragraphGroup.evaluate(element => getComputedStyle(element).marginBottom)))
+    .toBeGreaterThan(initialMargin);
+  await page.keyboard.press('Escape');
+  if (isNarrow) await page.getByRole('button', { name: 'Close lesson controls', exact: true }).first().click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: info.outputPath('reader-paragraph-spacing.png') });
+});
+
 test('Appearance stays in bounds, retains keyboard focus, and applies reader preferences', async ({ page, openLayout, appearanceWrites }, info) => {
   test.setTimeout(90_000);
   await openLayout('texts/801?redesign=1&mode=modern');
@@ -193,6 +272,9 @@ test('Appearance stays in bounds, retains keyboard focus, and applies reader pre
     await page.evaluate(value => { document.body.className = `${value}-theme`; }, theme);
     await expect(appearance).toBeVisible();
     await expectPageFits(page);
+    const bounds = (await appearance.boundingBox())!;
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(page.viewportSize()!.height);
     expect(await horizontalOverflow(page, '[role="dialog"]')).toEqual([]);
     for (const control of await page.locator('.lesson-topbar-actions .btn').all()) {
       if (await control.isVisible()) {
@@ -213,6 +295,46 @@ test('Appearance stays in bounds, retains keyboard focus, and applies reader pre
   await page.keyboard.press('Escape');
   await expect(appearance).toBeHidden();
   await expect(trigger).toBeFocused();
+});
+
+test('Appearance keeps Close available on short phones @narrow-only', async ({ page, openLayout }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openLayout('texts/801?redesign=1&mode=modern');
+  await openTools(page);
+  const trigger = page.getByRole('button', { name: 'Appearance', exact: true });
+  await trigger.click();
+  const appearance = page.getByRole('dialog', { name: 'Reader appearance' });
+  await expect(appearance.getByRole('slider', { name: 'Text column width' })).toHaveCount(0);
+  await appearance.getByText('Advanced layout', { exact: true }).click();
+  const reset = appearance.getByRole('button', { name: 'Reset reading appearance' });
+  await reset.scrollIntoViewIfNeeded();
+  await expect(reset).toBeInViewport();
+  const close = appearance.getByRole('button', { name: 'Close appearance' });
+  await expect(close).toBeInViewport();
+  await close.click();
+  await expect(appearance).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await trigger.click();
+  await appearance.getByText('Advanced layout', { exact: true }).click();
+  await expect.poll(async () => {
+    const bounds = (await appearance.boundingBox())!;
+    return bounds.y + bounds.height;
+  }).toBeLessThanOrEqual(844);
+});
+
+test('the width slider resizes text on small tablets @narrow-only', async ({ page, openLayout }) => {
+  await page.setViewportSize({ width: 650, height: 800 });
+  await openLayout('texts/801?redesign=1&mode=modern');
+  await openTools(page);
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  const slider = page.getByRole('slider', { name: 'Text column width' });
+  const group = page.locator('.reading-block-group').first();
+  await slider.fill('520');
+  await expect(group).toHaveCSS('width', '520px');
+  await slider.press('End');
+  await expect.poll(async () => (await group.boundingBox())!.width).toBeGreaterThan(600);
 });
 
 test('a saved existing word carries the selected example without a Mine action', async ({ page, openLayout, statusNetwork }) => {
@@ -277,6 +399,8 @@ test('sentence mode uses the shared appearance preferences and selection marker'
   await openTools(page);
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   const appearance = page.getByRole('dialog', { name: 'Reader appearance', exact: true });
+  await expect(appearance.getByRole('group', { name: 'Paragraph spacing' })).toHaveCount(0);
+  await expect(appearance.getByRole('switch', { name: 'Indent paragraphs' })).toHaveCount(0);
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
   await expect(sentence).toHaveCSS('line-height', '32px');
   await page.keyboard.press('Escape');

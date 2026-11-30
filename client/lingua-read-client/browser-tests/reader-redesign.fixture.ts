@@ -7,7 +7,7 @@ export const test = statusTest.extend<{ appearanceWrites: Array<Record<string, u
     void openLayout;
     const writes: Array<Record<string, unknown>> = [];
     const sentenceCredits = new Map<number, Set<number>>();
-    const settingKeys = new Set(['textSize', 'readerContentWidth', 'lineSpacing', 'paragraphSpacing',
+    const settingKeys = new Set(['textSize', 'textFont', 'readerContentWidth', 'lineSpacing', 'paragraphSpacing',
       'readerTextAlignment', 'readerParagraphIndent', 'readingDensity', 'leftPanelWidth',
       'showWordInfoPanel', 'sentenceMode']);
     await context.route('**/api/**', async route => {

@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 import type { SrsExampleSentenceDisplay } from '../utils/api/settings';
 import { normalizeTheme, readCachedTheme } from '../utils/theme';
-import { DEFAULT_READER_CONTENT_WIDTH } from '../utils/readerAppearance';
+import { DEFAULT_READER_APPEARANCE, DEFAULT_READER_UI_MODE } from '../utils/readerAppearance';
 
 const DEFAULT_AI_PROVIDER = 'google';
 export const DISABLED_AI_PROVIDER = 'none';
@@ -132,15 +132,9 @@ export type SettingsContextValue = {
 // Default settings structure
 const defaultSettings: Settings = {
   theme: 'dark',
-  textSize: 16,
-  textFont: 'default',
-  readingUiMode: 'classic',
-  readerContentWidth: DEFAULT_READER_CONTENT_WIDTH,
-  readingDensity: 'balanced',
+  readingUiMode: DEFAULT_READER_UI_MODE,
+  ...DEFAULT_READER_APPEARANCE,
   showWordInfoPanel: true,
-  readerParagraphIndent: true,
-  readerTextAlignment: 'left',
-  leftPanelWidth: 85,
   autoTranslateWords: true,
   autoTranslateOnOpen: false,
   autoTranslateWordStatus: 5,
@@ -166,8 +160,6 @@ const defaultSettings: Settings = {
   autoMoveFinishedLessons: false,
   showProgressStats: true,
   showDesktopLessonControls: true,
-  lineSpacing: 1.5,
-  paragraphSpacing: 1.0,
   discordWeeklyReportEnabled: false,
   hasDiscordWebhookUrl: false,
   discordWeeklyReportDayOfWeek: 'Monday',

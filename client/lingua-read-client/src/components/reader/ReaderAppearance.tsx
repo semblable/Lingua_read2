@@ -1,9 +1,30 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentProps } from 'react';
 import { Button, ButtonGroup, Form, Overlay, Popover } from 'react-bootstrap';
 import { useTranscriptAppearance } from '../../hooks/useTranscriptAppearance';
+import {
+  MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, PARAGRAPH_SPACING_OPTIONS, readingPaneRange,
+} from '../../utils/readerAppearance';
 import type { SecondaryControlsProps } from './SecondaryControls';
 import ReaderWidthControl from './ReaderWidthControl';
 import './ReaderToolbar.css';
+
+const appearancePopperConfig: ComponentProps<typeof Overlay>['popperConfig'] = {
+  strategy: 'fixed',
+  modifiers: [
+    { name: 'preventOverflow', options: { padding: 12, altAxis: true, tether: false } },
+    {
+      name: 'observeAppearanceSize',
+      enabled: true,
+      phase: 'write',
+      effect: ({ instance, state }) => {
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(() => { void instance.update(); });
+        observer.observe(state.elements.popper);
+        return () => observer.disconnect();
+      },
+    },
+  ],
+};
 
 export function TranscriptAppearanceFields() {
   const { layout, alignment, setLayout, setAlignment } = useTranscriptAppearance();
@@ -24,21 +45,25 @@ export function TranscriptAppearanceFields() {
 }
 
 export default function ReaderAppearance({ isMobile, isAudioTranscript = false, globalSettings: settings,
-  showParagraphIndent = true, showTextAlignment = true, setReadingDensity, setReaderContentWidth,
+  isSentenceMode = false, readingPaneWidthLimit, setReadingDensity, setReaderContentWidth,
   setReaderParagraphIndent, setReaderTextAlignment, setTextSize, setLeftPanelWidth,
-  handleLineSpacingChange, handleParagraphSpacingChange,
+  handleLineSpacingChange, handleParagraphSpacingChange, resetReadingAppearance,
 }: SecondaryControlsProps) {
   const [show, setShow] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const showDensity = !isSentenceMode && (isMobile || isAudioTranscript);
+  const showPanelSplit = !isMobile && settings.showWordInfoPanel;
+  const paneRange = readingPaneRange(readingPaneWidthLimit);
+  const readingPaneWidth = Math.min(settings.leftPanelWidth, paneRange.max);
   const close = (restoreFocus: boolean) => {
     setShow(false);
     if (restoreFocus) trigger.current?.focus();
   };
   useEffect(() => {
     if (!show) return;
-    const frame = requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>('button')?.focus());
+    const frame = requestAnimationFrame(() => closeButton.current?.focus());
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -58,24 +83,26 @@ export default function ReaderAppearance({ isMobile, isAudioTranscript = false, 
       aria-haspopup="dialog" onClick={() => setShow(value => !value)}>Aa</Button>
     <Overlay show={show} target={() => trigger.current} placement={isMobile ? 'bottom' : 'bottom-end'} rootClose
       onHide={() => close(false)} transition={false}
-      popperConfig={{ strategy: 'fixed', modifiers: [{ name: 'preventOverflow', options: { padding: 12 } }] }}>
+      popperConfig={appearancePopperConfig}>
       <Popover id={id} role="dialog" aria-label="Reader appearance" className="reader-appearance-popover">
-        <Popover.Body ref={panel}>
-          <div className="reader-appearance-heading">
-            <h2>Appearance</h2>
-            <Button size="sm" variant="link" aria-label="Close appearance" onClick={() => close(true)}>×</Button>
-          </div>
+        <div className="reader-appearance-heading">
+          <h2>Appearance</h2>
+          <Button ref={closeButton} size="sm" variant="link" aria-label="Close appearance" onClick={() => close(true)}>×</Button>
+        </div>
+        <Popover.Body>
           <fieldset className="reader-appearance-field">
             <legend>Font size</legend>
             <div className="reader-font-stepper">
               <Button size="sm" variant="outline-secondary" aria-label="Decrease text size"
-                disabled={settings.textSize <= 12} onClick={() => setTextSize(Math.max(12, settings.textSize - 2))}>A−</Button>
+                disabled={settings.textSize <= MIN_READER_TEXT_SIZE}
+                onClick={() => setTextSize(Math.max(MIN_READER_TEXT_SIZE, settings.textSize - 2))}>A−</Button>
               <output aria-label="Current font size">{settings.textSize}px</output>
               <Button size="sm" variant="outline-secondary" aria-label="Increase text size"
-                disabled={settings.textSize >= 32} onClick={() => setTextSize(Math.min(32, settings.textSize + 2))}>A+</Button>
+                disabled={settings.textSize >= MAX_READER_TEXT_SIZE}
+                onClick={() => setTextSize(Math.min(MAX_READER_TEXT_SIZE, settings.textSize + 2))}>A+</Button>
             </div>
           </fieldset>
-          <div className="reader-appearance-field">
+          <div className="reader-appearance-field reader-appearance-width">
             <ReaderWidthControl width={settings.readerContentWidth} onChange={setReaderContentWidth} />
           </div>
           <fieldset className="reader-appearance-field">
@@ -86,49 +113,55 @@ export default function ReaderAppearance({ isMobile, isAudioTranscript = false, 
                 onClick={() => handleLineSpacingChange(value)}>{value.toFixed(value === 1.75 ? 2 : 1)}</Button>)}
             </ButtonGroup>
           </fieldset>
-          <fieldset className="reader-appearance-field">
+          {!isSentenceMode && <fieldset className="reader-appearance-field">
             <legend>Paragraph spacing</legend>
             <ButtonGroup size="sm" aria-label="Paragraph spacing">
-              {([[0.6, 'Tight'], [1, 'Normal'], [1.6, 'Relaxed']] as const).map(([value, label]) => <Button key={value}
+              {PARAGRAPH_SPACING_OPTIONS.map(([value, label]) => <Button key={value}
                 variant="outline-secondary" aria-label={`Set ${label.toLowerCase()} paragraph spacing`}
                 aria-pressed={Number(settings.paragraphSpacing) === value}
                 onClick={() => handleParagraphSpacingChange(value)}>{label}</Button>)}
             </ButtonGroup>
-          </fieldset>
+          </fieldset>}
           {isAudioTranscript ? <TranscriptAppearanceFields /> : <>
-            {showTextAlignment && <fieldset className="reader-appearance-field">
+            <fieldset className="reader-appearance-field">
               <legend>Text alignment</legend>
               <ButtonGroup size="sm" aria-label="Text alignment">
                 {(['left', 'justify'] as const).map(value => <Button key={value} variant="outline-secondary"
                   aria-pressed={value === 'justify' ? settings.readerTextAlignment === value : settings.readerTextAlignment !== 'justify'}
                   onClick={() => setReaderTextAlignment(value)}>{value === 'left' ? 'Left' : 'Justify'}</Button>)}
               </ButtonGroup>
-            </fieldset>}
-            {showParagraphIndent && <Form.Check type="switch" role="switch" id={`${id}-indent`} label="Indent paragraphs"
+            </fieldset>
+            {!isSentenceMode && <Form.Check type="switch" role="switch" id={`${id}-indent`} label="Indent paragraphs"
               checked={settings.readerParagraphIndent} onChange={event => setReaderParagraphIndent(event.target.checked)} />}
           </>}
-          <details className="reader-appearance-advanced">
+          {(showDensity || showPanelSplit) && <details className="reader-appearance-advanced">
             <summary>Advanced layout</summary>
-            <fieldset className="reader-appearance-field">
+            {showDensity && <fieldset className="reader-appearance-field">
               <legend>Block density</legend>
               <ButtonGroup size="sm" aria-label="Reading density">
                 {([['compact', 'Compact'], ['balanced', 'Balanced'], ['spacious', 'Spacious']] as const).map(([value, label]) =>
                   <Button key={value} variant="outline-secondary" aria-pressed={settings.readingDensity === value}
                     onClick={() => setReadingDensity(value)}>{label}</Button>)}
               </ButtonGroup>
-              <p>Controls block padding and sentence grouping.</p>
-            </fieldset>
-            {!isMobile && settings.showWordInfoPanel && <fieldset className="reader-appearance-field">
+              <p>{isAudioTranscript ? 'Controls transcript padding.' : 'Controls block padding and sentence grouping.'}</p>
+            </fieldset>}
+            {showPanelSplit && <fieldset className="reader-appearance-field">
               <legend>Reading area / word panel</legend>
               <div className="reader-font-stepper">
                 <Button size="sm" variant="outline-secondary" aria-label="Decrease reading area"
-                  disabled={settings.leftPanelWidth <= 20} onClick={() => setLeftPanelWidth(Math.max(20, settings.leftPanelWidth - 5))}>−</Button>
-                <output aria-label="Reading area width">{settings.leftPanelWidth}%</output>
+                  disabled={readingPaneWidth <= paneRange.min}
+                  onClick={() => setLeftPanelWidth(Math.max(paneRange.min, readingPaneWidth - 5))}>−</Button>
+                <output aria-label="Reading area width">{readingPaneWidth}%</output>
                 <Button size="sm" variant="outline-secondary" aria-label="Increase reading area"
-                  disabled={settings.leftPanelWidth >= 85} onClick={() => setLeftPanelWidth(Math.min(85, settings.leftPanelWidth + 5))}>+</Button>
+                  disabled={readingPaneWidth >= paneRange.max}
+                  onClick={() => setLeftPanelWidth(Math.min(paneRange.max, readingPaneWidth + 5))}>+</Button>
               </div>
+              <p>Drag the divider or focus it and use the arrow keys.</p>
             </fieldset>}
-          </details>
+          </details>}
+          <Button size="sm" variant="outline-secondary" className="mt-2" onClick={resetReadingAppearance}>
+            Reset reading appearance
+          </Button>
         </Popover.Body>
       </Popover>
     </Overlay>

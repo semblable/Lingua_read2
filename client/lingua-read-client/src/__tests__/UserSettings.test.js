@@ -235,9 +235,9 @@ describe('UserSettings', () => {
 
   test('renders the settings layout after data loads', async () => {
     await renderLoaded();
-    // Sidebar entries
-    expect(screen.getByRole('button', { name: /Appearance/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Reading/i })).toBeInTheDocument();
+    const sidebar = within(screen.getByRole('navigation'));
+    expect(sidebar.getByRole('button', { name: /Appearance/i })).toBeInTheDocument();
+    expect(sidebar.getByRole('button', { name: /Reading/i })).toBeInTheDocument();
     expect(screen.getByText(/Changes are saved automatically/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Save Settings/i })).not.toBeInTheDocument();
   });
@@ -510,6 +510,27 @@ describe('UserSettings', () => {
     fireEvent.change(slider, { target: { value: slider.max } });
     await advance(400);
     expect(updateUserSettings).toHaveBeenLastCalledWith({ readerContentWidth: 0 }, { keepalive: true });
+  });
+
+  test('resetting reading appearance saves the changed defaults together', async () => {
+    getUserSettings.mockResolvedValueOnce({ ...mockSettings, textSize: 34, paragraphSpacing: 1.25,
+      readerContentWidth: 0, readerParagraphIndent: false, showWordInfoPanel: false });
+    await renderLoaded();
+    useManualClock();
+
+    const spacing = screen.getByRole('combobox', { name: 'Paragraph Spacing' });
+    expect(spacing).toHaveValue('1.25');
+    fireEvent.change(spacing, { target: { value: '0.6' } });
+    await advance(CHOICE_DELAY);
+    expect(updateUserSettings).toHaveBeenLastCalledWith({ paragraphSpacing: 0.6 }, { keepalive: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset reading appearance' }));
+    expect(spacing).toHaveValue('1');
+    expect(screen.getByRole('slider', { name: 'Text column width' })).toHaveAttribute('aria-valuetext', '740 px');
+    await advance(CHOICE_DELAY);
+    expect(updateUserSettings).toHaveBeenLastCalledWith({
+      textSize: 16, readerContentWidth: 740, paragraphSpacing: 1, readerParagraphIndent: true,
+    }, { keepalive: true });
   });
 
   test('a rejected marker preference remains visibly unsaved and does not change applied appearance', async () => {
@@ -932,7 +953,7 @@ describe('UserSettings', () => {
     getUserSettings.mockResolvedValue(mockSettings);
     fireEvent.click(retry);
 
-    expect(await screen.findByRole('button', { name: /Appearance/i })).toBeInTheDocument();
+    expect(within(await screen.findByRole('navigation')).getByRole('button', { name: /Appearance/i })).toBeInTheDocument();
     expect(
       screen.queryByText(/Failed to load settings\. Please try again later\./)
     ).not.toBeInTheDocument();

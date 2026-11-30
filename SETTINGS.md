@@ -148,23 +148,23 @@ Tailor the look, theme, size, and layout of the reader.
 | `TextFont` | `"default"` | Font-family string | Font family for text rendering (supports browser overrides). |
 | `ReadingUiMode` | `"classic"` | `"classic"`, `"modern"` | Layout structure for reading interface. |
 | `ReaderContentWidth` | `740` | Pixels | Text column width from 520 to 2560 pixels. A value of `0` (Full width) fills the available reading area. |
-| `ReadingDensity` | `"balanced"` | `"compact"`, `"balanced"`, `"spacious"` | Block padding and sentence grouping, independent of font size and line spacing. Available under **Aa → Advanced layout**. |
+| `ReadingDensity` | `"balanced"` | `"compact"`, `"balanced"`, `"spacious"` | Block padding and sentence grouping in mobile text, and padding in audio transcripts. Available under **Aa → Advanced layout** in those layouts. |
 | `LineSpacing` | `1.5` | `1.0` to `3.0` | Line-height multiplier for desktop/mobile reading, sentence mode, and audio transcripts. |
 | `ParagraphSpacing` | `1.0` | `0.2` to `3.0` (em) | Gap between paragraphs; **Aa** offers Tight (0.6), Normal (1.0) and Relaxed (1.6). |
 | `ShowWordInfoPanel` | `true` | `true` / `false` | Automatically show/hide the word information sidebar. |
 | `TooltipOnlyForSavedWords` | `false` | `true` / `false` | If `true`, single-clicking a word already saved only shows a tooltip instead of loading sidebar. |
-| `ReaderParagraphIndent` | `true` | `true` / `false` | Indents body paragraphs in classic/modern reading modes. |
+| `ReaderParagraphIndent` | `true` | `true` / `false` | Indents the first line of each body paragraph in classic and modern text lessons, including mobile. |
 | `ReaderTextAlignment` | `"left"` | `"left"`, `"justify"` | Text alignment property of body text. |
-| `LeftPanelWidth` | `85` | `20` to `85` | Preferred reading-area percentage under **Aa → Advanced layout**. The desktop word panel retains a readable minimum width. |
+| `LeftPanelWidth` | `85` | `10` to `100` | Preferred reading-area percentage under **Aa → Advanced layout**. The desktop word panel retains a readable minimum width. |
 | `ReaderStatusMarkersEnabled` | `false` | `true` / `false` | **Experimental word-status markers** in Appearance. Adds non-color cues independently of the selected theme; Known and Ignored words stay plain. The styles await multilingual and user review. |
 
 The server's default theme for a new settings record remains Light. Before settings load, the browser uses its cached theme, with Dark as the existing fallback when no preference is available. Login and initial setup use the same cached preference. **System Default** follows the device's Light/Dark appearance and responds when it changes. Choosing a High Contrast theme does not turn experimental markers on; that switch remains off until you enable it separately.
 
-Appearance groups the existing reading-comfort controls and includes a small synthetic passage for comparing font, text size, line spacing and optional status markers. Its theme and marker styling follow the applied preferences after a successful save. These are personal reading choices; the preview does not establish assistive-technology support or whole-app accessibility conformance.
+Appearance includes a two-paragraph preview of font, text size, column width, spacing, alignment, indentation and optional status markers. Theme and marker styling follow the applied preferences after a successful save. **Reset reading appearance** restores the defaults for text styling and pane sizing.
 
 Applied preferences are cached in this browser for reloads and offline reading, then refreshed from the server when available. Settings-page changes still require a successful server save: a rejected write stays visibly unsaved with **Retry**. The cache does not add an offline settings-write queue.
 
-The reader's **Aa** menu groups text size, text-column width, spacing, indent and alignment; **Advanced layout** contains density and the desktop reader/panel split. The separate **Panel** control toggles the word sidebar. Each change applies at once and is kept in this browser; the server gets it after a short pause, one request at a time, so a run of clicks is one save. A save that fails is retried with the next change or when you leave the page. Audio transcript **Flowing text** and per-layout alignment also live in **Aa**; those two preferences are stored locally in this browser.
+The reader's **Aa** menu shows the appearance controls for the current layout. On narrow phones, the column-width preference is available under **Settings → Appearance**. On desktop, **Advanced layout** shows the applied reading-pane percentage when Word Info is open. Drag the divider or focus it and use the arrow keys to resize the pane. **Panel** toggles the sidebar. Each change applies at once and is kept in this browser. The server gets it after a short pause, one request at a time. A failed save is retried with the next change or when you leave the page. Audio transcript **Flowing text** and per-layout alignment also live in **Aa** and are stored in this browser.
 
 ---
 

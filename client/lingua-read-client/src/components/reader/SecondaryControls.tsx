@@ -8,8 +8,8 @@ import './ReaderToolbar.css';
 export interface SecondaryControlsProps {
   isMobile: boolean;
   isAudioTranscript?: boolean;
-  showParagraphIndent?: boolean;
-  showTextAlignment?: boolean;
+  isSentenceMode?: boolean;
+  readingPaneWidthLimit?: number;
   globalSettings: Settings;
   setReadingDensity: (density: string) => void;
   setReaderContentWidth: (width: number) => void;
@@ -20,6 +20,7 @@ export interface SecondaryControlsProps {
   setLeftPanelWidth: (width: number) => void;
   handleLineSpacingChange: (value: number) => void;
   handleParagraphSpacingChange: (value: number) => void;
+  resetReadingAppearance: () => void;
   text: unknown;
   loading: boolean;
   handleFullTextTranslation: () => void;

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef, useMemo, useContext } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useMemo, useContext, useId } from 'react';
 import { Container, Card, Spinner, Alert, Button, Modal, Row, Col, Badge, ProgressBar, OverlayTrigger, Tooltip } from 'react-bootstrap';
 import { useParams, useNavigate } from 'react-router-dom';
 import type { ListImperativeAPI } from 'react-window';
@@ -52,6 +52,7 @@ import type { SentenceSegment, PhraseSelectionState } from '../utils/readerText'
 import { analyzeKoreanCandidates, composeKoreanLookupText, createKoreanLookup, findKoreanLookupMatches, isKoreanLanguageCode, resolveKoreanLookup } from '../utils/koreanLookup';
 import PrimaryControls, { ReaderNavigation } from '../components/reader/PrimaryControls';
 import SecondaryControls from '../components/reader/SecondaryControls';
+import ReaderPaneDivider from '../components/reader/ReaderPaneDivider';
 import ReaderLessonActions from '../components/reader/ReaderLessonActions';
 import MobileLessonHeader from '../components/reader/MobileLessonHeader';
 import LessonHeader from '../components/reader/LessonHeader';
@@ -68,7 +69,9 @@ import type { DisplayedWord } from '../types/displayedWord';
 import { isChineseSegmentationReady } from '../utils/chineseRuntime';
 import { isThaiSegmentationReady } from '../utils/thaiRuntime';
 import { getScrollBehavior } from '../utils/motion';
-import { readerContentMaxWidth, readerFontFamily } from '../utils/readerAppearance';
+import {
+  DEFAULT_READER_APPEARANCE, MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, readerContentMaxWidth, readerFontFamily,
+} from '../utils/readerAppearance';
 import { sentenceAtReaderOccurrence } from '../utils/readerOccurrenceContext';
 import { hasSentenceRange, includeSentenceReadRanges, mergeSentenceCoverage, type SentenceReadSegment,
   type SentenceSourceCoverage } from '../utils/sentenceProgress';
@@ -85,6 +88,10 @@ const TextDisplay = () => {
   const navigate = useNavigate();
   const textContentRef = useRef<HTMLDivElement | null>(null);
   const readingContainerRef = useRef<HTMLDivElement | null>(null);
+  const paneContainerRef = useRef<HTMLDivElement | null>(null);
+  const wordPanelRef = useRef<HTMLDivElement | null>(null);
+  const readingPaneId = useId();
+  const [readingPaneWidthLimit, setReadingPaneWidthLimit] = useState(100);
   const listRef = useRef<ListImperativeAPI | null>(null);
   const autoTranslateTriggeredRef = useRef(false);
   const autoTranslateTextIdRef = useRef<number | string | null>(null);
@@ -670,11 +677,15 @@ const TextDisplay = () => {
   }, [sentenceTtsRate, saveSettings]);
 
   const setTextSize = useCallback((nextValue: number) => {
-    saveSettings({ textSize: Math.max(12, Math.min(32, nextValue)) });
+    saveSettings({ textSize: Math.max(MIN_READER_TEXT_SIZE, Math.min(MAX_READER_TEXT_SIZE, nextValue)) });
   }, [saveSettings]);
 
   const setLeftPanelWidth = useCallback((nextValue: number) => {
-    saveSettings({ leftPanelWidth: Math.max(20, Math.min(85, nextValue)) });
+    saveSettings({ leftPanelWidth: nextValue });
+  }, [saveSettings]);
+
+  const resetReadingAppearance = useCallback(() => {
+    saveSettings(DEFAULT_READER_APPEARANCE);
   }, [saveSettings]);
 
   const lookupTerm = useCallback((term: string) => lowercaseLookupTerm(
@@ -2565,8 +2576,8 @@ const TextDisplay = () => {
     <SecondaryControls
       isMobile={isMobile}
       isAudioTranscript={isAudioLesson && displayMode === 'audio' && !isSentenceMode}
-      showParagraphIndent={!(isAudioLesson && displayMode === 'audio' && !isSentenceMode)}
-      showTextAlignment={!(isAudioLesson && displayMode === 'audio' && !isSentenceMode)}
+      isSentenceMode={isSentenceMode}
+      readingPaneWidthLimit={readingPaneWidthLimit}
       globalSettings={globalSettings}
       setReadingDensity={setReadingDensity}
       setReaderContentWidth={setReaderContentWidth}
@@ -2577,6 +2588,7 @@ const TextDisplay = () => {
       setLeftPanelWidth={setLeftPanelWidth}
       handleLineSpacingChange={handleLineSpacingChange}
       handleParagraphSpacingChange={handleParagraphSpacingChange}
+      resetReadingAppearance={resetReadingAppearance}
       text={text}
       loading={loading}
       handleFullTextTranslation={handleFullTextTranslation}
@@ -2604,7 +2616,10 @@ const TextDisplay = () => {
   );
 
   // --- Main Return JSX ---
-  const effectiveLeftPanelWidth = !isMobile && showWordInfoPanel ? (globalSettings.leftPanelWidth || 85) : 100;
+  const hasDesktopWordPanel = !isMobile && showWordInfoPanel;
+  const effectiveLeftPanelWidth = hasDesktopWordPanel
+    ? globalSettings.leftPanelWidth || DEFAULT_READER_APPEARANCE.leftPanelWidth
+    : 100;
 
   // Composite props built once and reused at both WordInfoPanel callsites
   // (desktop right-panel + mobile bottom-sheet). Phase E3 grouped the
@@ -2778,9 +2793,10 @@ const TextDisplay = () => {
       )}
 
       {/* Main Content Area */}
-      <div className={`resizable-container resizable-container-${readingUiMode}`}>
+      <div ref={paneContainerRef} className={`resizable-container resizable-container-${readingUiMode}`}>
         {/* Left Panel (Reading Area) */}
         <div
+          id={readingPaneId}
           className={`left-panel left-panel-${readingUiMode}`}
           style={{
             width: `${effectiveLeftPanelWidth}%`,
@@ -2797,7 +2813,11 @@ const TextDisplay = () => {
             >
               <div
                 className={`reader-main-surface-inner reader-main-surface-inner-${readingUiMode}`}
-                style={{ '--reader-content-max-width': readerContentMaxWidth(globalSettings.readerContentWidth) } as React.CSSProperties}
+                style={{
+                  '--reader-content-max-width': readerContentMaxWidth(globalSettings.readerContentWidth),
+                  '--reading-line-height': globalSettings.lineSpacing,
+                  '--reader-paragraph-spacing': `${globalSettings.paragraphSpacing}em`,
+                } as React.CSSProperties}
               >
                 {waitingForSubtitles ? subtitleNotice : isSentenceMode ? (
                   <SentenceModeView
@@ -2883,14 +2903,17 @@ const TextDisplay = () => {
               </div>
             </div>
           </div>
+          {hasDesktopWordPanel && <ReaderPaneDivider
+            containerRef={paneContainerRef} wordPanelRef={wordPanelRef} readingPaneId={readingPaneId}
+            width={effectiveLeftPanelWidth} widthLimit={readingPaneWidthLimit}
+            onWidthChange={setLeftPanelWidth} onWidthLimitChange={setReadingPaneWidthLimit}
+          />}
         </div>
-
-        {/* Removed Resize Divider */}
 
         {/* Right Panel (Word Info) - desktop only. No top padding: the header's bottom margin
             already spaces it, so the card gets the same gap on every side. */}
-        {!isMobile && showWordInfoPanel && (
-          <div className={`right-panel right-panel-${readingUiMode}`} style={{ width: `${100 - effectiveLeftPanelWidth}%`, height: 'calc(100vh - 130px)', overflowY: 'auto', padding: '0 var(--space-sm) var(--space-sm)', position: 'relative' }}>
+        {hasDesktopWordPanel && (
+          <div ref={wordPanelRef} className={`right-panel right-panel-${readingUiMode}`} style={{ width: `${100 - effectiveLeftPanelWidth}%`, height: 'calc(100vh - 130px)', overflowY: 'auto', padding: '0 var(--space-sm) var(--space-sm)', position: 'relative' }}>
             <Card className="border-0 h-100"><Card.Body className="p-2 d-flex flex-column text-start">
               <h5 className="mb-2 flex-shrink-0 word-info-title">Word Info</h5>
               <div className="flex-grow-1" style={{ overflowY: 'auto', paddingBottom: 'var(--space-xs)' }}>

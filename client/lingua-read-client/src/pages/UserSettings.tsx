@@ -25,7 +25,7 @@ type AudioStorageInfo = {
   totalFiles?: number;
 };
 import AppearanceSettings from '../components/settings/AppearanceSettings';
-import { DEFAULT_READER_CONTENT_WIDTH } from '../utils/readerAppearance';
+import { DEFAULT_READER_APPEARANCE, DEFAULT_READER_UI_MODE } from '../utils/readerAppearance';
 import ReadingSettings from '../components/settings/ReadingSettings';
 import NavigationSettings from '../components/settings/NavigationSettings';
 import NewsFeedSettings from '../components/settings/NewsFeedSettings';
@@ -70,7 +70,7 @@ const EDITABLE_KEYS: readonly SettingKey[] = [
   'sentenceTtsEnabled', 'defaultLanguageId', 'translationTargetLanguageCode',
   'wordTranslationProvider', 'wiktionaryRichDisplay',
   'azureTranslatorRegion',
-  'autoAdvanceToNextLesson', 'autoAdvanceAudiobookTracks', 'autoMoveFinishedLessons', 'showProgressStats', 'lineSpacing',
+  'autoAdvanceToNextLesson', 'autoAdvanceAudiobookTracks', 'autoMoveFinishedLessons', 'showProgressStats', 'lineSpacing', 'paragraphSpacing',
   'discordWeeklyReportEnabled', 'discordWeeklyReportDayOfWeek',
   'discordWeeklyReportHourLocal', 'discordTimezoneOffsetMinutes',
   'hardcoverSyncEnabled',
@@ -88,7 +88,7 @@ const EDITABLE_KEYS: readonly SettingKey[] = [
 const LOCAL_ONLY_KEYS: ReadonlySet<SettingKey> = new Set<SettingKey>(['minimalHome']);
 
 const NUMERIC_FIELDS: ReadonlySet<string> = new Set([
-  'textSize', 'leftPanelWidth', 'lineSpacing', 'autoTranslateWordStatus',
+  'textSize', 'leftPanelWidth', 'lineSpacing', 'paragraphSpacing', 'autoTranslateWordStatus',
   'defaultLanguageId', 'discordWeeklyReportHourLocal', 'discordTimezoneOffsetMinutes',
   'newsArticlesPerFeedPerDay', 'newsDeleteUnreadAfterDays'
 ]);
@@ -161,15 +161,9 @@ const UserSettings = () => {
     onSaved: handleSaved,
     initialValues: {
       theme: 'dark',
-      textSize: 16,
-      textFont: 'default',
-      readingUiMode: 'classic',
-      readerContentWidth: DEFAULT_READER_CONTENT_WIDTH,
-      readingDensity: 'balanced',
+      readingUiMode: DEFAULT_READER_UI_MODE,
+      ...DEFAULT_READER_APPEARANCE,
       showWordInfoPanel: true,
-      readerParagraphIndent: true,
-      readerTextAlignment: 'left',
-      leftPanelWidth: 85,
       autoTranslateWords: true,
       autoTranslateOnOpen: false,
       autoTranslateWordStatus: 5,
@@ -191,7 +185,6 @@ const UserSettings = () => {
       autoAdvanceAudiobookTracks: true,
       autoMoveFinishedLessons: false,
       showProgressStats: true,
-      lineSpacing: 1.5,
       discordWeeklyReportEnabled: false,
       hasDiscordWebhookUrl: false,
       discordWeeklyReportDayOfWeek: 'Monday',
@@ -283,15 +276,15 @@ const UserSettings = () => {
         const data = await getUserSettings();
         resetSettings({
           theme: normalizeTheme(data.theme),
-          textSize: data.textSize || 16,
-          textFont: data.textFont || 'default',
-          readingUiMode: data.readingUiMode || 'classic',
-          readerContentWidth: data.readerContentWidth ?? DEFAULT_READER_CONTENT_WIDTH,
-          readingDensity: data.readingDensity || 'balanced',
+          textSize: data.textSize || DEFAULT_READER_APPEARANCE.textSize,
+          textFont: data.textFont || DEFAULT_READER_APPEARANCE.textFont,
+          readingUiMode: data.readingUiMode || DEFAULT_READER_UI_MODE,
+          readerContentWidth: data.readerContentWidth ?? DEFAULT_READER_APPEARANCE.readerContentWidth,
+          readingDensity: data.readingDensity || DEFAULT_READER_APPEARANCE.readingDensity,
           showWordInfoPanel: data.showWordInfoPanel ?? true,
-          readerParagraphIndent: data.readerParagraphIndent ?? true,
-          readerTextAlignment: data.readerTextAlignment || 'left',
-          leftPanelWidth: data.leftPanelWidth || 85,
+          readerParagraphIndent: data.readerParagraphIndent ?? DEFAULT_READER_APPEARANCE.readerParagraphIndent,
+          readerTextAlignment: data.readerTextAlignment || DEFAULT_READER_APPEARANCE.readerTextAlignment,
+          leftPanelWidth: data.leftPanelWidth || DEFAULT_READER_APPEARANCE.leftPanelWidth,
           autoTranslateWords: data.autoTranslateWords ?? true,
           autoTranslateOnOpen: data.autoTranslateOnOpen ?? false,
           autoTranslateWordStatus: data.autoTranslateWordStatus || 5,
@@ -314,7 +307,8 @@ const UserSettings = () => {
           autoAdvanceAudiobookTracks: data.autoAdvanceAudiobookTracks ?? true,
           autoMoveFinishedLessons: data.autoMoveFinishedLessons ?? false,
           showProgressStats: data.showProgressStats ?? true,
-          lineSpacing: data.lineSpacing || 1.5,
+          lineSpacing: data.lineSpacing ?? DEFAULT_READER_APPEARANCE.lineSpacing,
+          paragraphSpacing: data.paragraphSpacing ?? DEFAULT_READER_APPEARANCE.paragraphSpacing,
           discordWeeklyReportEnabled: data.discordWeeklyReportEnabled ?? false,
           hasDiscordWebhookUrl: data.hasDiscordWebhookUrl ?? false,
           discordWeeklyReportDayOfWeek: data.discordWeeklyReportDayOfWeek || 'Monday',
@@ -401,7 +395,7 @@ const UserSettings = () => {
       processedValue = target.checked;
       delay = SAVE_DELAY_MS.choice;
     } else if (type === 'number' || type === 'range' || NUMERIC_FIELDS.has(name)) {
-      const parsed = name === 'lineSpacing' ? parseFloat(value) : parseInt(value, 10);
+      const parsed = name === 'lineSpacing' || name === 'paragraphSpacing' ? parseFloat(value) : parseInt(value, 10);
       // A half-typed number ("" or "-") would save as 0; keep the saved value until it parses.
       if (isNaN(parsed)) return;
       processedValue = parsed;
@@ -409,6 +403,11 @@ const UserSettings = () => {
     if (type === 'range') delay = SAVE_DELAY_MS.slider;
     else if (type.startsWith('select')) delay = SAVE_DELAY_MS.choice;
     setField(name as SettingKey, processedValue as Settings[SettingKey], delay);
+  };
+
+  const resetReadingAppearance = () => {
+    const fields = Object.keys(DEFAULT_READER_APPEARANCE) as Array<keyof typeof DEFAULT_READER_APPEARANCE>;
+    for (const field of fields) setField(field, DEFAULT_READER_APPEARANCE[field], SAVE_DELAY_MS.choice);
   };
 
   // The form has no submit button, so Enter doesn't normally submit it. If something ever does,
@@ -794,7 +793,8 @@ const UserSettings = () => {
                 <span>Appearance</span>
               </div>
               <AppearanceSettings settings={settings as Settings} handleChange={handleChange}
-                setReaderContentWidth={width => setField('readerContentWidth', width, SAVE_DELAY_MS.slider)} />
+                setReaderContentWidth={width => setField('readerContentWidth', width, SAVE_DELAY_MS.slider)}
+                resetReadingAppearance={resetReadingAppearance} />
             </div>
 
             {/* Reading */}

@@ -342,9 +342,13 @@ body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .srs-card-info-ta
   overflow-wrap: anywhere;
 }
 
+.settings-reading-preview-text {
+  display: grid;
+  margin-inline: auto;
+}
+
 .settings-reading-preview p {
   margin: 0;
-  line-height: var(--reading-line-height, 1.5);
 }
 
 .settings-reading-preview figcaption {

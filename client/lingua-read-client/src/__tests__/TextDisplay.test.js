@@ -3082,7 +3082,8 @@ describe('TextDisplay', () => {
         audioFilePath: 'audio_lessons/1.mp3', hasSrtContent: true, words: [] });
       getTextSrt.mockResolvedValue('1\n00:00:00,000 --> 00:00:02,000\nHello world.\n');
     }
-    let serverSettings = { readerTextAlignment: 'left', textSize: 16, readerParagraphIndent: true };
+    const readingDensity = mobile || audio ? 'compact' : 'balanced';
+    let serverSettings = { readerTextAlignment: 'left', textSize: 16, readerParagraphIndent: true, readingDensity: 'balanced' };
     getUserSettings.mockImplementation(async () => ({ ...serverSettings }));
     updateUserSettings.mockImplementation(async patch => {
       serverSettings = { ...serverSettings, ...patch };
@@ -3113,7 +3114,11 @@ describe('TextDisplay', () => {
       const widthSlider = screen.getByRole('slider', { name: 'Text column width' });
       fireEvent.change(widthSlider, { target: { value: mobile ? widthSlider.max : String(readerContentWidth) } });
       fireEvent.click(screen.getByText('Advanced layout'));
-      fireEvent.click(within(screen.getByRole('group', { name: 'Reading density' })).getByRole('button', { name: 'Compact' }));
+      if (mobile || audio) {
+        fireEvent.click(within(screen.getByRole('group', { name: 'Reading density' })).getByRole('button', { name: 'Compact' }));
+      } else {
+        expect(screen.queryByRole('group', { name: 'Reading density' })).not.toBeInTheDocument();
+      }
       fireEvent.click(screen.getByLabelText('Set line spacing to 1.75'));
       fireEvent.click(screen.getByLabelText('Set relaxed paragraph spacing'));
       expect(textContent).toHaveClass('reader-align-justify');
@@ -3128,12 +3133,12 @@ describe('TextDisplay', () => {
       }
       expect(JSON.parse(localStorage.getItem('cachedSettings'))).toEqual(expect.objectContaining({
         readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, readerParagraphIndent: audio,
-        readerContentWidth, readingDensity: 'compact'
+        readerContentWidth, readingDensity
       }));
       await act(async () => { vi.advanceTimersByTime(500); });
       expect(serverSettings).toEqual(expect.objectContaining({
         readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, readerParagraphIndent: audio,
-        readerContentWidth, readingDensity: 'compact',
+        readerContentWidth, readingDensity,
         lineSpacing: 1.75, paragraphSpacing: 1.6
       }));
       first.unmount();

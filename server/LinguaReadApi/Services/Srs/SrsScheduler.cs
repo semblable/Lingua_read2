@@ -160,10 +160,8 @@ namespace LinguaReadApi.Services.Srs
             if (card.State != SrsCardState.Review || card.Stability is not { } stability || card.LastReviewedAtUtc is not { } last)
                 return card;
 
-            var max = Math.Max(1, _options.MaximumIntervalDays);
-            var days = _fsrs.NextIntervalDays(stability, _desiredRetention, max);
-            if (_options.EnableFuzz)
-                days = FsrsAlgorithm.Fuzz(days, max, random ?? Random.Shared);
+            var days = _fsrs.ScheduleIntervalDays(stability, _desiredRetention, _options.MaximumIntervalDays,
+                _options.EnableFuzz ? random ?? Random.Shared : null);
 
             var lastDay = SrsDay.UserDay(last, _options.TimezoneOffsetMinutes, _options.DayStartHour);
             return card with
@@ -295,12 +293,8 @@ namespace LinguaReadApi.Services.Srs
         private SrsReviewOutcome Graduate(
             SrsCardSnapshot next, SrsReviewKind kind, bool isLapse, DateTime nowUtc, Random? fuzz, bool fromLapse)
         {
-            var max = Math.Max(1, _options.MaximumIntervalDays);
-            var days = _fsrs.NextIntervalDays(next.Stability!.Value, _desiredRetention, max);
-            if (fromLapse)
-                days = Math.Min(Math.Max(days, _options.LapseMinimumIntervalDays), max);
-            if (fuzz != null)
-                days = FsrsAlgorithm.Fuzz(days, max, fuzz);
+            var days = _fsrs.ScheduleIntervalDays(next.Stability!.Value, _desiredRetention, _options.MaximumIntervalDays,
+                fuzz, fromLapse ? _options.LapseMinimumIntervalDays : 1);
 
             var today = SrsDay.UserDay(nowUtc, _options.TimezoneOffsetMinutes, _options.DayStartHour);
             var card = next with

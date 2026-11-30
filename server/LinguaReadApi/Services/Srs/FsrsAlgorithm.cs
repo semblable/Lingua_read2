@@ -116,6 +116,15 @@ namespace LinguaReadApi.Services.Srs
             return (int)Math.Clamp(Math.Round(raw), 1.0, Math.Max(1, maximumIntervalDays));
         }
 
+        internal int ScheduleIntervalDays(double stability, double desiredRetention, int maximumIntervalDays,
+            Random? fuzz, int minimumIntervalDays = 1)
+        {
+            var maximum = Math.Max(1, maximumIntervalDays);
+            var minimum = Math.Clamp(minimumIntervalDays, 1, maximum);
+            var days = Math.Max(minimum, NextIntervalDays(stability, desiredRetention, maximum));
+            return fuzz == null ? days : Fuzz(days, maximum, fuzz, minimum);
+        }
+
         /// <summary>
         /// Inclusive [min, max] range an interval may be fuzzed into. Intervals under 2.5
         /// days are never fuzzed (min == max == interval).
@@ -141,9 +150,10 @@ namespace LinguaReadApi.Services.Srs
         /// Picks a uniformly random whole day in <see cref="FuzzRange"/>. Unlike py-fsrs we draw
         /// an integer directly (py-fsrs rounds a float drawn from [min, max+1), which can overshoot max).
         /// </summary>
-        public static int Fuzz(int intervalDays, int maximumIntervalDays, Random random)
+        public static int Fuzz(int intervalDays, int maximumIntervalDays, Random random, int minimumIntervalDays = 1)
         {
             var (min, max) = FuzzRange(intervalDays, maximumIntervalDays);
+            min = Math.Max(min, minimumIntervalDays);
             if (min >= max) return min;
             return random.Next(min, max + 1);
         }

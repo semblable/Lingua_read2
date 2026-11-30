@@ -174,6 +174,30 @@ public class ReaderAutomaticExampleTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReaderBatchCreatesCardForExistingExampleWithoutCapturingAnother(bool autoCapture)
+    {
+        var (db, controller, userId) = Setup("with_sentence");
+        using (db)
+        {
+            (await db.UserSettings.SingleAsync()).SrsAutoCaptureExampleSentence = autoCapture;
+            db.SrsPhrases.Add(new SrsPhrase { UserId = userId, WordId = 41, TextId = 7, Sentence = "El gato duerme." });
+            await db.SaveChangesAsync();
+
+            Assert.IsType<OkObjectResult>(await controller.AddTermsBatch(new AddTermBatchDto
+            {
+                LanguageId = 1,
+                KeepExistingStatus = true,
+                Terms = [new() { Term = "gato", Status = 2 }],
+            }));
+
+            Assert.Equal(41, (await db.SrsCardReviews.SingleAsync()).WordId);
+            Assert.Single(db.SrsPhrases);
+        }
+    }
+
+    [Theory]
     [InlineData(5)]
     [InlineData(6)]
     public async Task KnownAndIgnoredSavesCreateNeitherCardsNorExamples(int status)

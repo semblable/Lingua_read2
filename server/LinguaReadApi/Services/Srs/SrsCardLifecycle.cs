@@ -118,10 +118,22 @@ namespace LinguaReadApi.Services.Srs
                 .ToListAsync();
             var cardsByWord = cards.GroupBy(c => c.WordId).ToDictionary(g => g.Key, g => g.First());
 
+            var savedExampleWordIds = new HashSet<int>();
+            if (AutoCreateMode(settings) == AutoCreate.WithSentence)
+            {
+                var needsExample = words.Where(w => w.Status is >= 1 and <= 4 && !cardsByWord.ContainsKey(w.WordId)
+                    && wordsWithExamples?.Contains(w) != true).Select(w => w.WordId).ToArray();
+                if (needsExample.Length > 0)
+                {
+                    savedExampleWordIds = (await db.SrsPhrases.Where(p => p.UserId == userId && needsExample.Contains(p.WordId))
+                        .Select(p => p.WordId).Distinct().ToListAsync()).ToHashSet();
+                }
+            }
+
             foreach (var word in words)
             {
                 var created = ApplyStatusRules(word, cardsByWord.GetValueOrDefault(word.WordId),
-                    wordsWithExamples?.Contains(word) == true, settings);
+                    wordsWithExamples?.Contains(word) == true || savedExampleWordIds.Contains(word.WordId), settings);
                 if (created == null) continue;
                 db.SrsCardReviews.Add(created);
                 cardsByWord[word.WordId] = created;

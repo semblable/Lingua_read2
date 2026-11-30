@@ -296,6 +296,25 @@ public class SrsStatsCalculatorTests
     }
 
     [Fact]
+    public void TrueRetention_UsesFirstGraduatedAnswerPerCardAndStoredStudyDay()
+    {
+        var acc = CreateAccumulator();
+        var yesterday = Today.AddDays(-1);
+        acc.AddLog(MakeLog(1, NowUtc.AddDays(-1), studyDay: yesterday, grade: 0, oldInterval: 21));
+        acc.AddLog(MakeLog(1, NowUtc.AddMinutes(-10), studyDay: Today));
+        acc.AddLog(MakeLog(1, NowUtc.AddMinutes(-5), studyDay: yesterday, oldInterval: 21));
+        acc.AddLog(MakeLog(2, NowUtc, studyDay: Today));
+
+        var dto = acc.Build();
+        var retention = dto.TrueRetention.Periods.Single(p => p.PeriodKey == "7d");
+        Assert.Equal((0, 1, 2, 3), (retention.MaturePassed, retention.MatureTotal, retention.TotalPassed, retention.TotalTotal));
+        Assert.Equal(66.7, dto.TrueRetention.Trend[^1].Rolling7dRatePct);
+        Assert.Equal(3, Assert.Single(dto.TrueRetention.ByWordStatus).TotalReviews);
+        Assert.Equal(4, dto.ReviewsHistory.TotalReviews);
+        Assert.Equal(2, dto.AnswerButtons.Mature.Total);
+    }
+
+    [Fact]
     public void Rolling7dRatePct_IsReviewWeighted_AndNullWhenNonDayOrZeroWindow()
     {
         var accDay = CreateAccumulator(range: "1m");
@@ -303,9 +322,9 @@ public class SrsStatsCalculatorTests
 
         var yesterday = Today.AddDays(-1);
         for (int i = 0; i < 90; i++)
-            accDay.AddLog(MakeLog(1, NowUtc.AddDays(-1), studyDay: yesterday, grade: 2, kind: (int)SrsReviewKind.Review));
+            accDay.AddLog(MakeLog(i + 1, NowUtc.AddDays(-1), studyDay: yesterday, grade: 2, kind: (int)SrsReviewKind.Review));
         for (int i = 0; i < 10; i++)
-            accDay.AddLog(MakeLog(1, NowUtc.AddDays(-1), studyDay: yesterday, grade: 0, kind: (int)SrsReviewKind.Review));
+            accDay.AddLog(MakeLog(i + 91, NowUtc.AddDays(-1), studyDay: yesterday, grade: 0, kind: (int)SrsReviewKind.Review));
 
         accDay.AddLog(MakeLog(1, NowUtc, studyDay: Today, grade: 0, kind: (int)SrsReviewKind.Review));
 
@@ -591,12 +610,12 @@ public class SrsStatsCalculatorTests
         }
 
         // True retention logs across all 6 horizons
-        acc3m.AddLog(MakeLog(1, NowUtc, studyDay: Today, grade: 2, kind: (int)SrsReviewKind.Review, oldInterval: 5));
-        acc3m.AddLog(MakeLog(2, NowUtc.AddDays(-3), studyDay: Today.AddDays(-3), grade: 0, kind: (int)SrsReviewKind.Review, oldInterval: 10));
-        acc3m.AddLog(MakeLog(6, NowUtc.AddDays(-15), studyDay: Today.AddDays(-15), grade: 2, kind: (int)SrsReviewKind.Review, oldInterval: 21));
-        acc3m.AddLog(MakeLog(7, NowUtc.AddDays(-60), studyDay: Today.AddDays(-60), grade: 0, kind: (int)SrsReviewKind.Review, oldInterval: 30));
-        acc3m.AddLog(MakeLog(1, NowUtc.AddDays(-200), studyDay: Today.AddDays(-200), grade: 2, kind: (int)SrsReviewKind.Review, oldInterval: 5));
         acc3m.AddLog(MakeLog(8, NowUtc.AddDays(-400), studyDay: Today.AddDays(-400), grade: 2, kind: (int)SrsReviewKind.Review, oldInterval: 40));
+        acc3m.AddLog(MakeLog(1, NowUtc.AddDays(-200), studyDay: Today.AddDays(-200), grade: 2, kind: (int)SrsReviewKind.Review, oldInterval: 5));
+        acc3m.AddLog(MakeLog(7, NowUtc.AddDays(-60), studyDay: Today.AddDays(-60), grade: 0, kind: (int)SrsReviewKind.Review, oldInterval: 30));
+        acc3m.AddLog(MakeLog(6, NowUtc.AddDays(-15), studyDay: Today.AddDays(-15), grade: 2, kind: (int)SrsReviewKind.Review, oldInterval: 21));
+        acc3m.AddLog(MakeLog(2, NowUtc.AddDays(-3), studyDay: Today.AddDays(-3), grade: 0, kind: (int)SrsReviewKind.Review, oldInterval: 10));
+        acc3m.AddLog(MakeLog(1, NowUtc, studyDay: Today, grade: 2, kind: (int)SrsReviewKind.Review, oldInterval: 5));
 
         var dto3m = acc3m.Build();
 

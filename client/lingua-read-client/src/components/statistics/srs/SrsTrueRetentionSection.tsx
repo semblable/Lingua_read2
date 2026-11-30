@@ -225,7 +225,7 @@ export const SrsTrueRetentionSection = ({
           <Card.Body>
             <Card.Title className="stats-eyebrow mb-2">True Retention Matrix</Card.Title>
             <div className="small text-muted mb-3">
-              Graduated review pass rate vs. {formatPct(targetRetentionPct, 0)} target
+              First graded review per graduated card each study day, compared with your {formatPct(targetRetentionPct, 0)} target.
             </div>
             <div className="srs-retention-matrix" tabIndex={0} role="region" aria-label="True retention matrix">
               <Table size="sm" bordered className="align-middle mb-0">

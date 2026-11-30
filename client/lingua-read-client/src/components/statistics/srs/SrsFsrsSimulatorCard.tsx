@@ -460,6 +460,10 @@ export const SrsFsrsSimulatorCard = ({
               </div>
             </div>
 
+            <p className="small text-muted mb-3">
+              The daily budget includes new cards. Repeated learning and relearning steps within a day are omitted from the estimate.
+            </p>
+
             {error && (
               <Alert variant="warning" className="mb-3">
                 {error}

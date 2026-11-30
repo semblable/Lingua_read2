@@ -141,6 +141,26 @@ public class SrsSchedulerTests
         Assert.False(back.IsLapse);
     }
 
+    [Theory]
+    [InlineData(36500, 5, 6)]
+    [InlineData(4, 4, 4)]
+    public void RelearningFuzz_RespectsBothIntervalBounds(int maximum, int expectedMin, int expectedMax)
+    {
+        var scheduler = Scheduler(o => o with
+        {
+            EnableFuzz = true,
+            LapseMinimumIntervalDays = 5,
+            MaximumIntervalDays = maximum,
+        });
+        var lapsed = scheduler.Review(ReviewCard(stability: 2), Again, Noon);
+
+        for (int seed = 0; seed < 20; seed++)
+        {
+            var outcome = scheduler.Review(lapsed.Card, Good, Noon.AddMinutes(10), new Random(seed));
+            Assert.InRange(outcome.Card.IntervalDays, expectedMin, expectedMax);
+        }
+    }
+
     [Fact]
     public void ReviewCard_Again_WithoutRelearningSteps_StaysInReviewWithFloor()
     {

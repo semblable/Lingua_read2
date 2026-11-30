@@ -202,7 +202,7 @@ namespace LinguaReadApi.Services.Srs
 
     /// <summary>
     /// Streaming single-pass accumulator for <see cref="SrsDetailedStatsDto"/>.
-    /// Zero EF Core dependencies; memory is O(distinct calendar days + card intervals) rather than O(log count).
+    /// Log memory is bounded by the number of days and the cards reviewed near the current log's study day.
     /// </summary>
     public sealed class SrsDetailedStatsAccumulator
     {
@@ -322,6 +322,8 @@ namespace LinguaReadApi.Services.Srs
         private readonly TrueRetentionPeriodCounter _tr90d = new("90d", "90 days");
         private readonly TrueRetentionPeriodCounter _tr365d = new("365d", "1 year");
         private readonly TrueRetentionPeriodCounter _trAll = new("all", "All time");
+        private readonly Dictionary<DateOnly, HashSet<int>> _retentionCardsByDay = new();
+        private DateOnly? _latestRetentionUtcDay;
 
         public SrsDetailedStatsAccumulator(
             DateOnly today,
@@ -492,6 +494,7 @@ namespace LinguaReadApi.Services.Srs
             }
         }
 
+        /// <summary>Adds a review log in ascending review timestamp and log ID order.</summary>
         public void AddLog(SrsStatsLogInput log)
         {
             var logDay = log.StudyDay ?? SrsDay.UserDay(log.ReviewedAt, _tz, _dayStartHour);
@@ -521,17 +524,9 @@ namespace LinguaReadApi.Services.Srs
                     break;
                 case (int)SrsReviewKind.Review:
                     if (isMature)
-                    {
                         dayAgg.Mature++;
-                        dayAgg.MatureTotal++;
-                        if (isPassed) dayAgg.MaturePassed++;
-                    }
                     else
-                    {
                         dayAgg.Young++;
-                        dayAgg.YoungTotal++;
-                        if (isPassed) dayAgg.YoungPassed++;
-                    }
                     break;
             }
 
@@ -585,9 +580,20 @@ namespace LinguaReadApi.Services.Srs
                 _maturedThisWeekCardIds.Add(log.SrsCardReviewId);
             }
 
-            // True Retention fixed 6 horizons (graduated reviews only)
-            if (log.Kind == (int)SrsReviewKind.Review)
+            bool countsForRetention = log.Kind == (int)SrsReviewKind.Review && CountFirstReviewOnStudyDay(log, logDay);
+            if (countsForRetention)
             {
+                if (isMature)
+                {
+                    dayAgg.MatureTotal++;
+                    if (isPassed) dayAgg.MaturePassed++;
+                }
+                else
+                {
+                    dayAgg.YoungTotal++;
+                    if (isPassed) dayAgg.YoungPassed++;
+                }
+
                 _trAll.Add(isMature, isPassed);
                 if (logDay <= _today)
                 {
@@ -617,10 +623,13 @@ namespace LinguaReadApi.Services.Srs
                         if (isMature) _btnMature.Add(log.Grade);
                         else _btnYoung.Add(log.Grade);
 
-                        var statusEntry = _retentionByWordStatus.GetValueOrDefault(log.WordStatus);
-                        statusEntry.Total++;
-                        if (isPassed) statusEntry.Passed++;
-                        _retentionByWordStatus[log.WordStatus] = statusEntry;
+                        if (countsForRetention)
+                        {
+                            var statusEntry = _retentionByWordStatus.GetValueOrDefault(log.WordStatus);
+                            statusEntry.Total++;
+                            if (isPassed) statusEntry.Passed++;
+                            _retentionByWordStatus[log.WordStatus] = statusEntry;
+                        }
                         break;
                 }
 
@@ -632,6 +641,23 @@ namespace LinguaReadApi.Services.Srs
                     if (isPassed) _hourlyPassed[localHour]++;
                 }
             }
+        }
+
+        private bool CountFirstReviewOnStudyDay(SrsStatsLogInput log, DateOnly studyDay)
+        {
+            // With a UTC offset up to 14h behind and a rollover as late as 23:00,
+            // a review can belong to a study day up to two dates before its UTC day.
+            var utcDay = DateOnly.FromDateTime(SrsDay.AsUtc(log.ReviewedAt));
+            if (_latestRetentionUtcDay is not { } latest || utcDay > latest)
+            {
+                _latestRetentionUtcDay = utcDay;
+                foreach (var expiredDay in _retentionCardsByDay.Keys.Where(day => utcDay.DayNumber - day.DayNumber > 2).ToArray())
+                    _retentionCardsByDay.Remove(expiredDay);
+            }
+
+            if (!_retentionCardsByDay.TryGetValue(studyDay, out var reviewedCards))
+                _retentionCardsByDay[studyDay] = reviewedCards = new HashSet<int>();
+            return reviewedCards.Add(log.SrsCardReviewId);
         }
 
         public SrsDetailedStatsDto Build(List<LeechCardDto>? leeches = null)

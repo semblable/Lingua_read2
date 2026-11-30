@@ -463,6 +463,18 @@ public class FsrsSimulatorTests
     }
 
     [Fact]
+    public void Simulate_RelearningIntervalCannotBeFuzzedBelowMinimum()
+    {
+        var card = new SimInputCard(true, true, FixedNowUtc, FixedNowUtc, 0, 0.05, 5);
+        var request = new SrsSimulationRequestDto { Days = 4, NewCardsPerDay = 0 };
+
+        var result = FsrsSimulator.Simulate([card], SimGradeProfile.Default, request,
+            maxIntervalDays: 3, lapseMinIntervalDays: 3, nowUtc: FixedNowUtc);
+
+        Assert.Equal(new[] { 1, 0, 0, 1 }, result.DailyProjection.Select(day => day.Reviews));
+    }
+
+    [Fact]
     public void Simulate_SampledSaturatedBacklog_NeverExceedsDailyCaps()
     {
         var saturatedBacklog = Enumerable.Range(0, 12_500).Select(_ => new SimInputCard(

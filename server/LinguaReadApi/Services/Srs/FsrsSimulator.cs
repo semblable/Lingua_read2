@@ -658,8 +658,7 @@ namespace LinguaReadApi.Services.Srs
                     FsrsRating learnRating = SampleLearnRating(rng, gradeProfile);
                     double stability = fsrs.InitialStability(learnRating);
                     double difficulty = fsrs.InitialDifficulty(learnRating);
-                    int nextInterval = fsrs.NextIntervalDays(stability, desiredRetention, maxIntervalDays);
-                    nextInterval = FsrsAlgorithm.Fuzz(nextInterval, maxIntervalDays, rng);
+                    int nextInterval = fsrs.ScheduleIntervalDays(stability, desiredRetention, maxIntervalDays, rng);
 
                     int cardIdx = activeCount++;
                     simCards[cardIdx] = new SimCard
@@ -778,12 +777,8 @@ namespace LinguaReadApi.Services.Srs
             double nextDifficulty = fsrs.NextDifficulty(card.Difficulty, rating);
 
             bool fromLapse = !passed || card.IsRelearning;
-            int nextInterval = fsrs.NextIntervalDays(nextStability, desiredRetention, maxIntervalDays);
-            if (fromLapse)
-            {
-                nextInterval = Math.Clamp(nextInterval, lapseMinIntervalDays, maxIntervalDays);
-            }
-            nextInterval = FsrsAlgorithm.Fuzz(nextInterval, maxIntervalDays, rng);
+            int nextInterval = fsrs.ScheduleIntervalDays(nextStability, desiredRetention, maxIntervalDays,
+                rng, fromLapse ? lapseMinIntervalDays : 1);
 
             card.Stability = nextStability;
             card.Difficulty = nextDifficulty;

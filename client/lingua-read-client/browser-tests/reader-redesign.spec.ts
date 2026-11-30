@@ -148,6 +148,35 @@ test('turning automatic cards off hides reading credit while vocabulary grades s
   await expect(word).toHaveClass(/word-status-2/);
 });
 
+test('text width fills the reading pane at the slider endpoint @desktop-only', async ({ page, openLayout, appearanceWrites }) => {
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  await openLayout('texts/801?redesign=1&mode=modern');
+  await openTools(page);
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  const slider = page.getByRole('slider', { name: 'Text column width' });
+  const paragraph = page.locator('.reader-paragraph').first();
+  const wordPanel = page.locator('.right-panel');
+  await expect(wordPanel).toBeVisible();
+  await expect(slider).toHaveAttribute('aria-valuetext', '740 px');
+  await slider.fill('1400');
+  await slider.press('ArrowRight');
+  await expect(slider).toHaveAttribute('aria-valuetext', '1401 px');
+  await expect(paragraph).toHaveCSS('max-width', '1401px');
+  await slider.press('End');
+  await expect(slider).toHaveAttribute('aria-valuetext', 'Full width');
+  await expect(paragraph).toHaveCSS('max-width', '100%');
+  await expect.poll(async () => (await paragraph.boundingBox())!.width).toBeGreaterThan(1800);
+  const content = page.locator('.text-content');
+  expect((await paragraph.boundingBox())!.width).toBeCloseTo((await content.boundingBox())!.width);
+  await expect(wordPanel).toBeVisible();
+  await expect.poll(() => appearanceWrites.some(patch => patch.readerContentWidth === 0)).toBe(true);
+
+  await slider.press('Escape');
+  await page.getByRole('button', { name: 'Panel', exact: true }).click();
+  await expect(wordPanel).toHaveCount(0);
+  await expect.poll(async () => (await paragraph.boundingBox())!.width).toBeGreaterThan(2400);
+});
+
 test('Appearance stays in bounds, retains keyboard focus, and applies reader preferences', async ({ page, openLayout, appearanceWrites }, info) => {
   test.setTimeout(90_000);
   await openLayout('texts/801?redesign=1&mode=modern');

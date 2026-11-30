@@ -495,6 +495,23 @@ describe('UserSettings', () => {
     expect(screen.getByLabelText('Synthetic reading preview')).toBeInTheDocument();
   });
 
+  test('restores full column width and saves an exact width after moving the slider', async () => {
+    getUserSettings.mockResolvedValueOnce({ ...mockSettings, readerContentWidth: 0 });
+    await renderLoaded();
+    useManualClock();
+
+    const slider = screen.getByRole('slider', { name: 'Text column width' });
+    expect(slider).toHaveAttribute('aria-valuetext', 'Full width');
+    fireEvent.change(slider, { target: { value: '1543' } });
+    expect(slider).toHaveAttribute('aria-valuetext', '1543 px');
+    await advance(400);
+    expect(updateUserSettings).toHaveBeenLastCalledWith({ readerContentWidth: 1543 }, { keepalive: true });
+
+    fireEvent.change(slider, { target: { value: slider.max } });
+    await advance(400);
+    expect(updateUserSettings).toHaveBeenLastCalledWith({ readerContentWidth: 0 }, { keepalive: true });
+  });
+
   test('a rejected marker preference remains visibly unsaved and does not change applied appearance', async () => {
     await renderLoaded();
     useManualClock();

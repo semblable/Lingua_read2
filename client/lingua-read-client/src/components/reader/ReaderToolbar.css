@@ -24,6 +24,7 @@
 .reader-appearance-heading .btn { color: var(--font-color); font-size: 1.35rem; line-height: 1; text-decoration: none; }
 .reader-appearance-field { margin: 0 0 0.75rem; min-width: 0; }
 .reader-appearance-field legend { float: none; color: var(--font-color); font-size: 0.78rem; font-weight: 600; margin-bottom: 0.35rem; }
+.reader-appearance-field .reader-width-label { color: var(--font-color); font-size: 0.78rem; font-weight: 600; }
 .reader-appearance-field .btn-group { display: flex; }
 .reader-appearance-field .btn-group > .btn { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .reader-appearance-popover .btn:not(.btn-link) {

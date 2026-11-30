@@ -28,7 +28,7 @@ describe('reader utility controls', () => {
     const appearance = await screen.findByRole('dialog', { name: 'Reader appearance' });
     fireEvent.click(within(appearance).getByRole('button', { name: 'Increase text size' }));
     expect(props.setTextSize).toHaveBeenCalledWith(18);
-    fireEvent.click(within(appearance).getByRole('button', { name: 'Narrow' }));
+    fireEvent.change(within(appearance).getByRole('slider', { name: 'Text column width' }), { target: { value: '620' } });
     expect(props.setReaderContentWidth).toHaveBeenCalledWith(620);
     fireEvent.click(within(appearance).getByRole('button', { name: 'Set relaxed paragraph spacing' }));
     expect(props.handleParagraphSpacingChange).toHaveBeenCalledWith(1.6);

@@ -1,3 +1,11 @@
+export const MIN_READER_CONTENT_WIDTH = 520;
+export const MAX_READER_CONTENT_WIDTH = 2560;
+export const DEFAULT_READER_CONTENT_WIDTH = 740;
+export const FULL_READER_CONTENT_WIDTH = 0;
+
+export const readerContentMaxWidth = (width: number | null | undefined): string =>
+  width === FULL_READER_CONTENT_WIDTH ? '100%' : `${width ?? DEFAULT_READER_CONTENT_WIDTH}px`;
+
 // Shared by the synthetic settings preview and reader presentations.
 export const readerFontFamily = (font: string): string => {
   switch (font) {

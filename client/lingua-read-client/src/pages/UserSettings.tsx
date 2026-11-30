@@ -25,6 +25,7 @@ type AudioStorageInfo = {
   totalFiles?: number;
 };
 import AppearanceSettings from '../components/settings/AppearanceSettings';
+import { DEFAULT_READER_CONTENT_WIDTH } from '../utils/readerAppearance';
 import ReadingSettings from '../components/settings/ReadingSettings';
 import NavigationSettings from '../components/settings/NavigationSettings';
 import NewsFeedSettings from '../components/settings/NewsFeedSettings';
@@ -87,7 +88,7 @@ const EDITABLE_KEYS: readonly SettingKey[] = [
 const LOCAL_ONLY_KEYS: ReadonlySet<SettingKey> = new Set<SettingKey>(['minimalHome']);
 
 const NUMERIC_FIELDS: ReadonlySet<string> = new Set([
-  'textSize', 'readerContentWidth', 'leftPanelWidth', 'lineSpacing', 'autoTranslateWordStatus',
+  'textSize', 'leftPanelWidth', 'lineSpacing', 'autoTranslateWordStatus',
   'defaultLanguageId', 'discordWeeklyReportHourLocal', 'discordTimezoneOffsetMinutes',
   'newsArticlesPerFeedPerDay', 'newsDeleteUnreadAfterDays'
 ]);
@@ -163,7 +164,7 @@ const UserSettings = () => {
       textSize: 16,
       textFont: 'default',
       readingUiMode: 'classic',
-      readerContentWidth: 740,
+      readerContentWidth: DEFAULT_READER_CONTENT_WIDTH,
       readingDensity: 'balanced',
       showWordInfoPanel: true,
       readerParagraphIndent: true,
@@ -285,7 +286,7 @@ const UserSettings = () => {
           textSize: data.textSize || 16,
           textFont: data.textFont || 'default',
           readingUiMode: data.readingUiMode || 'classic',
-          readerContentWidth: data.readerContentWidth || 740,
+          readerContentWidth: data.readerContentWidth ?? DEFAULT_READER_CONTENT_WIDTH,
           readingDensity: data.readingDensity || 'balanced',
           showWordInfoPanel: data.showWordInfoPanel ?? true,
           readerParagraphIndent: data.readerParagraphIndent ?? true,
@@ -792,7 +793,8 @@ const UserSettings = () => {
                 <span className="settings-section-header-icon">{'\uD83C\uDFA8'}</span>
                 <span>Appearance</span>
               </div>
-              <AppearanceSettings settings={settings as Settings} handleChange={handleChange} />
+              <AppearanceSettings settings={settings as Settings} handleChange={handleChange}
+                setReaderContentWidth={width => setField('readerContentWidth', width, SAVE_DELAY_MS.slider)} />
             </div>
 
             {/* Reading */}

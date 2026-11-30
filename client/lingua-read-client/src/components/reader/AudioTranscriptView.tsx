@@ -4,6 +4,7 @@ import TranscriptLine, { TranscriptParagraph } from './TranscriptLine';
 import { groupTranscriptCues } from '../../utils/audioTranscript';
 import { useTranscriptAppearance } from '../../hooks/useTranscriptAppearance';
 import { getScrollBehavior } from '../../utils/motion';
+import { DEFAULT_READER_CONTENT_WIDTH, FULL_READER_CONTENT_WIDTH, readerContentMaxWidth } from '../../utils/readerAppearance';
 import type { Settings } from '../../contexts/SettingsContext';
 import type { SrtEntry } from '../../utils/srtParser';
 
@@ -58,7 +59,9 @@ const AudioTranscriptView = React.memo(({
     followAfterSwitchRef.current = currentSrtLineId;
   }, [layout, currentSrtLineId]);
   const paragraphListRef = useRef<ListImperativeAPI | null>(null);
-  const contentWidth = Math.min(globalSettings.readerContentWidth || 740, (listWidth || (isMobile ? 360 : 740)) - 32);
+  const availableWidth = (listWidth || (isMobile ? 360 : DEFAULT_READER_CONTENT_WIDTH)) - 32;
+  const preferredWidth = globalSettings.readerContentWidth ?? DEFAULT_READER_CONTENT_WIDTH;
+  const contentWidth = preferredWidth === FULL_READER_CONTENT_WIDTH ? availableWidth : Math.min(preferredWidth, availableWidth);
   const wideScript = /^(?:zh|ja)(?:[-_]|$)/iu.test(languageCode ?? '');
   // Aim for about six lines in flow mode, with a cap for unpunctuated speech.
   // Keep each timed cue intact even when an individual cue is unusually long.
@@ -73,7 +76,7 @@ const AudioTranscriptView = React.memo(({
   const fontStyle = getFontStyling(effectiveLineSpacing);
   const transcriptStyle = {
     ...fontStyle,
-    '--reader-content-max-width': `${globalSettings.readerContentWidth || 740}px`,
+    '--reader-content-max-width': readerContentMaxWidth(preferredWidth),
     '--audio-transcript-row-padding': globalSettings.readingDensity === 'compact' ? '0.08em 0.65rem'
       : globalSettings.readingDensity === 'spacious' ? '0.24em 0.9rem' : '0.16em 0.75rem',
     '--audio-transcript-row-gap': `${Math.round((globalSettings.paragraphSpacing ?? 1) * (layout === 'flow' ? 20 : 35)) / 100}em`

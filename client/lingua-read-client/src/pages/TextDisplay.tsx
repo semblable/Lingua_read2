@@ -68,7 +68,7 @@ import type { DisplayedWord } from '../types/displayedWord';
 import { isChineseSegmentationReady } from '../utils/chineseRuntime';
 import { isThaiSegmentationReady } from '../utils/thaiRuntime';
 import { getScrollBehavior } from '../utils/motion';
-import { readerFontFamily } from '../utils/readerAppearance';
+import { readerContentMaxWidth, readerFontFamily } from '../utils/readerAppearance';
 import { sentenceAtReaderOccurrence } from '../utils/readerOccurrenceContext';
 import { hasSentenceRange, includeSentenceReadRanges, mergeSentenceCoverage, type SentenceReadSegment,
   type SentenceSourceCoverage } from '../utils/sentenceProgress';
@@ -622,7 +622,7 @@ const TextDisplay = () => {
   }, [saveSettings]);
 
   const setReaderContentWidth = useCallback((nextValue: number) => {
-    saveSettings({ readerContentWidth: Math.max(520, Math.min(980, nextValue)) });
+    saveSettings({ readerContentWidth: nextValue });
   }, [saveSettings]);
 
   const setShowWordInfoPanel = useCallback((nextValue: boolean) => {
@@ -2797,7 +2797,7 @@ const TextDisplay = () => {
             >
               <div
                 className={`reader-main-surface-inner reader-main-surface-inner-${readingUiMode}`}
-                style={{ '--reader-content-max-width': `${globalSettings.readerContentWidth || 740}px` } as React.CSSProperties}
+                style={{ '--reader-content-max-width': readerContentMaxWidth(globalSettings.readerContentWidth) } as React.CSSProperties}
               >
                 {waitingForSubtitles ? subtitleNotice : isSentenceMode ? (
                   <SentenceModeView

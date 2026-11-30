@@ -3,6 +3,7 @@ import { Form, Row, Col } from 'react-bootstrap';
 import type { Settings } from '../../contexts/SettingsContext';
 import { THEME_OPTIONS } from '../../utils/theme';
 import { readerFontFamily } from '../../utils/readerAppearance';
+import ReaderWidthControl from '../reader/ReaderWidthControl';
 
 export type SettingsChangeHandler = (
   event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
@@ -11,9 +12,10 @@ export type SettingsChangeHandler = (
 interface AppearanceSettingsProps {
   settings: Settings;
   handleChange: SettingsChangeHandler;
+  setReaderContentWidth: (width: number) => void;
 }
 
-const AppearanceSettings = ({ settings, handleChange }: AppearanceSettingsProps) => {
+const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth }: AppearanceSettingsProps) => {
   return (
     <>
       <div className="settings-control-group">
@@ -112,14 +114,7 @@ const AppearanceSettings = ({ settings, handleChange }: AppearanceSettingsProps)
           </div>
         </Form.Group>
 
-        <Form.Group className="mb-3" controlId="readerContentWidth">
-          <Form.Label>Reader Text Width ({settings.readerContentWidth}px)</Form.Label>
-          <Form.Range name="readerContentWidth" min={520} max={980} step={20} value={settings.readerContentWidth} onChange={handleChange} />
-          <div className="d-flex justify-content-between">
-            <small className="text-muted">Narrow</small>
-            <small className="text-muted">Wide</small>
-          </div>
-        </Form.Group>
+        <ReaderWidthControl width={settings.readerContentWidth} onChange={setReaderContentWidth} />
       </div>
 
       <div className="settings-control-group">

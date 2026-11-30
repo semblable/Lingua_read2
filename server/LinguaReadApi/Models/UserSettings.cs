@@ -17,7 +17,7 @@ namespace LinguaReadApi.Models
         public string TextFont { get; set; } = "default"; // font family for reading
         [StringLength(20)]
         public string ReadingUiMode { get; set; } = "classic"; // classic, modern
-        public int ReaderContentWidth { get; set; } = 740; // max readable text column width in px
+        public int ReaderContentWidth { get; set; } = 740; // max text column width in px, or 0 to fill the reading area
         [StringLength(20)]
         public string ReadingDensity { get; set; } = "balanced"; // compact, balanced, spacious
         [Range(1.0, 3.0)]

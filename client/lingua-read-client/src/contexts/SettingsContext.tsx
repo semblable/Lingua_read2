@@ -1,6 +1,7 @@
 import { createContext } from 'react';
 import type { SrsExampleSentenceDisplay } from '../utils/api/settings';
 import { normalizeTheme, readCachedTheme } from '../utils/theme';
+import { DEFAULT_READER_CONTENT_WIDTH } from '../utils/readerAppearance';
 
 const DEFAULT_AI_PROVIDER = 'google';
 export const DISABLED_AI_PROVIDER = 'none';
@@ -134,7 +135,7 @@ const defaultSettings: Settings = {
   textSize: 16,
   textFont: 'default',
   readingUiMode: 'classic',
-  readerContentWidth: 740,
+  readerContentWidth: DEFAULT_READER_CONTENT_WIDTH,
   readingDensity: 'balanced',
   showWordInfoPanel: true,
   readerParagraphIndent: true,
@@ -251,7 +252,7 @@ export const mergeSettings = (
     textSize: d.textSize || base.textSize,
     textFont: d.textFont || base.textFont,
     readingUiMode: d.readingUiMode || base.readingUiMode,
-    readerContentWidth: d.readerContentWidth || base.readerContentWidth,
+    readerContentWidth: d.readerContentWidth ?? base.readerContentWidth,
     readingDensity: d.readingDensity || base.readingDensity,
     showWordInfoPanel: d.showWordInfoPanel ?? base.showWordInfoPanel,
     readerParagraphIndent: d.readerParagraphIndent ?? base.readerParagraphIndent,

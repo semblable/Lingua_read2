@@ -10,6 +10,7 @@ applyTheme('light');
 applyReaderStatusMarkers(true);
 createRoot(document.getElementById('root')!).render(
   <main className="container"><h1>Synthetic appearance settings</h1>
-    <AppearanceSettings settings={{ ...getInitialSettings(), readerStatusMarkersEnabled: true }} handleChange={() => {}} />
+    <AppearanceSettings settings={{ ...getInitialSettings(), readerStatusMarkersEnabled: true }}
+      handleChange={() => {}} setReaderContentWidth={() => {}} />
   </main>,
 );

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Button, ButtonGroup, Form, Overlay, Popover } from 'react-bootstrap';
 import { useTranscriptAppearance } from '../../hooks/useTranscriptAppearance';
 import type { SecondaryControlsProps } from './SecondaryControls';
+import ReaderWidthControl from './ReaderWidthControl';
 import './ReaderToolbar.css';
 
 export function TranscriptAppearanceFields() {
@@ -74,15 +75,9 @@ export default function ReaderAppearance({ isMobile, isAudioTranscript = false, 
                 disabled={settings.textSize >= 32} onClick={() => setTextSize(Math.min(32, settings.textSize + 2))}>A+</Button>
             </div>
           </fieldset>
-          <fieldset className="reader-appearance-field">
-            <legend>Text column width</legend>
-            <ButtonGroup size="sm" aria-label="Reader text width">
-              {([[620, 'Narrow'], [740, 'Medium'], [900, 'Wide']] as const).map(([value, label]) => <Button key={value}
-                variant="outline-secondary" aria-pressed={value === 620 ? settings.readerContentWidth <= 660
-                  : value === 900 ? settings.readerContentWidth >= 820 : settings.readerContentWidth > 660 && settings.readerContentWidth < 820}
-                onClick={() => setReaderContentWidth(value)}>{label}</Button>)}
-            </ButtonGroup>
-          </fieldset>
+          <div className="reader-appearance-field">
+            <ReaderWidthControl width={settings.readerContentWidth} onChange={setReaderContentWidth} />
+          </div>
           <fieldset className="reader-appearance-field">
             <legend>Line spacing</legend>
             <ButtonGroup size="sm" aria-label="Line spacing">

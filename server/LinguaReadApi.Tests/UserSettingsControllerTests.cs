@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.IO;
 using System.Net.Http;
 using System.Security.Claims;
@@ -138,9 +139,10 @@ public class UserSettingsControllerTests
     }
 
     [Theory]
-    [InlineData("justify", false)]
-    [InlineData("left", true)]
-    public async Task ReaderSettings_SurviveUnrelatedPatchesAndReload(string alignment, bool indent)
+    [InlineData("justify", false, 620)]
+    [InlineData("left", true, 1543)]
+    [InlineData("left", true, 0)]
+    public async Task ReaderSettings_SurviveUnrelatedPatchesAndReload(string alignment, bool indent, int width)
     {
         await using var context = CreateContext();
         var userId = Guid.NewGuid();
@@ -152,7 +154,7 @@ public class UserSettingsControllerTests
         {
             ReaderTextAlignment = alignment,
             ReaderParagraphIndent = indent,
-            ReaderContentWidth = 620,
+            ReaderContentWidth = width,
             ReadingDensity = "compact",
             ReadingUiMode = "modern",
             LineSpacing = 1.75,
@@ -164,12 +166,32 @@ public class UserSettingsControllerTests
         var reloaded = (await CreateController(context, userId).GetUserSettings()).Value!;
         Assert.Equal(alignment, reloaded.ReaderTextAlignment);
         Assert.Equal(indent, reloaded.ReaderParagraphIndent);
-        Assert.Equal(620, reloaded.ReaderContentWidth);
+        Assert.Equal(width, reloaded.ReaderContentWidth);
         Assert.Equal("compact", reloaded.ReadingDensity);
         Assert.Equal("modern", reloaded.ReadingUiMode);
         Assert.Equal(1.75, reloaded.LineSpacing);
         Assert.Equal(1.6, reloaded.ParagraphSpacing);
         Assert.Equal(20, reloaded.TextSize);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(519, false)]
+    [InlineData(520, true)]
+    [InlineData(1543, true)]
+    [InlineData(2560, true)]
+    [InlineData(2561, false)]
+    public void ReaderWidth_ValidatesUpdateRequest(int? width, bool isValid)
+    {
+        var dto = new UpdateUserSettingsDto { ReaderContentWidth = width };
+        var results = new List<ValidationResult>();
+        Assert.Equal(isValid, Validator.TryValidateObject(dto, new ValidationContext(dto), results, validateAllProperties: true));
+        if (!isValid)
+        {
+            Assert.Equal([nameof(dto.ReaderContentWidth)], Assert.Single(results).MemberNames);
+        }
     }
 
     [Theory]

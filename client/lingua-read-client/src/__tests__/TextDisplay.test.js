@@ -3068,6 +3068,8 @@ describe('TextDisplay', () => {
     { mobile: false, audio: true },
     { mobile: true, audio: true }
   ])('reader toolbar settings save and reload through the settings provider (mobile=$mobile, audio=$audio)', async ({ mobile, audio }) => {
+    const readerContentWidth = mobile ? 0 : 1543;
+    const maxWidth = mobile ? '100%' : `${readerContentWidth}px`;
     window.matchMedia = vi.fn(() => ({
       matches: mobile,
       addEventListener: vi.fn(),
@@ -3108,7 +3110,8 @@ describe('TextDisplay', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Justify', exact: true }));
       fireEvent.click(screen.getByRole('button', { name: 'Increase text size' }));
       if (!audio) fireEvent.click(screen.getByRole('switch', { name: 'Indent paragraphs' }));
-      fireEvent.click(within(screen.getByRole('group', { name: 'Reader text width' })).getByRole('button', { name: 'Narrow' }));
+      const widthSlider = screen.getByRole('slider', { name: 'Text column width' });
+      fireEvent.change(widthSlider, { target: { value: mobile ? widthSlider.max : String(readerContentWidth) } });
       fireEvent.click(screen.getByText('Advanced layout'));
       fireEvent.click(within(screen.getByRole('group', { name: 'Reading density' })).getByRole('button', { name: 'Compact' }));
       fireEvent.click(screen.getByLabelText('Set line spacing to 1.75'));
@@ -3116,20 +3119,21 @@ describe('TextDisplay', () => {
       expect(textContent).toHaveClass('reader-align-justify');
       if (!audio) expect(textContent).toHaveClass('reader-indent-off');
       expect(textContent).toHaveStyle({ fontSize: '18px' });
+      const widthContainer = audio ? textContent : textContent.closest('.reader-main-surface-inner');
+      expect(widthContainer.style.getPropertyValue('--reader-content-max-width')).toBe(maxWidth);
       if (audio) {
-        expect(textContent.style.getPropertyValue('--reader-content-max-width')).toBe('620px');
         expect(textContent.style.getPropertyValue('--audio-transcript-row-padding')).toBe('0.08em 0.65rem');
         expect(textContent.style.getPropertyValue('--audio-transcript-row-gap')).toBe('0.56em');
         expect(screen.queryByRole('switch', { name: 'Indent paragraphs' })).not.toBeInTheDocument();
       }
       expect(JSON.parse(localStorage.getItem('cachedSettings'))).toEqual(expect.objectContaining({
         readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, readerParagraphIndent: audio,
-        readerContentWidth: 620, readingDensity: 'compact'
+        readerContentWidth, readingDensity: 'compact'
       }));
       await act(async () => { vi.advanceTimersByTime(500); });
       expect(serverSettings).toEqual(expect.objectContaining({
         readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, readerParagraphIndent: audio,
-        readerContentWidth: 620, readingDensity: 'compact',
+        readerContentWidth, readingDensity: 'compact',
         lineSpacing: 1.75, paragraphSpacing: 1.6
       }));
       first.unmount();
@@ -3143,8 +3147,9 @@ describe('TextDisplay', () => {
           expect(reloadedText).toHaveClass('reader-align-justify');
           if (!audio) expect(reloadedText).toHaveClass('reader-indent-off');
           expect(reloadedText).toHaveStyle({ fontSize: '18px' });
+          const reloadedWidthContainer = audio ? reloadedText : reloadedText.closest('.reader-main-surface-inner');
+          expect(reloadedWidthContainer.style.getPropertyValue('--reader-content-max-width')).toBe(maxWidth);
           if (audio) {
-            expect(reloadedText.style.getPropertyValue('--reader-content-max-width')).toBe('620px');
             expect(reloadedText.style.getPropertyValue('--audio-transcript-row-padding')).toBe('0.08em 0.65rem');
           }
         });

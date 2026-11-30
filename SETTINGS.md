@@ -147,7 +147,7 @@ Tailor the look, theme, size, and layout of the reader.
 | `TextSize` | `16` | Positive integers (px) | Base font size for reading lessons. |
 | `TextFont` | `"default"` | Font-family string | Font family for text rendering (supports browser overrides). |
 | `ReadingUiMode` | `"classic"` | `"classic"`, `"modern"` | Layout structure for reading interface. |
-| `ReaderContentWidth` | `740` | Pixels | The maximum width (in pixels) of the text container to maintain readability. |
+| `ReaderContentWidth` | `740` | Pixels | Text column width from 520 to 2560 pixels. A value of `0` (Full width) fills the available reading area. |
 | `ReadingDensity` | `"balanced"` | `"compact"`, `"balanced"`, `"spacious"` | Block padding and sentence grouping, independent of font size and line spacing. Available under **Aa → Advanced layout**. |
 | `LineSpacing` | `1.5` | `1.0` to `3.0` | Line-height multiplier for desktop/mobile reading, sentence mode, and audio transcripts. |
 | `ParagraphSpacing` | `1.0` | `0.2` to `3.0` (em) | Gap between paragraphs; **Aa** offers Tight (0.6), Normal (1.0) and Relaxed (1.6). |

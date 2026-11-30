@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using System;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Security.Claims;
 using System.Text;
@@ -238,12 +239,7 @@ namespace LinguaReadApi.Controllers
                     settings.ReadingUiMode = normalizedReadingUiMode;
                 }
             }
-            if (updateDto.ReaderContentWidth.HasValue &&
-                updateDto.ReaderContentWidth.Value >= 520 &&
-                updateDto.ReaderContentWidth.Value <= 980)
-            {
-                settings.ReaderContentWidth = updateDto.ReaderContentWidth.Value;
-            }
+            settings.ReaderContentWidth = updateDto.ReaderContentWidth ?? settings.ReaderContentWidth;
             if (!string.IsNullOrWhiteSpace(updateDto.ReadingDensity))
             {
                 var normalizedReadingDensity = updateDto.ReadingDensity.Trim().ToLowerInvariant();
@@ -1077,7 +1073,7 @@ namespace LinguaReadApi.Controllers
         public string SrsLeechAction { get; set; } = "tag";
     }
 
-    public class UpdateUserSettingsDto
+    public class UpdateUserSettingsDto : IValidatableObject
     {
         public string? Theme { get; set; }
         
@@ -1087,7 +1083,6 @@ namespace LinguaReadApi.Controllers
         public string? TextFont { get; set; }
         [StringLength(20)]
         public string? ReadingUiMode { get; set; }
-        [Range(520, 980)]
         public int? ReaderContentWidth { get; set; }
         [StringLength(20)]
         public string? ReadingDensity { get; set; }
@@ -1274,6 +1269,16 @@ namespace LinguaReadApi.Controllers
 
         [StringLength(20)]
         public string? SrsLeechAction { get; set; }
+
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            if (ReaderContentWidth is int width && width is not (0 or >= 520 and <= 2560))
+            {
+                yield return new ValidationResult(
+                    "Use 0 for Full width or a value from 520 to 2560 pixels.",
+                    [nameof(ReaderContentWidth)]);
+            }
+        }
     }
 
     public class UpdateAudiobookProgressDto

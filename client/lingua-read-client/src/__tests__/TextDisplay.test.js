@@ -7,6 +7,7 @@ import TextDisplay from '../pages/TextDisplay';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { SettingsProvider } from '../contexts/SettingsProvider';
 import { notifyOfflineEvent } from '../utils/offline/events';
+import { clearLanguageVocabularyCache } from '../utils/readerLanguageVocabularyCache';
 import {
   getBookmarkedSentences,
   getLastBookmarkedSentence,
@@ -281,6 +282,7 @@ describe('TextDisplay', () => {
   });
 
   beforeEach(() => {
+    clearLanguageVocabularyCache();
     localStorage.removeItem('linguaReadAudioTranscriptLayout');
     localStorage.removeItem('linguaReadAudioTranscriptAlignment');
     const initialSelection = window.getSelection?.();
@@ -5031,5 +5033,257 @@ describe('TextDisplay', () => {
       );
     });
     expect(translateSelectionWithContext).not.toHaveBeenCalled();
+  });
+
+  test('non-Portuguese chapter switch reuses cached language vocabulary on 304 without parsing JSON', async () => {
+    getText
+      .mockResolvedValueOnce({
+        textId: 1, title: 'Capítulo 1', content: 'Hola amigo.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      })
+      .mockResolvedValueOnce({
+        textId: 2, title: 'Capítulo 2', content: 'Adiós amigo.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      });
+    getLanguage.mockResolvedValue({ languageId: 2, code: 'ES', name: 'Spanish' });
+
+    const jsonSpy2 = vi.fn(async () => []);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: '"words-v1-es-1"' }),
+        json: async () => [
+          { wordId: 11, term: 'hola', status: 5, translation: 'hello' },
+          { wordId: 12, term: 'amigo', status: 3, translation: 'friend' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 304,
+        headers: new Headers({ ETag: '"words-v1-es-1"' }),
+        json: jsonSpy2,
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+
+    expect(await screen.findByText('Hola')).toHaveClass('word-status-5');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'http://test.local/words/language/2?skipSort=true',
+      expect.objectContaining({
+        headers: expect.not.objectContaining({ 'If-None-Match': expect.anything() }),
+      })
+    );
+
+    await act(async () => { await router.navigate('/texts/2'); });
+
+    await screen.findByText('Adiós');
+    await waitFor(() => expect(screen.getByText('amigo')).toHaveClass('word-status-3'));
+    expect(screen.getByText('Adiós')).toHaveClass('word-status-0');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'http://test.local/words/language/2?skipSort=true',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'If-None-Match': '"words-v1-es-1"' }),
+      })
+    );
+    expect(jsonSpy2).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Auto ?' })).toBeEnabled();
+    expect(getAllKnownButton()).toBeEnabled();
+  });
+
+  test('non-Portuguese chapter switch updates state and caches new ETag on 200', async () => {
+    getText
+      .mockResolvedValueOnce({
+        textId: 1, title: 'Ch 1', content: 'Hola mundo.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      })
+      .mockResolvedValueOnce({
+        textId: 2, title: 'Ch 2', content: 'Hola mundo.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      })
+      .mockResolvedValueOnce({
+        textId: 3, title: 'Ch 3', content: 'Hola mundo.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      });
+    getLanguage.mockResolvedValue({ languageId: 2, code: 'ES', name: 'Spanish' });
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: '"words-v1-es-1"' }),
+        json: async () => [{ wordId: 11, term: 'hola', status: 2, translation: 'hi' }],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: '"words-v1-es-2"' }),
+        json: async () => [
+          { wordId: 11, term: 'hola', status: 5, translation: 'hello' },
+          { wordId: 12, term: 'mundo', status: 4, translation: 'world' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 304,
+        headers: new Headers({ ETag: '"words-v1-es-2"' }),
+        json: async () => [],
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    expect(await screen.findByText('Hola')).toHaveClass('word-status-2');
+
+    await act(async () => { await router.navigate('/texts/2'); });
+    await waitFor(() => expect(screen.getByText('mundo')).toHaveClass('word-status-4'));
+    expect(screen.getByText('Hola')).toHaveClass('word-status-5');
+
+    await act(async () => { await router.navigate('/texts/3'); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      'http://test.local/words/language/2?skipSort=true',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'If-None-Match': '"words-v1-es-2"' }),
+      })
+    );
+  });
+
+  test('401 on language vocabulary load clears cache and triggers handleUnauthorized', async () => {
+    getText
+      .mockResolvedValueOnce({
+        textId: 1, title: 'Ch 1', content: 'Hola.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      })
+      .mockResolvedValueOnce({
+        textId: 2, title: 'Ch 2', content: 'Hola.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      })
+      .mockResolvedValueOnce({
+        textId: 3, title: 'Ch 3', content: 'Hola.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      });
+    getLanguage.mockResolvedValue({ languageId: 2, code: 'ES', name: 'Spanish' });
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: '"words-v1-es-auth"' }),
+        json: async () => [{ wordId: 11, term: 'hola', status: 5 }],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        headers: new Headers(),
+        json: async () => [],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: '"words-v1-es-new"' }),
+        json: async () => [{ wordId: 11, term: 'hola', status: 3 }],
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    expect(await screen.findByText('Hola')).toHaveClass('word-status-5');
+
+    await act(async () => { await router.navigate('/texts/2'); });
+    await waitFor(() => expect(handleUnauthorized).toHaveBeenCalledTimes(1));
+
+    await act(async () => { await router.navigate('/texts/3'); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      'http://test.local/words/language/2?skipSort=true',
+      expect.objectContaining({
+        headers: expect.not.objectContaining({ 'If-None-Match': expect.anything() }),
+      })
+    );
+  });
+
+  test('session-ended event clears language vocabulary cache across chapter opens', async () => {
+    getText
+      .mockResolvedValueOnce({
+        textId: 1, title: 'Ch 1', content: 'Hola.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      })
+      .mockResolvedValueOnce({
+        textId: 2, title: 'Ch 2', content: 'Hola.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      });
+    getLanguage.mockResolvedValue({ languageId: 2, code: 'ES', name: 'Spanish' });
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: '"words-v1-es-session"' }),
+        json: async () => [{ wordId: 11, term: 'hola', status: 5 }],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: '"words-v1-es-session2"' }),
+        json: async () => [{ wordId: 11, term: 'hola', status: 2 }],
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    expect(await screen.findByText('Hola')).toHaveClass('word-status-5');
+
+    await act(async () => { notifyOfflineEvent('session-ended'); });
+    await act(async () => { await router.navigate('/texts/2'); });
+
+    expect(await screen.findByText('Hola')).toHaveClass('word-status-2');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'http://test.local/words/language/2?skipSort=true',
+      expect.objectContaining({
+        headers: expect.not.objectContaining({ 'If-None-Match': expect.anything() }),
+      })
+    );
+  });
+
+  test('works seamlessly when language vocabulary response has no ETag header', async () => {
+    getText
+      .mockResolvedValueOnce({
+        textId: 1, title: 'Ch 1', content: 'Hola.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      })
+      .mockResolvedValueOnce({
+        textId: 2, title: 'Ch 2', content: 'Hola.',
+        languageId: 2, languageCode: 'ES', languageName: 'Spanish', isAudioLesson: false, words: [],
+      });
+    getLanguage.mockResolvedValue({ languageId: 2, code: 'ES', name: 'Spanish' });
+
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [{ wordId: 11, term: 'hola', status: 4 }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    expect(await screen.findByText('Hola')).toHaveClass('word-status-4');
+
+    await act(async () => { await router.navigate('/texts/2'); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'http://test.local/words/language/2?skipSort=true',
+      expect.objectContaining({
+        headers: expect.not.objectContaining({ 'If-None-Match': expect.anything() }),
+      })
+    );
   });
 });

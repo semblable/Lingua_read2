@@ -65,6 +65,11 @@ import SentenceModeView from '../components/reader/SentenceModeView';
 import ErrorBoundary from '../components/ErrorBoundary';
 // Imported from the module itself: tests mock '../utils/api' with a fixed list of calls.
 import { mergeSavedWords, type AddTermsBatchResult, type Word } from '../utils/api/words';
+import {
+  clearLanguageVocabularyCache,
+  getCachedLanguageVocabulary,
+  setCachedLanguageVocabulary,
+} from '../utils/readerLanguageVocabularyCache';
 import type { Language } from '../utils/api/languages';
 import type { DisplayedWord } from '../types/displayedWord';
 import { isChineseSegmentationReady } from '../utils/chineseRuntime';
@@ -766,9 +771,9 @@ const TextDisplay = () => {
       shouldApply() && offlineSessionRevision() === session && !controller.signal.aborted;
     const readOwner = wordStatusReconciliationRef.current;
     const readVersion = readOwner.version();
-    const request = (path: string) => fetch(API_URL + path, {
+    const request = (path: string, extraHeaders?: Record<string, string>) => fetch(API_URL + path, {
       credentials: 'include',
-      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...extraHeaders },
       signal: controller.signal
     });
     let unauthorized = false;
@@ -787,6 +792,7 @@ const TextDisplay = () => {
           /* The legacy URL may still be cached when this request cannot reach the server. */
         }
         if (response?.status === 401) {
+          clearLanguageVocabularyCache();
           unauthorized = true;
           if (isStillActive()) handleUnauthorized();
           return;
@@ -808,16 +814,32 @@ const TextDisplay = () => {
       }
       if (!isStillActive()) return;
       if (!vocabulary) {
-        const response = await request(languageUrl);
+        const cached = getCachedLanguageVocabulary(chapter.languageId, session);
+        const response = await request(
+          languageUrl,
+          cached?.etag ? { 'If-None-Match': cached.etag } : undefined
+        );
         if (response.status === 401) {
+          clearLanguageVocabularyCache();
           unauthorized = true;
           if (isStillActive()) handleUnauthorized();
           return;
         }
-        if (!response.ok) throw new Error('Failed to fetch reader vocabulary');
-        const parsed: unknown = await response.json();
-        if (!Array.isArray(parsed)) throw new Error('Invalid reader vocabulary payload');
-        vocabulary = parsed as Word[];
+        const responseEtag = response.headers?.get?.('etag')?.trim();
+        if (response.status === 304 && cached) {
+          vocabulary = cached.words;
+          if (responseEtag && isStillActive()) {
+            setCachedLanguageVocabulary(chapter.languageId, responseEtag, cached.words, session);
+          }
+        } else {
+          if (!response.ok) throw new Error('Failed to fetch reader vocabulary');
+          const parsed: unknown = await response.json();
+          if (!Array.isArray(parsed)) throw new Error('Invalid reader vocabulary payload');
+          vocabulary = parsed as Word[];
+          if (responseEtag && isStillActive()) {
+            setCachedLanguageVocabulary(chapter.languageId, responseEtag, vocabulary, session);
+          }
+        }
       }
       if (!isStillActive()) return;
       setWords(current => {

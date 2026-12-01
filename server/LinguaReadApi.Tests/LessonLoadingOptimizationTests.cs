@@ -748,4 +748,120 @@ public class LessonLoadingOptimizationTests
         Assert.Equal("café", Assert.Single(updated.Words).Term);
         Assert.NotEqual(etag1, second.Response.Headers.ETag.ToString());
     }
+
+    [Fact]
+    public async Task GetWordsByLanguage_EmitsETagSupports304_AndIsolatesUsersAndSorts()
+    {
+        await using var context = CreateContext();
+        var user1 = Guid.NewGuid();
+        var user2 = Guid.NewGuid();
+        SeedUserAndLanguage(context, user1);
+        context.Users.Add(new User { Id = user2, UserName = "second" });
+        SeedWords(context, user1);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateWordsController(context, user1);
+        var list = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await first.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal(3, list.Count);
+        Assert.Equal("private, no-cache", first.Response.Headers.CacheControl.ToString());
+        var etag = first.Response.Headers.ETag.ToString();
+
+        foreach (var header in new[] { etag, "*", $"\"x\", W/{etag}" })
+        {
+            var cached = CreateWordsController(context, user1);
+            cached.Request.Headers.IfNoneMatch = header;
+            var res = Assert.IsType<StatusCodeResult>((await cached.GetWordsByLanguage(1, skipSort: true)).Result);
+            Assert.Equal(304, res.StatusCode);
+            Assert.Equal(etag, cached.Response.Headers.ETag.ToString());
+        }
+
+        // Rejects lowercase weak ETag.
+        var lowerWeak = CreateWordsController(context, user1);
+        lowerWeak.Request.Headers.IfNoneMatch = $"w/{etag}";
+        Assert.Equal(3, Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await lowerWeak.GetWordsByLanguage(1, skipSort: true)).Value!.Count());
+
+        // Distinct user and distinct sort key yield different ETags.
+        var sorted = CreateWordsController(context, user1);
+        sorted.Request.Headers.IfNoneMatch = etag;
+        Assert.Equal(3, Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await sorted.GetWordsByLanguage(1, sortBy: "term_desc")).Value!.Count());
+        Assert.NotEqual(etag, sorted.Response.Headers.ETag.ToString());
+
+        var otherUserEmpty = CreateWordsController(context, user2);
+        Assert.Empty(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await otherUserEmpty.GetWordsByLanguage(1, skipSort: true)).Value!);
+        var emptyOtherEtag = otherUserEmpty.Response.Headers.ETag.ToString();
+        var otherUserCached = CreateWordsController(context, user2);
+        otherUserCached.Request.Headers.IfNoneMatch = emptyOtherEtag;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await otherUserCached.GetWordsByLanguage(1, skipSort: true)).Result).StatusCode);
+
+        // Filtered queries return no-store and omit ETag.
+        var filtered = CreateWordsController(context, user1);
+        filtered.Request.Headers.IfNoneMatch = "*";
+        var filteredItems = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await filtered.GetWordsByLanguage(1, status: "3", skipSort: true)).Value!.ToList();
+        Assert.Single(filteredItems);
+        Assert.Equal("private, no-store", filtered.Response.Headers.CacheControl.ToString());
+        Assert.False(filtered.Response.Headers.ContainsKey("ETag"));
+    }
+
+    [Fact]
+    public async Task GetWordsByLanguage_InvalidatesETagOnWordStatusTranslationTermLengthAddAndDelete()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserAndLanguage(context, userId);
+        context.Words.Add(new Word { WordId = 20, UserId = userId, LanguageId = 1, Term = "cafe\u0301", Status = 2 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateWordsController(context, userId);
+        Assert.Single(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await first.GetWordsByLanguage(1, skipSort: true)).Value!);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        var word = await context.Words.SingleAsync(w => w.WordId == 20);
+        word.Status = 4;
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var second = CreateWordsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag1;
+        Assert.Equal(4, Assert.Single(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await second.GetWordsByLanguage(1, skipSort: true)).Value!).Status);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        context.WordTranslations.Add(new WordTranslation { WordId = 20, Translation = "coffee" });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var third = CreateWordsController(context, userId);
+        third.Request.Headers.IfNoneMatch = etag2;
+        Assert.Equal("coffee", Assert.Single(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await third.GetWordsByLanguage(1, skipSort: true)).Value!).Translation);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        var w2 = await context.Words.SingleAsync(w => w.WordId == 20);
+        w2.Term = "café";
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var fourth = CreateWordsController(context, userId);
+        fourth.Request.Headers.IfNoneMatch = etag3;
+        Assert.Equal("café", Assert.Single(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await fourth.GetWordsByLanguage(1, skipSort: true)).Value!).Term);
+        var etag4 = fourth.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag3, etag4);
+
+        var added = new Word { WordId = 21, UserId = userId, LanguageId = 1, Term = "agua", Status = 1 };
+        context.Words.Add(added);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var fifth = CreateWordsController(context, userId);
+        fifth.Request.Headers.IfNoneMatch = etag4;
+        Assert.Equal(2, Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await fifth.GetWordsByLanguage(1, skipSort: true)).Value!.Count());
+        var etag5 = fifth.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag4, etag5);
+
+        context.Words.Remove(await context.Words.SingleAsync(w => w.WordId == 21));
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var sixth = CreateWordsController(context, userId);
+        sixth.Request.Headers.IfNoneMatch = etag5;
+        Assert.Single(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await sixth.GetWordsByLanguage(1, skipSort: true)).Value!);
+        Assert.NotEqual(etag5, sixth.Response.Headers.ETag.ToString());
+    }
 }

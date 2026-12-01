@@ -656,6 +656,210 @@ public class PostgresStudyActivityTests
     }
 
     [PostgresStudyFact]
+    public async Task GetWordsByLanguage_EmitsETagAndCacheControl_AndSupportsSingleScan304()
+    {
+        await using var db = await Database.Create();
+        await using var setup = db.Context();
+        setup.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "two", Status = 2 });
+        setup.WordTranslations.Add(new WordTranslation { WordId = 1, Translation = "uno" });
+        await setup.SaveChangesAsync();
+
+        var commands = new TextDetailCommandCapture();
+        await using var reader = db.Context(commands);
+
+        var first = Words(reader);
+        var list = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await first.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal(2, list.Count);
+        Assert.Equal("uno", list.Single(w => w.WordId == 1).Translation);
+        Assert.Equal("", list.Single(w => w.WordId == 2).Translation);
+        Assert.Equal("private, no-cache", first.Response.Headers.CacheControl.ToString());
+        var etag = first.Response.Headers.ETag.ToString();
+        Assert.StartsWith("\"words-v1-", etag);
+
+        var firstSql = Assert.Single(commands.Items).Sql;
+        Assert.Contains("FROM \"Words\"", firstSql);
+        Assert.DoesNotContain("ORDER BY", firstSql);
+
+        foreach (var header in new[] { etag, "*", $"\"other\", W/{etag}" })
+        {
+            commands.Items.Clear();
+            var cached = Words(reader);
+            cached.Request.Headers.IfNoneMatch = header;
+            var result = Assert.IsType<StatusCodeResult>((await cached.GetWordsByLanguage(1, skipSort: true)).Result);
+            Assert.Equal(304, result.StatusCode);
+            Assert.Equal(etag, cached.Response.Headers.ETag.ToString());
+            Assert.Equal("private, no-cache", cached.Response.Headers.CacheControl.ToString());
+
+            var watermarkSql = Assert.Single(commands.Items).Sql;
+            Assert.Single(Regex.Matches(watermarkSql, "\"Words\""));
+            Assert.Single(Regex.Matches(watermarkSql, "\"WordTranslations\""));
+            Assert.DoesNotContain("ORDER BY", watermarkSql);
+        }
+
+        // Unquoted and lowercase weak tags do not trigger 304 and skip the watermark aggregate.
+        foreach (var invalidHeader in new[] { etag.Trim('"'), $"w/{etag}" })
+        {
+            commands.Items.Clear();
+            var miss = Words(reader);
+            miss.Request.Headers.IfNoneMatch = invalidHeader;
+            var missList = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await miss.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+            Assert.Equal(2, missList.Count);
+            Assert.Single(commands.Items);
+            Assert.DoesNotContain("count(*)", commands.Items[0].Sql, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Sort parameters yield distinct ETags and filtered queries bypass ETag with no-store.
+        var sorted = Words(reader);
+        sorted.Request.Headers.IfNoneMatch = etag;
+        var sortedList = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await sorted.GetWordsByLanguage(1, sortBy: "term_desc")).Value!.ToList();
+        Assert.Equal(new[] { "two", "one" }, sortedList.Select(w => w.Term).ToArray());
+        Assert.NotEqual(etag, sorted.Response.Headers.ETag.ToString());
+
+        commands.Items.Clear();
+        var filtered = Words(reader);
+        filtered.Request.Headers.IfNoneMatch = "*";
+        var filteredList = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await filtered.GetWordsByLanguage(1, status: "2", skipSort: true)).Value!.ToList();
+        Assert.Single(filteredList);
+        Assert.Equal("private, no-store", filtered.Response.Headers.CacheControl.ToString());
+        Assert.False(filtered.Response.Headers.ContainsKey("ETag"));
+        Assert.Single(commands.Items);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetWordsByLanguage_InvalidatesETagOnAddStatusTranslationTermLengthAndDelete()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        await using var reader = db.Context();
+
+        async Task<string> ReadAndAssertMissAsync(string? staleEtag, Action<List<WordResponseDto>>? check = null)
+        {
+            var c = Words(reader);
+            if (staleEtag != null) c.Request.Headers.IfNoneMatch = staleEtag;
+            var items = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await c.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+            check?.Invoke(items);
+            return c.Response.Headers.ETag.ToString();
+        }
+
+        var etag1 = await ReadAndAssertMissAsync(null, items => Assert.Single(items));
+
+        // 1. Add word -> new ETag
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "cafe\u0301", Status = 2 });
+        await writer.SaveChangesAsync();
+        var etag2 = await ReadAndAssertMissAsync(etag1, items => Assert.Equal(2, items.Count));
+        Assert.NotEqual(etag1, etag2);
+
+        // 2. Status change 2 -> 3
+        var word2 = await writer.Words.SingleAsync(w => w.WordId == 2);
+        word2.Status = 3;
+        word2.LastStatusEditedAt = DateTime.UtcNow;
+        await writer.SaveChangesAsync();
+        var etag3 = await ReadAndAssertMissAsync(etag2, items => Assert.Equal(3, items.Single(w => w.WordId == 2).Status));
+        Assert.NotEqual(etag2, etag3);
+
+        // 3. Add translation, same-length edit, and clear translation
+        writer.WordTranslations.Add(new WordTranslation { WordId = 2, Translation = "warm" });
+        await writer.SaveChangesAsync();
+        var etag4 = await ReadAndAssertMissAsync(etag3, items => Assert.Equal("warm", items.Single(w => w.WordId == 2).Translation));
+        Assert.NotEqual(etag3, etag4);
+
+        var t2 = await writer.WordTranslations.SingleAsync(t => t.WordId == 2);
+        t2.Translation = "cool"; // Same length as "warm".
+        t2.UpdatedAt = DateTime.UtcNow.AddSeconds(1);
+        await writer.SaveChangesAsync();
+        var etag5 = await ReadAndAssertMissAsync(etag4, items => Assert.Equal("cool", items.Single(w => w.WordId == 2).Translation));
+        Assert.NotEqual(etag4, etag5);
+
+        writer.WordTranslations.Remove(t2);
+        await writer.SaveChangesAsync();
+        var etag6 = await ReadAndAssertMissAsync(etag5, items => Assert.Equal("", items.Single(w => w.WordId == 2).Translation));
+        Assert.NotEqual(etag5, etag6);
+
+        // 4. Term length change without timestamp bump
+        word2.Term = "café";
+        await writer.SaveChangesAsync();
+        var etag7 = await ReadAndAssertMissAsync(etag6, items => Assert.Equal("café", items.Single(w => w.WordId == 2).Term));
+        Assert.NotEqual(etag6, etag7);
+
+        // 5. Delete word -> new ETag
+        writer.Words.Remove(word2);
+        await writer.SaveChangesAsync();
+        var etag8 = await ReadAndAssertMissAsync(etag7, items => Assert.Single(items));
+        Assert.NotEqual(etag7, etag8);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetWordsByLanguage_EmptyNonBmpEmojiUserIsolationAndRepeatableReadFallthroughWorkOnPostgres()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.Languages.Add(new Language { LanguageId = 2, Code = "es", Name = "Spanish" });
+        var otherUser = Guid.NewGuid();
+        writer.Users.Add(new User { Id = otherUser, UserName = "other synthetic reader" });
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "😀", Status = 2 });
+        writer.WordTranslations.Add(new WordTranslation { WordId = 2, Translation = "😀 smile" });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+
+        // Empty language 2 produces matching 200/304 ETags, distinct across users.
+        var emptyFirst = Words(reader);
+        Assert.Empty(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await emptyFirst.GetWordsByLanguage(2, skipSort: true)).Value!);
+        var emptyEtag = emptyFirst.Response.Headers.ETag.ToString();
+
+        var emptySecond = Words(reader);
+        emptySecond.Request.Headers.IfNoneMatch = emptyEtag;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await emptySecond.GetWordsByLanguage(2, skipSort: true)).Result).StatusCode);
+
+        var otherUserWords = Words(reader, otherUser);
+        Assert.Empty(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await otherUserWords.GetWordsByLanguage(2, skipSort: true)).Value!);
+        Assert.NotEqual(emptyEtag, otherUserWords.Response.Headers.ETag.ToString());
+
+        // Non-BMP emoji term & translation match identically across 200 and 304 on PostgreSQL.
+        var emojiFirst = Words(reader);
+        Assert.Equal(2, Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await emojiFirst.GetWordsByLanguage(1, skipSort: true)).Value!.Count());
+        var emojiEtag = emojiFirst.Response.Headers.ETag.ToString();
+
+        var emojiSecond = Words(reader);
+        emojiSecond.Request.Headers.IfNoneMatch = emojiEtag;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await emojiSecond.GetWordsByLanguage(1, skipSort: true)).Result).StatusCode);
+        Assert.Equal(emojiEtag, emojiSecond.Response.Headers.ETag.ToString());
+
+        // Stale v1 prefix fallthrough shares one RepeatableRead transaction across watermark + row read.
+        var lastDash = emojiEtag.LastIndexOf('-');
+        var stalePrefixEtag = string.Concat(emojiEtag.AsSpan(0, lastDash + 1), "0000000000000000\"");
+
+        var commands = new TextDetailCommandCapture(onReaderCall: async (index, _, ct) =>
+        {
+            if (index == 2)
+            {
+                var target = await writer.Words.SingleAsync(w => w.WordId == 1, ct);
+                target.Status = 4;
+                target.LastStatusEditedAt = DateTime.UtcNow;
+                await writer.SaveChangesAsync(ct);
+            }
+        });
+        await using var isolatedReader = db.Context(commands);
+        var fallthrough = Words(isolatedReader);
+        fallthrough.Request.Headers.IfNoneMatch = stalePrefixEtag;
+        var snapshotWords = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await fallthrough.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+
+        Assert.Equal(5, snapshotWords.Single(w => w.WordId == 1).Status);
+        Assert.Equal(2, commands.Items.Count);
+        Assert.NotNull(commands.Items[0].TransactionId);
+        Assert.Equal(commands.Items[0].TransactionId, commands.Items[1].TransactionId);
+        Assert.Equal(IsolationLevel.RepeatableRead, commands.Items[0].Isolation);
+        Assert.Single(Regex.Matches(commands.Items[0].Sql, "\"Words\""));
+        Assert.DoesNotContain("count(*)", commands.Items[1].Sql, StringComparison.OrdinalIgnoreCase);
+
+        // Following request sees the committed status=4 mutation.
+        var next = Words(reader);
+        next.Request.Headers.IfNoneMatch = fallthrough.Response.Headers.ETag.ToString();
+        var afterCommit = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await next.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal(4, afterCommit.Single(w => w.WordId == 1).Status);
+    }
+
+    [PostgresStudyFact]
     public async Task LibraryContents_ProjectsFractionalPracticeCounts_AndScopesFolderAndOwner()
     {
         await using var db = await Database.Create();
@@ -1383,6 +1587,16 @@ public class PostgresStudyActivityTests
     private static TextsController Texts(AppDbContext c, IServiceProvider provider) => new(c, NullLogger<TextsController>.Instance,
             new UserActivityService(c, NullLogger<UserActivityService>.Instance), new WordLinkingChannel(),
             new StatsRecomputeService(provider, NullLogger<StatsRecomputeService>.Instance, new MigrationSignal())) { ControllerContext = Identity };
+    private static WordsController Words(AppDbContext c, Guid? userId = null) => new(c, NullLogger<WordsController>.Instance)
+    {
+        ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, (userId ?? UserId).ToString())], "test"))
+            }
+        }
+    };
     private static string Connection()
     {
         var value = Environment.GetEnvironmentVariable("LINGUA_STUDY_TEST_POSTGRES")!;
@@ -1447,14 +1661,19 @@ public class PostgresStudyActivityTests
     private sealed record TextDetailCommand(string Sql, Guid? TransactionId, IsolationLevel? Isolation);
 
     private sealed class TextDetailCommandCapture(
-        Func<CancellationToken, Task>? beforeFirstWordQuery = null) : DbCommandInterceptor
+        Func<CancellationToken, Task>? beforeFirstWordQuery = null,
+        Func<int, DbCommand, CancellationToken, Task>? onReaderCall = null) : DbCommandInterceptor
     {
         public List<TextDetailCommand> Items { get; } = new();
         private bool _wordQuerySeen;
+        private int _readerCount;
 
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
+            var callIndex = ++_readerCount;
+            if (onReaderCall != null)
+                await onReaderCall(callIndex, command, cancellationToken);
             Capture(command, eventData);
             if (beforeFirstWordQuery != null && !_wordQuerySeen && command.CommandText.Contains("FROM \"TextWords\"", StringComparison.Ordinal))
             {

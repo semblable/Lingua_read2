@@ -201,7 +201,7 @@ namespace LinguaReadApi.Controllers
                 return default;
 
             // A source edit can change the study revision without bumping StatsUpdatedAt.
-            var modified = ToUtc(textDto.StatsUpdatedAt ?? textDto.CreatedAt);
+            var modified = ConditionalRequestHelper.ToUtc(textDto.StatsUpdatedAt ?? textDto.CreatedAt);
             // Trim sub-second precision so the value round-trips cleanly through HTTP date format.
             var lastModified = DateTimeOffset.FromUnixTimeSeconds(new DateTimeOffset(modified).ToUnixTimeSeconds());
             var metadataFingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
@@ -211,11 +211,11 @@ namespace LinguaReadApi.Controllers
 
             string etag;
             var notModified = false;
-            if (MightMatchIfNoneMatchPrefix(ifNoneMatch, etagPrefix))
+            if (ConditionalRequestHelper.MightMatchIfNoneMatchPrefix(ifNoneMatch, etagPrefix))
             {
                 var watermark = await ReadLinkedWordsWatermarkAsync(id, userId, cancellationToken);
                 etag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
-                notModified = MatchesIfNoneMatch(ifNoneMatch, etag);
+                notModified = ConditionalRequestHelper.MatchesIfNoneMatch(ifNoneMatch, etag);
             }
             else
             {
@@ -300,11 +300,11 @@ namespace LinguaReadApi.Controllers
                 aggregate.TermLengthSum,
                 aggregate.TranslationCount,
                 aggregate.TranslationLengthSum,
-                UtcTicksOrZero(aggregate.MaxLastEdited),
-                UtcTicksOrZero(aggregate.MaxLastStatusEdited),
-                UtcTicksOrZero(aggregate.MaxLastTranslationEdited),
-                UtcTicksOrZero(aggregate.MaxTranslationCreated),
-                UtcTicksOrZero(aggregate.MaxTranslationUpdated));
+                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastEdited),
+                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastStatusEdited),
+                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastTranslationEdited),
+                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxTranslationCreated),
+                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxTranslationUpdated));
         }
 
         private static LinkedWordsWatermark ComputeLinkedWordsWatermark(IReadOnlyList<LinkedWordRow> rows, bool countUnicodeScalars)
@@ -331,19 +331,19 @@ namespace LinguaReadApi.Controllers
 
                 wordIdSum += row.WordId;
                 statusSum += row.Status;
-                termLengthSum += CountLengthUnits(row.Term, countUnicodeScalars);
+                termLengthSum += ConditionalRequestHelper.CountLengthUnits(row.Term, countUnicodeScalars);
 
                 if (row.HasTranslation)
                 {
                     translationCount++;
-                    translationLengthSum += CountLengthUnits(row.Translation, countUnicodeScalars);
+                    translationLengthSum += ConditionalRequestHelper.CountLengthUnits(row.Translation, countUnicodeScalars);
                 }
 
-                maxLastEditedTicks = Math.Max(maxLastEditedTicks, UtcTicksOrZero(row.LastEditedAt));
-                maxLastStatusEditedTicks = Math.Max(maxLastStatusEditedTicks, UtcTicksOrZero(row.LastStatusEditedAt));
-                maxLastTranslationEditedTicks = Math.Max(maxLastTranslationEditedTicks, UtcTicksOrZero(row.LastTranslationEditedAt));
-                maxTranslationCreatedTicks = Math.Max(maxTranslationCreatedTicks, UtcTicksOrZero(row.TranslationCreatedAt));
-                maxTranslationUpdatedTicks = Math.Max(maxTranslationUpdatedTicks, UtcTicksOrZero(row.TranslationUpdatedAt));
+                maxLastEditedTicks = Math.Max(maxLastEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastEditedAt));
+                maxLastStatusEditedTicks = Math.Max(maxLastStatusEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastStatusEditedAt));
+                maxLastTranslationEditedTicks = Math.Max(maxLastTranslationEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastTranslationEditedAt));
+                maxTranslationCreatedTicks = Math.Max(maxTranslationCreatedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.TranslationCreatedAt));
+                maxTranslationUpdatedTicks = Math.Max(maxTranslationUpdatedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.TranslationUpdatedAt));
             }
 
             return new LinkedWordsWatermark(
@@ -359,58 +359,6 @@ namespace LinguaReadApi.Controllers
                 maxLastTranslationEditedTicks,
                 maxTranslationCreatedTicks,
                 maxTranslationUpdatedTicks);
-        }
-
-        private static int CountLengthUnits(string? value, bool countUnicodeScalars)
-        {
-            if (string.IsNullOrEmpty(value))
-                return 0;
-            if (!countUnicodeScalars)
-                return value.Length;
-
-            var count = 0;
-            foreach (var _ in value.EnumerateRunes())
-                count++;
-            return count;
-        }
-
-        private static DateTime ToUtc(DateTime value) => value.Kind == DateTimeKind.Local
-            ? value.ToUniversalTime()
-            : DateTime.SpecifyKind(value, DateTimeKind.Utc);
-
-        private static long UtcTicksOrZero(DateTime? dt) => dt.HasValue ? ToUtc(dt.Value).Ticks : 0L;
-
-        private static bool MightMatchIfNoneMatchPrefix(string ifNoneMatch, string etagPrefix)
-        {
-            if (string.IsNullOrWhiteSpace(ifNoneMatch)) return false;
-            foreach (var token in ifNoneMatch.Split(','))
-            {
-                var candidate = token.Trim();
-                if (candidate == "*")
-                    return true;
-
-                if (candidate.StartsWith("W/", StringComparison.Ordinal))
-                    candidate = candidate[2..];
-
-                if (candidate.Length >= 2 && candidate[0] == '"' && candidate[^1] == '"'
-                    && candidate.AsSpan(1, candidate.Length - 2).StartsWith(etagPrefix, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static bool MatchesIfNoneMatch(string ifNoneMatch, string etag)
-        {
-            if (string.IsNullOrWhiteSpace(ifNoneMatch)) return false;
-            foreach (var token in ifNoneMatch.Split(','))
-            {
-                var candidate = token.Trim();
-                if (candidate == "*" || candidate == etag || candidate == "W/" + etag)
-                    return true;
-            }
-            return false;
         }
 
         internal readonly record struct LinkedWordsWatermark(

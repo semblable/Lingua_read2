@@ -1,6 +1,7 @@
 import { clearAll } from './syncQueue';
 import { clearCachedBookmarks } from '../bookmarks';
 import { clearCachedSentenceProgress } from '../sentenceProgress';
+import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 import { notifyOfflineEvent } from './events';
 import storage, { LAST_AUTH_USER_KEY } from '../storage';
 
@@ -30,6 +31,7 @@ export async function clearOfflineCaches(): Promise<void> {
   // is the only copy of those bookmarks.
   clearCachedBookmarks();
   clearCachedSentenceProgress();
+  clearLanguageVocabularyCache();
 }
 
 /** Explicit logout discards queued mutations; session expiry must preserve them. */

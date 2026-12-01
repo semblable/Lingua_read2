@@ -1,6 +1,7 @@
 import { useAuthStore } from '../utils/store';
 import { authStatus, authLogin, authLogout, authSetup } from '../utils/api';
-import { clearOfflineState, LAST_AUTH_USER_KEY } from '../utils/offline/cleanup';
+import { clearOfflineState } from '../utils/offline/cleanup';
+import { LAST_AUTH_USER_KEY } from '../utils/storage';
 
 vi.mock('../utils/api', () => ({
   authStatus: vi.fn(),
@@ -10,7 +11,6 @@ vi.mock('../utils/api', () => ({
 }));
 
 vi.mock('../utils/offline/cleanup', () => ({
-  LAST_AUTH_USER_KEY: 'linguaReadLastAuthUserId',
   clearOfflineState: vi.fn(async () => {})
 }));
 

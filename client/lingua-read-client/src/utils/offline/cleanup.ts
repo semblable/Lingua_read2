@@ -2,9 +2,9 @@ import { clearAll } from './syncQueue';
 import { clearCachedBookmarks } from '../bookmarks';
 import { clearCachedSentenceProgress } from '../sentenceProgress';
 import { notifyOfflineEvent } from './events';
-import storage from '../storage';
+import storage, { LAST_AUTH_USER_KEY } from '../storage';
 
-export const LAST_AUTH_USER_KEY = 'linguaReadLastAuthUserId';
+export { LAST_AUTH_USER_KEY };
 
 /**
  * Wipe per-user service worker Cache Storage and local reader caches.

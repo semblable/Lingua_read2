@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import { authStatus, authLogin, authLogout, authSetup } from './api';
 import { ensureLoginSucceeded, type AuthUser } from './api/auth';
-import { clearOfflineState, LAST_AUTH_USER_KEY } from './offline/cleanup';
-import storage from './storage';
+import { clearOfflineState } from './offline/cleanup';
+import storage, { LAST_AUTH_USER_KEY } from './storage';
 
 function normalizeAuthUserId(value: unknown): string | null {
   if (typeof value === 'string' && value.length > 0) return value;

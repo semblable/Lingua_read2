@@ -50,3 +50,5 @@ const storage: StorageWrapper = {
 export default storage;
 
 export const safeLocalStorageSetItem = storage.setItem;
+
+export const LAST_AUTH_USER_KEY = 'linguaReadLastAuthUserId';

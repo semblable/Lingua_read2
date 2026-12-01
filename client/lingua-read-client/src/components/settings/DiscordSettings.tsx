@@ -134,7 +134,7 @@ const DiscordSettings = ({
           <Card.Body className="px-0">
             <Card.Title as="h6" className="fw-semibold">Send Report Now</Card.Title>
             <Card.Text className="text-muted small">
-              Send an activity report immediately using your selected timeframe.
+              Send a summary of your reading, listening, vocabulary, SRS, and goals for the selected timeframe.
             </Card.Text>
             {reportMessage.text && (
               <Alert variant={reportMessage.type} className="mt-2">

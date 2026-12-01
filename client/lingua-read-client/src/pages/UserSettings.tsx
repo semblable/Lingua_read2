@@ -1,5 +1,5 @@
 import { safeLocalStorageSetItem } from '../utils/storage';
-import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, type ReactNode, type RefObject } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
 import { Container, Form, Button, Alert, Spinner } from 'react-bootstrap';
 import {
   getUserSettings, updateUserSettings, getAllLanguages,
@@ -204,6 +204,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
       autoAdvanceAudiobookTracks: true,
       autoMoveFinishedLessons: false,
       showProgressStats: true,
+      discordReportsAvailable: false,
       discordWeeklyReportEnabled: false,
       hasDiscordWebhookUrl: false,
       discordWeeklyReportDayOfWeek: 'Monday',
@@ -229,6 +230,12 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
       minimalHome: false
     }
   });
+
+  const showDiscordSection = settings.discordReportsAvailable === true;
+  const visibleSectionIds = useMemo(
+    () => SECTION_IDS.filter(id => id !== 'discord' || showDiscordSection),
+    [showDiscordSection]
+  );
 
   const [languages, setLanguages] = useState<Language[]>([]);
   const [loading, setLoading] = useState(true);
@@ -294,7 +301,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
 
     const root = document.documentElement;
     const offlineIndicator = offlineIndicatorRef?.current;
-    const sections = SECTION_IDS.map(id => ({ id, element: document.getElementById(`settings-${id}`) }));
+    const sections = visibleSectionIds.map(id => ({ id, element: document.getElementById(`settings-${id}`) }));
     let headerHeight = 0;
     let contentHeight = content.offsetHeight;
     root.classList.add('settings-page-open');
@@ -364,7 +371,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
       root.classList.remove('settings-page-open');
       clampedJumpPosition.current = null;
     };
-  }, [loading, loadFailed, offlineIndicatorRef]);
+  }, [loading, loadFailed, offlineIndicatorRef, visibleSectionIds]);
 
   useLayoutEffect(() => {
     const sidebar = sidebarRef.current;
@@ -429,6 +436,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           showProgressStats: data.showProgressStats ?? true,
           lineSpacing: data.lineSpacing ?? DEFAULT_READER_APPEARANCE.lineSpacing,
           paragraphSpacing: data.paragraphSpacing ?? DEFAULT_READER_APPEARANCE.paragraphSpacing,
+          discordReportsAvailable: data.discordReportsAvailable ?? false,
           discordWeeklyReportEnabled: data.discordWeeklyReportEnabled ?? false,
           hasDiscordWebhookUrl: data.hasDiscordWebhookUrl ?? false,
           discordWeeklyReportDayOfWeek: data.discordWeeklyReportDayOfWeek || 'Monday',
@@ -547,6 +555,13 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
     setIsSendingReport(true);
     setReportMessage({ type: '', text: '' });
     try {
+      if (!(await flushSettings())) {
+        setReportMessage({
+          type: 'danger',
+          text: "Your latest changes aren't saved yet. Retry the save first."
+        });
+        return;
+      }
       const result = (await sendDiscordReport(reportPeriod, reportPeriod === 'days' ? reportDays : null)) as { message?: string } | null;
       setReportMessage({ type: 'success', text: result?.message || 'Report sent.' });
     } catch (e: unknown) { const err = e as Error;
@@ -900,7 +915,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           <Form.Label htmlFor="settings-section">Settings section</Form.Label>
           <Form.Select id="settings-section" value={sectionChoice ?? activeSection}
             onChange={event => setSectionChoice(event.target.value as SectionId)}>
-            {SECTION_IDS.map(id => <option key={id} value={id}>{SECTIONS[id].label}</option>)}
+            {visibleSectionIds.map(id => <option key={id} value={id}>{SECTIONS[id].label}</option>)}
           </Form.Select>
           <Button type="button" variant="outline-secondary"
             onClick={() => scrollToSection(sectionChoice ?? activeSection)}>Go</Button>
@@ -909,7 +924,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
 
       <div className="settings-layout">
         <nav className="settings-sidebar" aria-label="Settings section" ref={sidebarRef}>
-          {SECTION_IDS.map(id => (
+          {visibleSectionIds.map(id => (
             <button
               key={id}
               className="settings-sidebar-item"
@@ -976,22 +991,24 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
               />
             </SettingsSection>
 
-            <SettingsSection id="discord">
-              <DiscordSettings
-                settings={settings as Settings}
-                handleChange={handleChange}
-                onSaveProviderKey={handleSaveProviderKey}
-                onClearProviderKey={handleClearProviderKey}
-                onSetBrowserTimezone={handleSetBrowserTimezone}
-                reportPeriod={reportPeriod}
-                setReportPeriod={setReportPeriod}
-                reportDays={reportDays}
-                setReportDays={setReportDays}
-                isSendingReport={isSendingReport}
-                reportMessage={reportMessage}
-                onSendReportNow={handleSendReportNow}
-              />
-            </SettingsSection>
+            {showDiscordSection && (
+              <SettingsSection id="discord">
+                <DiscordSettings
+                  settings={settings as Settings}
+                  handleChange={handleChange}
+                  onSaveProviderKey={handleSaveProviderKey}
+                  onClearProviderKey={handleClearProviderKey}
+                  onSetBrowserTimezone={handleSetBrowserTimezone}
+                  reportPeriod={reportPeriod}
+                  setReportPeriod={setReportPeriod}
+                  reportDays={reportDays}
+                  setReportDays={setReportDays}
+                  isSendingReport={isSendingReport}
+                  reportMessage={reportMessage}
+                  onSendReportNow={handleSendReportNow}
+                />
+              </SettingsSection>
+            )}
 
             <SettingsSection id="hardcover">
               <HardcoverSettings

@@ -31,6 +31,11 @@ namespace LinguaReadApi.Services
             while (!stoppingToken.IsCancellationRequested)
             {
                 var options = _optionsMonitor.CurrentValue;
+                if (!options.Enabled)
+                {
+                    _logger.LogInformation("Discord weekly reports are disabled; exiting background service.");
+                    break;
+                }
 
                 try
                 {
@@ -50,7 +55,7 @@ namespace LinguaReadApi.Services
                         result.FailedCount,
                         result.SkippedCount);
                 }
-                catch (TaskCanceledException)
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
                     break;
                 }
@@ -65,7 +70,14 @@ namespace LinguaReadApi.Services
                     pollMinutes = 30;
                 }
 
-                await Task.Delay(TimeSpan.FromMinutes(pollMinutes), stoppingToken);
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMinutes(pollMinutes), stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
             }
         }
     }

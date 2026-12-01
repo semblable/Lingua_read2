@@ -1272,21 +1272,55 @@ public class UserSettingsControllerTests
         Assert.False(exhaustedAfterClear);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetUserSettings_ExposesDiscordReportsAvailableFlag(bool enabled)
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "u", Email = "u@test.com" });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId, discordReportsEnabled: enabled);
+
+        var result = await controller.GetUserSettings();
+
+        var dto = Assert.IsType<UserSettingsDto>(result.Value);
+        Assert.Equal(enabled, dto.DiscordReportsAvailable);
+    }
+
+    [Fact]
+    public async Task SendDiscordReport_WhenFeatureDisabled_ReturnsNotFound()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "u", Email = "u@test.com" });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId, discordReportsEnabled: false);
+
+        var result = await controller.SendDiscordReport();
+
+        Assert.IsType<NotFoundResult>(result);
+    }
+
     private static UserSettingsController CreateController(
         AppDbContext context,
         Guid userId,
-        HardcoverRateLimiter? hardcoverRateLimiter = null)
+        HardcoverRateLimiter? hardcoverRateLimiter = null,
+        bool discordReportsEnabled = false)
     {
         var discord = new DiscordReportService(
             context,
             new MinimalHttpClientFactory(),
-            NullLogger<DiscordReportService>.Instance,
-            new StubDatabaseAdminService());
+            NullLogger<DiscordReportService>.Instance);
 
         return new UserSettingsController(
             context,
             discord,
-            hardcoverRateLimiter)
+            hardcoverRateLimiter,
+            Microsoft.Extensions.Options.Options.Create(new DiscordReportOptions { Enabled = discordReportsEnabled }))
         {
             ControllerContext = BuildControllerContext(userId)
         };
@@ -1319,17 +1353,5 @@ public class UserSettingsControllerTests
     {
         public HttpClient CreateClient(string name) =>
             new HttpClient(new HttpClientHandler(), disposeHandler: true);
-    }
-
-    private sealed class StubDatabaseAdminService : IDatabaseAdminService
-    {
-        public Task<string?> BackupDatabaseAsync()
-        {
-            var tempFile = Path.GetTempFileName();
-            File.WriteAllText(tempFile, "test-backup");
-            return Task.FromResult<string?>(tempFile);
-        }
-
-        public Task<bool> RestoreDatabaseAsync(Stream backupStream) => Task.FromResult(true);
     }
 }

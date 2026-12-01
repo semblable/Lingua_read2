@@ -15,6 +15,7 @@ using LinguaReadApi.Services.Ai;
 using LinguaReadApi.Services.Srs;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace LinguaReadApi.Controllers
 {
@@ -26,15 +27,18 @@ namespace LinguaReadApi.Controllers
         private readonly AppDbContext _context;
         private readonly DiscordReportService _discordReportService;
         private readonly HardcoverRateLimiter? _hardcoverRateLimiter;
+        private readonly bool _discordReportsEnabled;
 
         public UserSettingsController(
             AppDbContext context,
             DiscordReportService discordReportService,
-            HardcoverRateLimiter? hardcoverRateLimiter = null)
+            HardcoverRateLimiter? hardcoverRateLimiter = null,
+            IOptions<DiscordReportOptions>? discordReportOptions = null)
         {
             _context = context;
             _discordReportService = discordReportService;
             _hardcoverRateLimiter = hardcoverRateLimiter;
+            _discordReportsEnabled = discordReportOptions?.Value.Enabled ?? false;
         }
 
         // GET: api/usersettings
@@ -147,6 +151,7 @@ namespace LinguaReadApi.Controllers
                 CurrentAudiobookTrackId = settings.CurrentAudiobookTrackId, // Added
                 CurrentAudiobookPosition = settings.CurrentAudiobookPosition, // Added
                 LeftPanelWidth = settings.LeftPanelWidth, // Map panel width to DTO
+                DiscordReportsAvailable = _discordReportsEnabled,
                 DiscordWeeklyReportEnabled = settings.DiscordWeeklyReportEnabled,
                 HasDiscordWebhookUrl = !string.IsNullOrWhiteSpace(settings.DiscordWebhookUrl),
                 DiscordWeeklyReportDayOfWeek = settings.DiscordWeeklyReportDayOfWeek,
@@ -619,6 +624,7 @@ namespace LinguaReadApi.Controllers
                 ShowProgressStats = settings.ShowProgressStats,
                 ShowDesktopLessonControls = settings.ShowDesktopLessonControls,
                 LeftPanelWidth = settings.LeftPanelWidth, // Map panel width to DTO
+                DiscordReportsAvailable = _discordReportsEnabled,
                 DiscordWeeklyReportEnabled = settings.DiscordWeeklyReportEnabled,
                 HasDiscordWebhookUrl = !string.IsNullOrWhiteSpace(settings.DiscordWebhookUrl),
                 DiscordWeeklyReportDayOfWeek = settings.DiscordWeeklyReportDayOfWeek,
@@ -811,6 +817,11 @@ namespace LinguaReadApi.Controllers
         [HttpPost("discord/report")]
         public async Task<IActionResult> SendDiscordReport([FromQuery] string period = "week", [FromQuery] int? days = null)
         {
+            if (!_discordReportsEnabled)
+            {
+                return NotFound();
+            }
+
             if (!TryGetUserIdFromClaims(out var userId, out var unauthorizedBody))
                 return Unauthorized(unauthorizedBody);
             var settings = await _context.UserSettings.FirstOrDefaultAsync(s => s.UserId == userId);
@@ -1018,6 +1029,7 @@ namespace LinguaReadApi.Controllers
         public bool ShowDesktopLessonControls { get; set; } = true;
         public int? CurrentAudiobookTrackId { get; set; } // Added
         public double? CurrentAudiobookPosition { get; set; } // Added
+        public bool DiscordReportsAvailable { get; set; } = false;
         public bool DiscordWeeklyReportEnabled { get; set; } = false;
         // Write-only secret: the webhook URL is a posting capability, so it is never returned to
         // the browser (only whether one is configured). Set/cleared via UpdateUserSettingsDto.

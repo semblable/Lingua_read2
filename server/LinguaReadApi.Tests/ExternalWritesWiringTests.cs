@@ -80,10 +80,57 @@ public class ExternalWritesWiringTests : IClassFixture<WebApplicationFactory<Pro
         Assert.DoesNotContain(hostedServices, s => s is HardcoverSyncBackgroundService);
     }
 
-    private WebApplicationFactory<Program> CreateApp(bool? disabled) =>
+    [Fact]
+    public void DiscordReports_AreDisabledAndHostedServiceOmittedByDefault()
+    {
+        using var scope = CreateApp(disabled: null).Services.CreateScope();
+
+        Assert.False(scope.ServiceProvider.GetRequiredService<IOptions<DiscordReportOptions>>().Value.Enabled);
+        var hostedServices = scope.ServiceProvider.GetServices<IHostedService>().ToList();
+        Assert.DoesNotContain(hostedServices, s => s is WeeklyDiscordReportHostedService);
+    }
+
+    [Fact]
+    public void DiscordReports_WhenEnabled_RegistersHostedServiceAndOptions()
+    {
+        using var scope = CreateApp(disabled: null, discordReportsEnabled: true).Services.CreateScope();
+
+        Assert.True(scope.ServiceProvider.GetRequiredService<IOptions<DiscordReportOptions>>().Value.Enabled);
+        var hostedServices = scope.ServiceProvider.GetServices<IHostedService>().ToList();
+        Assert.Contains(hostedServices, s => s is WeeklyDiscordReportHostedService);
+    }
+
+    [Fact]
+    public void DiscordReports_WhenEnabledViaEnvAlias_RegistersHostedServiceAndOptions()
+    {
+        using var scope = CreateApp(disabled: null, discordEnvAlias: "true").Services.CreateScope();
+
+        Assert.True(scope.ServiceProvider.GetRequiredService<IOptions<DiscordReportOptions>>().Value.Enabled);
+        var hostedServices = scope.ServiceProvider.GetServices<IHostedService>().ToList();
+        Assert.Contains(hostedServices, s => s is WeeklyDiscordReportHostedService);
+    }
+
+    private WebApplicationFactory<Program> CreateApp(
+        bool? disabled,
+        bool? discordReportsEnabled = null,
+        string? discordEnvAlias = null) =>
         _factory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            if (discordReportsEnabled.HasValue)
+            {
+                builder.UseSetting("Discord:Enabled", discordReportsEnabled.Value ? "true" : "false");
+            }
+            else if (discordEnvAlias != null)
+            {
+                builder.UseSetting("Discord:Enabled", "");
+                builder.UseSetting("DISCORD_REPORTS_ENABLED", discordEnvAlias);
+            }
+            else
+            {
+                builder.UseSetting("Discord:Enabled", "");
+                builder.UseSetting("DISCORD_REPORTS_ENABLED", "");
+            }
             builder.ConfigureAppConfiguration((_, config) =>
             {
                 var settings = new Dictionary<string, string?>
@@ -92,7 +139,6 @@ public class ExternalWritesWiringTests : IClassFixture<WebApplicationFactory<Pro
                     ["Jwt:Issuer"] = "LinguaRead.Tests",
                     ["Jwt:Audience"] = "LinguaRead.Tests",
                     ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=tests;Username=tests;Password=tests",
-                    // DiscordReportService depends on the database admin service, which reads these.
                     ["PGDATABASE"] = "tests",
                     ["PGUSER"] = "tests",
                     ["PGPASSWORD"] = "tests"
@@ -100,6 +146,20 @@ public class ExternalWritesWiringTests : IClassFixture<WebApplicationFactory<Pro
                 if (disabled.HasValue)
                 {
                     settings["ExternalWrites:Disabled"] = disabled.Value ? "true" : "false";
+                }
+                if (discordReportsEnabled.HasValue)
+                {
+                    settings["Discord:Enabled"] = discordReportsEnabled.Value ? "true" : "false";
+                }
+                else if (discordEnvAlias != null)
+                {
+                    settings["Discord:Enabled"] = "";
+                    settings["DISCORD_REPORTS_ENABLED"] = discordEnvAlias;
+                }
+                else
+                {
+                    settings["Discord:Enabled"] = "";
+                    settings["DISCORD_REPORTS_ENABLED"] = "";
                 }
                 config.AddInMemoryCollection(settings);
             });

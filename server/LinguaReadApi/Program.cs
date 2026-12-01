@@ -175,17 +175,20 @@ builder.Services.AddHttpClient("ReportWebhook", client => client.Timeout = TimeS
     });
 
 // Discord weekly report configuration and services
-builder.Services.Configure<DiscordReportOptions>(options =>
+static bool IsDiscordReportsEnabled(IConfiguration configuration)
 {
-    var discordSection = builder.Configuration.GetSection("Discord");
-    if (!string.IsNullOrWhiteSpace(discordSection["WeeklyReportDayOfWeek"]))
+    var raw = configuration["Discord:Enabled"];
+    if (string.IsNullOrWhiteSpace(raw))
     {
-        options.WeeklyReportDayOfWeek = discordSection["WeeklyReportDayOfWeek"]!;
+        raw = configuration["DISCORD_REPORTS_ENABLED"];
     }
-    if (int.TryParse(discordSection["WeeklyReportHourUtc"], out var hour))
-    {
-        options.WeeklyReportHourUtc = hour;
-    }
+    return bool.TryParse(raw, out var enabled) && enabled;
+}
+
+builder.Services.AddOptions<DiscordReportOptions>().Configure<IConfiguration>((options, configuration) =>
+{
+    var discordSection = configuration.GetSection("Discord");
+    options.Enabled = IsDiscordReportsEnabled(configuration);
     if (bool.TryParse(discordSection["DryRun"], out var dryRun))
     {
         options.DryRun = dryRun;
@@ -221,7 +224,10 @@ builder.Services.Configure<DiscordReportOptions>(options =>
 });
 builder.Services.AddScoped<DiscordReportService>();
 builder.Services.Configure<ExternalWritesOptions>(builder.Configuration.GetSection(ExternalWritesOptions.SectionName));
-builder.Services.AddHostedService<WeeklyDiscordReportHostedService>();
+if (IsDiscordReportsEnabled(builder.Configuration))
+{
+    builder.Services.AddHostedService<WeeklyDiscordReportHostedService>();
+}
 
 // Register word-level translation providers (DeepL default; Wiktionary, Azure Translator, and
 // Google Translate optional) and the per-user factory that selects between them.

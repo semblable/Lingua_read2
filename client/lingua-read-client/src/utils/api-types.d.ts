@@ -4964,6 +4964,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Texts/{id}/reader-vocabulary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    revision?: string;
+                };
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["WordDto"][];
+                        "application/json": components["schemas"]["WordDto"][];
+                        "text/json": components["schemas"]["WordDto"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/Texts/{id}/srt": {
         parameters: {
             query?: never;
@@ -9407,6 +9448,7 @@ export interface components {
             currentAudiobookTrackId?: number | null;
             /** Format: double */
             currentAudiobookPosition?: number | null;
+            discordReportsAvailable?: boolean;
             discordWeeklyReportEnabled?: boolean;
             hasDiscordWebhookUrl?: boolean;
             discordWeeklyReportDayOfWeek?: string | null;

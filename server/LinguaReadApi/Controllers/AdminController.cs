@@ -127,12 +127,17 @@ namespace LinguaReadApi.Controllers
             [FromQuery] bool force = false)
         {
             var baseOptions = _discordReportOptions.Value;
+            if (!baseOptions.Enabled)
+            {
+                return NotFound();
+            }
+
             var options = new DiscordReportOptions
             {
-                WeeklyReportDayOfWeek = baseOptions.WeeklyReportDayOfWeek,
-                WeeklyReportHourUtc = baseOptions.WeeklyReportHourUtc,
+                Enabled = baseOptions.Enabled,
                 DryRun = dryRun || baseOptions.DryRun,
-                PollIntervalMinutes = baseOptions.PollIntervalMinutes
+                PollIntervalMinutes = baseOptions.PollIntervalMinutes,
+                AllowedReportRelayHosts = baseOptions.AllowedReportRelayHosts
             };
 
             var result = await _discordReportService.SendDueWeeklyReportsAsync(

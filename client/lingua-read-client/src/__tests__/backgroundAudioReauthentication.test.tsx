@@ -6,6 +6,7 @@ import { updateAudiobookProgress, updateAudioLessonProgress, logListeningActivit
 import { clearAll, pending } from '../utils/offline/syncQueue';
 import { productionSyncHandlers } from '../utils/offline/handlers';
 import { isOfflineQueued } from '../utils/offline/enqueueIfOffline';
+import { LAST_AUTH_USER_KEY } from '../utils/storage';
 
 test('expired audio writes retain work and open shared login even with an initially empty queue', async () => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
@@ -29,7 +30,13 @@ test('expired audio writes retain work and open shared login even with an initia
     expect(await pending()).toBe(3);
     expect(redirect).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Reader note')).toHaveValue('Keep this note');
-    fetch.mockImplementation(async () => new Response('{}', { headers: { 'content-type': 'application/json' } }));
+    fetch.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const body = url.includes('/auth/status')
+        ? JSON.stringify({ authenticated: true, user: { id: 'user-1' } })
+        : '{}';
+      return new Response(body, { headers: { 'content-type': 'application/json' } });
+    });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret-password' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(async () => expect(await pending()).toBe(0));
@@ -38,6 +45,7 @@ test('expired audio writes retain work and open shared login even with an initia
   } finally {
     fetch.mockRestore(); errors.mockRestore();
     Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+    localStorage.removeItem(LAST_AUTH_USER_KEY);
     await clearAll();
   }
 });

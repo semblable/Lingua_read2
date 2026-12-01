@@ -1799,7 +1799,7 @@ public class PostgresStudyActivityTests
         Assert.DoesNotContain("Reopened Old Book", fields["Completed"]);
         Assert.Contains("1 chapter \u00b7 1 lesson \u00b7 1 text finished", fields["Completed"]);
         Assert.Contains("Weekly Words (English): 1,500 / 1,000 (150%)", fields["Goals"]);
-        Assert.Contains("Monthly Listening (English): 1h / 1h (100%)", fields["Goals"]);
+        Assert.Contains("Monthly Listening (English): 1h 30m / 1h (150%)", fields["Goals"]);
         Assert.Contains("Weekly Known Words (English): 2 / 5 (40%)", fields["Goals"]);
         Assert.Contains("First 10 Known: 3 / 10 (30%)", fields["Goals"]);
         Assert.Contains("**English** \u2014 1,500 words, 1h, 3 sessions, 3 reviews, +2 known", fields["Languages"]);

@@ -13,7 +13,7 @@ COPY . ./
 RUN dotnet publish LinguaReadApi.csproj -c Release -o /app/publish
 
 # -------- Runtime Stage --------
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app
 
 # Install PostgreSQL client for pg_dump and pg_restore

@@ -461,7 +461,8 @@ namespace LinguaReadApi.Services
 
             var endInclusiveUtc = endUtc > DateTime.MinValue.AddSeconds(1) ? endUtc.AddSeconds(-1) : endUtc;
             var endLocalDate = DateOnly.FromDateTime(endInclusiveUtc.Add(offset));
-            var streakDays = await ComputeStudyStreakAsync(userId, endUtc, endLocalDate, offset, cancellationToken);
+            var streakAnchorLocalDate = DateOnly.FromDateTime(endUtc.Add(offset));
+            var streakDays = await ComputeStudyStreakAsync(userId, endUtc, streakAnchorLocalDate, offset, cancellationToken);
 
             var goals = await GatherGoalSummariesAsync(
                 userId, startUtc, endUtc, isAllTime, isScheduledWeeklyReport, endLocalDate, offset, languageNames, cancellationToken);

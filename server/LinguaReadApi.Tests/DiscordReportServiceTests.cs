@@ -1580,6 +1580,73 @@ public class DiscordReportServiceTests
         Assert.False(fields.ContainsKey("Languages"));
     }
 
+    [Fact]
+    public async Task SendReportForUserAsync_MidnightScheduledReport_DoesNotGrantExtraGraceDayForStreak()
+    {
+        // Monday 00:00 UTC+2 -> startUtc = 2026-03-15 22:00Z, endUtc = 2026-03-22 22:00Z.
+        // Display period covers 2026-03-16 .. 2026-03-22, and Sunday (2026-03-22) has fully ended.
+        var startUtc = new DateTime(2026, 3, 15, 22, 0, 0, DateTimeKind.Utc);
+        var endUtc = new DateTime(2026, 3, 22, 22, 0, 0, DateTimeKind.Utc);
+
+        // Case 1: Studied Friday & Saturday local, missed Sunday local -> streak must be 0.
+        using (var context = CreateDbContext())
+        {
+            var handler = new CapturingHttpMessageHandler();
+            var service = new DiscordReportService(context, new StubHttpClientFactory(handler), NullLogger<DiscordReportService>.Instance);
+            var userId = Guid.NewGuid();
+            var settings = new UserSettings
+            {
+                UserId = userId,
+                DiscordWebhookUrl = "https://discord.com/api/webhooks/test/test",
+                DiscordTimezoneOffsetMinutes = 120,
+                DiscordWeeklyReportHourLocal = 0
+            };
+            context.Users.Add(new User { Id = userId, Email = "midnight1@example.com", UserName = "midnight1@example.com" });
+            context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+            context.UserSettings.Add(settings);
+            context.UserActivities.AddRange(
+                new UserActivity { UserId = userId, LanguageId = 1, ActivityType = "Reading", WordCount = 100, Timestamp = new DateTime(2026, 3, 20, 12, 0, 0, DateTimeKind.Utc) },
+                new UserActivity { UserId = userId, LanguageId = 1, ActivityType = "Reading", WordCount = 100, Timestamp = new DateTime(2026, 3, 21, 12, 0, 0, DateTimeKind.Utc) });
+            await context.SaveChangesAsync();
+
+            var result = await service.SendReportForUserAsync(settings, startUtc, endUtc, false, CancellationToken.None, isScheduledWeeklyReport: true);
+
+            Assert.True(result.Sent);
+            var embed = ExtractFirstEmbed(handler.FirstPayloadContent);
+            Assert.Equal("2026-03-16 \u2014 2026-03-22", embed.GetProperty("description").GetString());
+            var fields = GetEmbedFields(embed);
+            Assert.DoesNotContain("Streak:", fields["Consistency"]);
+        }
+
+        // Case 2: Studied Saturday & Sunday local (23:00 local = 21:00 UTC) -> streak must be 2d.
+        using (var context = CreateDbContext())
+        {
+            var handler = new CapturingHttpMessageHandler();
+            var service = new DiscordReportService(context, new StubHttpClientFactory(handler), NullLogger<DiscordReportService>.Instance);
+            var userId = Guid.NewGuid();
+            var settings = new UserSettings
+            {
+                UserId = userId,
+                DiscordWebhookUrl = "https://discord.com/api/webhooks/test/test",
+                DiscordTimezoneOffsetMinutes = 120,
+                DiscordWeeklyReportHourLocal = 0
+            };
+            context.Users.Add(new User { Id = userId, Email = "midnight2@example.com", UserName = "midnight2@example.com" });
+            context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+            context.UserSettings.Add(settings);
+            context.UserActivities.AddRange(
+                new UserActivity { UserId = userId, LanguageId = 1, ActivityType = "Reading", WordCount = 100, Timestamp = new DateTime(2026, 3, 21, 12, 0, 0, DateTimeKind.Utc) },
+                new UserActivity { UserId = userId, LanguageId = 1, ActivityType = "Reading", WordCount = 100, Timestamp = new DateTime(2026, 3, 22, 21, 0, 0, DateTimeKind.Utc) });
+            await context.SaveChangesAsync();
+
+            var result = await service.SendReportForUserAsync(settings, startUtc, endUtc, false, CancellationToken.None, isScheduledWeeklyReport: true);
+
+            Assert.True(result.Sent);
+            var fields = GetEmbedFields(ExtractFirstEmbed(handler.FirstPayloadContent));
+            Assert.Contains("Streak: 2d", fields["Consistency"]);
+        }
+    }
+
     private static AppDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()

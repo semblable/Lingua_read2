@@ -327,4 +327,36 @@ describe('OfflineIndicator', () => {
     expect(screen.getByLabelText('Password')).toHaveValue('');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  test.each([
+    { authenticated: true, user: null },
+    { authenticated: true, user: {} },
+    { authenticated: true, user: { id: '   ' } },
+  ])('fails closed when authStatus omits a usable user id: %j', async (statusPayload) => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'user-1');
+    await enqueue({ type: 'srsReview', payload: { cardId: 9, grade: 2 } });
+    const review = vi.fn().mockRejectedValueOnce({ status: 401 }).mockResolvedValue(undefined);
+    const restoredListener = vi.fn();
+    window.addEventListener('lingua-read:offline-events:auth-restored', restoredListener);
+    authLogin.mockResolvedValue(new Response('{}'));
+    authStatus.mockResolvedValueOnce(statusPayload);
+
+    try {
+      render(<OfflineIndicator handlers={{ ...noopHandlers, srsReview: review }} />);
+      fireEvent.click(await screen.findByTestId('offline-indicator'));
+      await screen.findByRole('dialog');
+
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Sign in failed.');
+      expect(screen.getByRole('dialog')).toBeVisible();
+      expect(restoredListener).not.toHaveBeenCalled();
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(await pending()).toBe(1);
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    } finally {
+      window.removeEventListener('lingua-read:offline-events:auth-restored', restoredListener);
+    }
+  });
 });

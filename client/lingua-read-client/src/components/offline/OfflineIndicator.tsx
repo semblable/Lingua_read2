@@ -6,7 +6,7 @@ import { WORD_STATUS_LABELS, type WordStatus } from '../../types/wordStatus';
 import { drain, pending, listWordConflicts, resolveWordConflict, type SyncHandlers, type WordConflict } from '../../utils/offline/syncQueue';
 import { notifyOfflineEvent, offlineSessionRevision, subscribeOfflineEvent } from '../../utils/offline/events';
 import { clearLanguageVocabularyCache } from '../../utils/readerLanguageVocabularyCache';
-import { syncAuthenticatedUserScope, useAuthStore } from '../../utils/store';
+import { normalizeAuthUserId, syncAuthenticatedUserScope, useAuthStore } from '../../utils/store';
 
 interface OfflineIndicatorProps {
   /**
@@ -137,10 +137,11 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       const response = await (token ? authLogin(password, token) : authLogin(password));
       await ensureLoginSucceeded(response, 'Sign in failed.');
       const status = await authStatus();
-      if (status?.authenticated !== true) {
+      const nextUserId = normalizeAuthUserId(status?.user?.id);
+      if (status?.authenticated !== true || !nextUserId) {
         throw new Error('Sign in failed.');
       }
-      const userChanged = await syncAuthenticatedUserScope(status.user?.id, useAuthStore.getState().user?.id);
+      const userChanged = await syncAuthenticatedUserScope(nextUserId, useAuthStore.getState().user?.id);
       useAuthStore.setState({
         isAuthenticated: true,
         user: status.user || null,

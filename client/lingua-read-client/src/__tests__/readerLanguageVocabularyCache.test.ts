@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   clearLanguageVocabularyCache,
   getCachedLanguageVocabulary,
+  invalidateLanguageVocabularyCache,
   setCachedLanguageVocabulary,
+  vocabularyCacheGeneration,
 } from '../utils/readerLanguageVocabularyCache';
 import { notifyOfflineEvent, offlineSessionRevision, subscribeOfflineEvent } from '../utils/offline/events';
 
@@ -98,5 +100,97 @@ describe('readerLanguageVocabularyCache', () => {
     stop2();
     notifyOfflineEvent('sync-complete');
     expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  test('invalidateLanguageVocabularyCache evicts only the target language and bumps generation', () => {
+    const rev = offlineSessionRevision();
+    const genBefore = vocabularyCacheGeneration();
+    setCachedLanguageVocabulary(1, '"etag-1"', [{ wordId: 1, term: 'uno', status: 2 }], rev);
+    setCachedLanguageVocabulary(2, '"etag-2"', [{ wordId: 2, term: 'dos', status: 3 }], rev);
+
+    invalidateLanguageVocabularyCache(1);
+
+    expect(vocabularyCacheGeneration()).toBe(genBefore + 1);
+    expect(getCachedLanguageVocabulary(1, rev)).toBeNull();
+    expect(getCachedLanguageVocabulary(2, rev)?.etag).toBe('"etag-2"');
+
+    // Empty or nullish languageId clears all entries and bumps generation again.
+    invalidateLanguageVocabularyCache(null);
+    expect(vocabularyCacheGeneration()).toBe(genBefore + 2);
+    expect(getCachedLanguageVocabulary(2, rev)).toBeNull();
+  });
+
+  test('setCachedLanguageVocabulary rejects writes with a stale expectedGeneration', () => {
+    const rev = offlineSessionRevision();
+    const capturedGen = vocabularyCacheGeneration();
+
+    clearLanguageVocabularyCache();
+    setCachedLanguageVocabulary(4, '"etag-stale"', [{ wordId: 4, term: 'quatre', status: 1 }], rev, capturedGen);
+    expect(getCachedLanguageVocabulary(4, rev)).toBeNull();
+
+    const afterClearGen = vocabularyCacheGeneration();
+    invalidateLanguageVocabularyCache(4);
+    setCachedLanguageVocabulary(4, '"etag-stale-2"', [{ wordId: 4, term: 'quatre', status: 1 }], rev, afterClearGen);
+    expect(getCachedLanguageVocabulary(4, rev)).toBeNull();
+
+    const currentGen = vocabularyCacheGeneration();
+    setCachedLanguageVocabulary(4, '"etag-fresh"', [{ wordId: 4, term: 'quatre', status: 1 }], rev, currentGen);
+    expect(getCachedLanguageVocabulary(4, rev)?.etag).toBe('"etag-fresh"');
+  });
+
+  test('sync-complete event clears the language vocabulary cache', () => {
+    const rev = offlineSessionRevision();
+    setCachedLanguageVocabulary(7, '"etag-7"', [{ wordId: 7, term: 'siete', status: 4 }], rev);
+    expect(getCachedLanguageVocabulary(7, rev)).not.toBeNull();
+
+    notifyOfflineEvent('sync-complete');
+    expect(getCachedLanguageVocabulary(7, rev)).toBeNull();
+  });
+
+  test('BroadcastChannel fan-out still invokes subsequent session-ended listeners when an earlier listener throws', async () => {
+    const channels: Array<{ onmessage: ((event: MessageEvent) => void) | null; close: ReturnType<typeof vi.fn> }> = [];
+    class FakeBroadcastChannel {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      postMessage = vi.fn();
+      close = vi.fn();
+      constructor() {
+        channels.push(this);
+      }
+    }
+
+    vi.resetModules();
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const freshEvents = await import('../utils/offline/events');
+      const trailingListener = vi.fn();
+      const stopThrowing = freshEvents.subscribeOfflineEvent('session-ended', () => {
+        throw new Error('listener boom');
+      });
+      const freshCache = await import('../utils/readerLanguageVocabularyCache');
+      const stopTrailing = freshEvents.subscribeOfflineEvent('session-ended', trailingListener);
+
+      const rev = freshEvents.offlineSessionRevision();
+      freshCache.setCachedLanguageVocabulary(8, '"etag-8"', [{ wordId: 8, term: 'ocho', status: 3 }], rev);
+      expect(freshCache.getCachedLanguageVocabulary(8, rev)).not.toBeNull();
+
+      const subscriberChannel = channels[0];
+      expect(subscriberChannel?.onmessage).toBeTypeOf('function');
+      subscriberChannel.onmessage?.({
+        data: { type: 'session-ended', sender: 'other-tab' },
+      } as MessageEvent);
+
+      expect(errorSpy).toHaveBeenCalledWith('Offline event listener failed:', expect.any(Error));
+      expect(trailingListener).toHaveBeenCalledTimes(1);
+      expect(freshCache.getCachedLanguageVocabulary(8, freshEvents.offlineSessionRevision())).toBeNull();
+
+      stopThrowing();
+      stopTrailing();
+    } finally {
+      errorSpy.mockRestore();
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 });

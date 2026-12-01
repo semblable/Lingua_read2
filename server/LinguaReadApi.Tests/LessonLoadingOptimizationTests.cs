@@ -864,4 +864,185 @@ public class LessonLoadingOptimizationTests
         Assert.Single(Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await sixth.GetWordsByLanguage(1, skipSort: true)).Value!);
         Assert.NotEqual(etag5, sixth.Response.Headers.ETag.ToString());
     }
+
+    [Fact]
+    public async Task GetText_InvalidatesETagOnSameLengthTermRewriteCancellingStatusSwapAndTimestampFreeTranslationEdit()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserLanguageAndText(context, userId, textId: 16, content: "Casa Otro Nuevo");
+        var t0 = new DateTime(2026, 5, 1, 10, 0, 0, DateTimeKind.Utc);
+        var tBackdated = t0.AddMinutes(5);
+        var tNewer = t0.AddHours(1);
+
+        context.Words.AddRange(
+            new Word { WordId = 30, UserId = userId, LanguageId = 1, Term = "Casa", Status = 2, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 31, UserId = userId, LanguageId = 1, Term = "Otro", Status = 3, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 32, UserId = userId, LanguageId = 1, Term = "Nuevo", Status = 1, LastEditedAt = tNewer, LastStatusEditedAt = tNewer, LastTranslationEditedAt = tNewer });
+        context.WordTranslations.Add(new WordTranslation { WordId = 30, Translation = "pair", CreatedAt = t0, UpdatedAt = t0 });
+        context.TextWords.AddRange(
+            new TextWord { TextWordId = 30, TextId = 16, WordId = 30 },
+            new TextWord { TextWordId = 31, TextId = 16, WordId = 31 },
+            new TextWord { TextWordId = 32, TextId = 16, WordId = 32 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        Assert.IsType<TextDetailDto>((await first.GetText(16)).Value);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // 1. Same-length Term rewrite without timestamp bump.
+        var w30 = await context.Words.SingleAsync(w => w.WordId == 30);
+        w30.Term = "casa";
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var second = CreateTextsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var afterTermRewrite = Assert.IsType<TextDetailDto>((await second.GetText(16)).Value);
+        Assert.Equal("casa", afterTermRewrite.Words.Single(w => w.WordId == 30).Term);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // 2. Cancelling backdated offline status swap (earlier than Word 32's timestamps).
+        var swapA = await context.Words.SingleAsync(w => w.WordId == 30);
+        var swapB = await context.Words.SingleAsync(w => w.WordId == 31);
+        swapA.Status = 3;
+        swapA.LastEditedAt = tBackdated;
+        swapA.LastStatusEditedAt = tBackdated;
+        swapB.Status = 2;
+        swapB.LastEditedAt = tBackdated;
+        swapB.LastStatusEditedAt = tBackdated;
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var third = CreateTextsController(context, userId);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var afterSwap = Assert.IsType<TextDetailDto>((await third.GetText(16)).Value);
+        Assert.Equal(3, afterSwap.Words.Single(w => w.WordId == 30).Status);
+        Assert.Equal(2, afterSwap.Words.Single(w => w.WordId == 31).Status);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        // 3. Same-length translation edit without any timestamp bump.
+        var trans = await context.WordTranslations.SingleAsync(t => t.WordId == 30);
+        trans.Translation = "dual";
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var fourth = CreateTextsController(context, userId);
+        fourth.Request.Headers.IfNoneMatch = etag3;
+        var afterTranslation = Assert.IsType<TextDetailDto>((await fourth.GetText(16)).Value);
+        Assert.Equal("dual", afterTranslation.Words.Single(w => w.WordId == 30).Translation);
+        Assert.NotEqual(etag3, fourth.Response.Headers.ETag.ToString());
+    }
+
+    [Fact]
+    public async Task GetWordsByLanguage_InvalidatesETagOnSameLengthTermRewriteCancellingStatusSwapAndTimestampFreeTranslationEdit()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserAndLanguage(context, userId);
+        var t0 = new DateTime(2026, 5, 1, 10, 0, 0, DateTimeKind.Utc);
+        var tBackdated = t0.AddMinutes(5);
+        var tNewer = t0.AddHours(1);
+
+        context.Words.AddRange(
+            new Word { WordId = 40, UserId = userId, LanguageId = 1, Term = "Casa", Status = 2, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 41, UserId = userId, LanguageId = 1, Term = "Otro", Status = 3, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 42, UserId = userId, LanguageId = 1, Term = "Nuevo", Status = 1, LastEditedAt = tNewer, LastStatusEditedAt = tNewer, LastTranslationEditedAt = tNewer });
+        context.WordTranslations.Add(new WordTranslation { WordId = 40, Translation = "pair", CreatedAt = t0, UpdatedAt = t0 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateWordsController(context, userId);
+        Assert.Equal(3, Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await first.GetWordsByLanguage(1, skipSort: true)).Value!.Count());
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // 1. Same-length Term rewrite without timestamp bump.
+        var w40 = await context.Words.SingleAsync(w => w.WordId == 40);
+        w40.Term = "casa";
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var second = CreateWordsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var afterTermRewrite = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await second.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal("casa", afterTermRewrite.Single(w => w.WordId == 40).Term);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // 2. Cancelling backdated offline status swap (earlier than Word 42's timestamps).
+        var swapA = await context.Words.SingleAsync(w => w.WordId == 40);
+        var swapB = await context.Words.SingleAsync(w => w.WordId == 41);
+        swapA.Status = 3;
+        swapA.LastEditedAt = tBackdated;
+        swapA.LastStatusEditedAt = tBackdated;
+        swapB.Status = 2;
+        swapB.LastEditedAt = tBackdated;
+        swapB.LastStatusEditedAt = tBackdated;
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var third = CreateWordsController(context, userId);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var afterSwap = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await third.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal(3, afterSwap.Single(w => w.WordId == 40).Status);
+        Assert.Equal(2, afterSwap.Single(w => w.WordId == 41).Status);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        // 3. Same-length translation edit without any timestamp bump.
+        var trans = await context.WordTranslations.SingleAsync(t => t.WordId == 40);
+        trans.Translation = "dual";
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var fourth = CreateWordsController(context, userId);
+        fourth.Request.Headers.IfNoneMatch = etag3;
+        var afterTranslation = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await fourth.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal("dual", afterTranslation.Single(w => w.WordId == 40).Translation);
+        Assert.NotEqual(etag3, fourth.Response.Headers.ETag.ToString());
+    }
+
+    [Theory]
+    [InlineData("languageCode")]
+    [InlineData("languageName")]
+    [InlineData("isAudioLesson")]
+    public async Task GetText_InvalidatesETagWhenLanguageMetadataOrIsAudioLessonChangesWithoutBumpingStatsUpdatedAt(string change)
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserAndLanguage(context, userId);
+        var timestamp = new DateTime(2026, 5, 1, 10, 30, 0, DateTimeKind.Utc);
+        context.Texts.Add(new Text
+        {
+            TextId = 17, UserId = userId, LanguageId = 1, Title = "Lesson", Content = "hola",
+            IsAudioLesson = false, CreatedAt = timestamp, StatsUpdatedAt = timestamp
+        });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        var initialDto = Assert.IsType<TextDetailDto>((await first.GetText(17)).Value);
+        var etag = first.Response.Headers.ETag.ToString();
+
+        context.ChangeTracker.Clear();
+        var language = await context.Languages.SingleAsync(l => l.LanguageId == 1);
+        var text = await context.Texts.SingleAsync(t => t.TextId == 17);
+        if (change == "languageCode") language.Code = "es-MX";
+        if (change == "languageName") language.Name = "Castilian";
+        if (change == "isAudioLesson") text.IsAudioLesson = true;
+        await context.SaveChangesAsync(); // StatsUpdatedAt deliberately unchanged.
+        context.ChangeTracker.Clear();
+
+        var second = CreateTextsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag;
+        var updatedDto = Assert.IsType<TextDetailDto>((await second.GetText(17)).Value);
+        Assert.Equal(initialDto.StudyRevision, updatedDto.StudyRevision);
+        Assert.NotEqual(etag, second.Response.Headers.ETag.ToString());
+        if (change == "languageCode") Assert.Equal("es-MX", updatedDto.LanguageCode);
+        if (change == "languageName") Assert.Equal("Castilian", updatedDto.LanguageName);
+        if (change == "isAudioLesson") Assert.True(updatedDto.IsAudioLesson);
+    }
 }

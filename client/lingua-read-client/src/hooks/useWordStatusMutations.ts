@@ -7,6 +7,7 @@ import { isOfflineQueued } from '../utils/offline/enqueueIfOffline';
 import { getConflictingWord, subscribeOfflineEvent, subscribeWordReplay, type WordReplayResult } from '../utils/offline/events';
 import { drain, removePending, type PendingOp, type WordConflict, type WordEditVersion } from '../utils/offline/syncQueue';
 import { productionSyncHandlers } from '../utils/offline/handlers';
+import { clearLanguageVocabularyCache, invalidateLanguageVocabularyCache } from '../utils/readerLanguageVocabularyCache';
 
 export type WordStatusTarget = {
   textId: number | string;
@@ -324,6 +325,7 @@ class WordStatusCoordinator {
           entity.queuedRequests.push({ request, op, active: true });
           this.updateQueuedState(entity);
         } else {
+          invalidateLanguageVocabularyCache(this.args.languageId);
           const savedWord = returnedWord(result);
           this.identify(entity, savedWord);
           entity.confirmedStatus = savedWord?.status ?? request.status;
@@ -368,7 +370,10 @@ class WordStatusCoordinator {
     if (entity.queuedOffline) {
       entity.error = undefined;
       this.publish(entity, `${entity.term}: Queued offline.`);
-      await drain(productionSyncHandlers);
+      const result = await drain(productionSyncHandlers);
+      if (result?.succeeded && result.succeeded > 0) {
+        clearLanguageVocabularyCache();
+      }
     } else await this.mutate(entity.lastIntent, generation, entity.reviewed);
   };
 
@@ -442,6 +447,7 @@ class WordStatusCoordinator {
     if (!queued) return;
     const latest = queued.active && queued.request.sequence === entity.sequence;
     if (outcome === 'confirmed') {
+      invalidateLanguageVocabularyCache(this.args.languageId);
       const savedWord = returnedWord(result);
       this.identify(entity, savedWord);
       if (queued.request.sequence >= entity.confirmedSequence) {

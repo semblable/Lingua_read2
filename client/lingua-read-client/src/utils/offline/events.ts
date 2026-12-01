@@ -43,7 +43,11 @@ function ensureSharedChannel(): void {
     const listeners = channelListeners.get(incomingType);
     if (!listeners) return;
     for (const entry of [...listeners]) {
-      entry();
+      try {
+        entry();
+      } catch (error) {
+        console.error('Offline event listener failed:', error);
+      }
     }
   };
   sharedSubscriberChannel = channel;

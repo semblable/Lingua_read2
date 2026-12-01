@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Form, Modal } from 'react-bootstrap';
-import { authLogin, ensureLoginSucceeded, LoginError } from '../../utils/api/auth';
+import { authLogin, authStatus, ensureLoginSucceeded, LoginError } from '../../utils/api/auth';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { WORD_STATUS_LABELS, type WordStatus } from '../../types/wordStatus';
 import { drain, pending, listWordConflicts, resolveWordConflict, type SyncHandlers, type WordConflict } from '../../utils/offline/syncQueue';
 import { notifyOfflineEvent, offlineSessionRevision, subscribeOfflineEvent } from '../../utils/offline/events';
+import { clearLanguageVocabularyCache } from '../../utils/readerLanguageVocabularyCache';
+import { syncAuthenticatedUserScope, useAuthStore } from '../../utils/store';
 
 interface OfflineIndicatorProps {
   /**
@@ -79,6 +81,9 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     setDraining(true);
     try {
       const result = await drain(handlers);
+      if (result?.succeeded && result.succeeded > 0) {
+        clearLanguageVocabularyCache();
+      }
       if (result.authRequired) {
         authRequiredRef.current = true;
         setAuthRequired(true);
@@ -119,12 +124,34 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       const token = recoveryToken.trim();
       const response = await (token ? authLogin(password, token) : authLogin(password));
       await ensureLoginSucceeded(response, 'Sign in failed.');
+      const status = await authStatus();
+      if (status.authenticated === false) {
+        throw new Error('Sign in failed.');
+      }
+      let userChanged = false;
+      if (status.authenticated) {
+        userChanged = await syncAuthenticatedUserScope(status.user?.id, useAuthStore.getState().user?.id);
+        useAuthStore.setState({
+          isAuthenticated: status.authenticated,
+          user: status.user || null,
+          needsSetup: false,
+          localMode: status.localMode ?? false,
+          logoutWarning: null,
+        });
+      }
       setPassword('');
-      notifyOfflineEvent('auth-restored');
+      authRequiredRef.current = false;
       setAuthRequired(false);
+      setRecoveryAvailable(false);
+      setRecoveryToken('');
       setShowLogin(false);
       nextAttemptAt.current = 0;
-      await handleDrainNow();
+      if (!userChanged) {
+        notifyOfflineEvent('auth-restored');
+        await handleDrainNow();
+      } else {
+        await refreshCount();
+      }
     } catch (error) {
       if (error instanceof LoginError && error.recoveryAvailable !== undefined) {
         setRecoveryAvailable(error.recoveryAvailable);

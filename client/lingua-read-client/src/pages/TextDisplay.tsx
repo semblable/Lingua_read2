@@ -68,7 +68,9 @@ import { mergeSavedWords, type AddTermsBatchResult, type Word } from '../utils/a
 import {
   clearLanguageVocabularyCache,
   getCachedLanguageVocabulary,
+  invalidateLanguageVocabularyCache,
   setCachedLanguageVocabulary,
+  vocabularyCacheGeneration,
 } from '../utils/readerLanguageVocabularyCache';
 import type { Language } from '../utils/api/languages';
 import type { DisplayedWord } from '../types/displayedWord';
@@ -815,6 +817,7 @@ const TextDisplay = () => {
       if (!isStillActive()) return;
       if (!vocabulary) {
         const cached = getCachedLanguageVocabulary(chapter.languageId, session);
+        const cacheGen = vocabularyCacheGeneration();
         const response = await request(
           languageUrl,
           cached?.etag ? { 'If-None-Match': cached.etag } : undefined
@@ -829,7 +832,7 @@ const TextDisplay = () => {
         if (response.status === 304 && cached) {
           vocabulary = cached.words;
           if (responseEtag && isStillActive()) {
-            setCachedLanguageVocabulary(chapter.languageId, responseEtag, cached.words, session);
+            setCachedLanguageVocabulary(chapter.languageId, responseEtag, cached.words, session, cacheGen);
           }
         } else {
           if (!response.ok) throw new Error('Failed to fetch reader vocabulary');
@@ -837,7 +840,9 @@ const TextDisplay = () => {
           if (!Array.isArray(parsed)) throw new Error('Invalid reader vocabulary payload');
           vocabulary = parsed as Word[];
           if (responseEtag && isStillActive()) {
-            setCachedLanguageVocabulary(chapter.languageId, responseEtag, vocabulary, session);
+            setCachedLanguageVocabulary(chapter.languageId, responseEtag, vocabulary, session, cacheGen);
+          } else if (!responseEtag && isStillActive()) {
+            invalidateLanguageVocabularyCache(chapter.languageId);
           }
         }
       }
@@ -879,6 +884,7 @@ const TextDisplay = () => {
       && chapterNavSeqRef.current === navSeq
       && offlineSessionRevision() === session);
     if (!checkCurrent() || !chapter) return;
+    invalidateLanguageVocabularyCache(chapter.languageId);
     const savedWords = saved?.words;
     if (Array.isArray(savedWords)) {
       setWords(prev => reconcileWords(
@@ -2305,6 +2311,7 @@ const TextDisplay = () => {
     setSaveSuccess(false);
     try {
       await deleteWord(wordToDelete.wordId);
+      invalidateLanguageVocabularyCache(text?.languageId);
       await retireWordStatus(wordToDelete);
       setWords(prevWords => prevWords.filter(w => w.wordId !== wordToDelete.wordId));
       setDisplayedWord((prev) => (
@@ -2319,7 +2326,7 @@ const TextDisplay = () => {
     } finally {
       setProcessingWord(false);
     }
-  }, [displayedWord, getWordData, isTranslating, processingWord, retireWordStatus, selectedWord, setTranslation, setWords]);
+  }, [displayedWord, getWordData, isTranslating, processingWord, retireWordStatus, selectedWord, setTranslation, setWords, text?.languageId]);
 
   const wordInfoRetranslateContext = selectedWordAiContext || currentSentenceSegment?.text || '';
 

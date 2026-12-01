@@ -393,7 +393,8 @@ builder.Services.AddCors(options =>
         }
 
         policy.WithMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
-              .WithHeaders("Content-Type", "Authorization", "Accept", "X-Requested-With")
+              .WithHeaders("Content-Type", "Authorization", "Accept", "X-Requested-With", "If-None-Match")
+              .WithExposedHeaders("ETag", "Last-Modified")
               .AllowCredentials();
     });
 });

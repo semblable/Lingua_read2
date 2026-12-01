@@ -3,9 +3,15 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import OfflineIndicator from '../components/offline/OfflineIndicator';
-import { enqueue, drain, clearAll, listWordConflicts } from '../utils/offline/syncQueue';
-import { authLogin } from '../utils/api/auth';
-vi.mock('../utils/api/auth', async importOriginal => ({ ...await importOriginal(), authLogin: vi.fn() }));
+import { enqueue, drain, clearAll, pending, listWordConflicts } from '../utils/offline/syncQueue';
+import { authLogin, authStatus } from '../utils/api/auth';
+import { LAST_AUTH_USER_KEY } from '../utils/storage';
+import { useAuthStore } from '../utils/store';
+vi.mock('../utils/api/auth', async importOriginal => ({
+  ...await importOriginal(),
+  authLogin: vi.fn(),
+  authStatus: vi.fn(async () => ({ authenticated: true, user: { id: 'user-1' } })),
+}));
 
 const setOnline = (value) => {
   Object.defineProperty(window.navigator, 'onLine', {
@@ -100,7 +106,17 @@ describe('OfflineIndicator', () => {
   });
   beforeEach(async () => {
     setOnline(true);
+    localStorage.removeItem(LAST_AUTH_USER_KEY);
+    useAuthStore.setState({
+      isAuthenticated: false,
+      user: null,
+      isLoading: false,
+      needsSetup: false,
+      localMode: false,
+      logoutWarning: null,
+    });
     vi.clearAllMocks();
+    authStatus.mockResolvedValue({ authenticated: true, user: { id: 'user-1' } });
     try {
       await clearAll();
     } catch {
@@ -166,5 +182,53 @@ describe('OfflineIndicator', () => {
     await waitFor(() => {
       expect(noopHandlers.srsReview).toHaveBeenCalledTimes(1);
     });
+  });
+
+  test('signing back in as a different user wipes the previous user queued mutations without replaying them', async () => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'user-1');
+    await enqueue({ type: 'srsReview', payload: { cardId: 9, grade: 2 } });
+    const review = vi.fn().mockRejectedValueOnce({ status: 401 }).mockResolvedValue(undefined);
+    authLogin.mockResolvedValue(new Response('{}'));
+    authStatus.mockResolvedValueOnce({ authenticated: true, user: { id: 'user-2' } });
+
+    render(<OfflineIndicator handlers={{ ...noopHandlers, srsReview: review }} />);
+    fireEvent.click(await screen.findByTestId('offline-indicator'));
+    await screen.findByRole('dialog');
+
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'user2-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(async () => expect(await pending()).toBe(0));
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().user).toEqual({ id: 'user-2' });
+    expect(localStorage.getItem(LAST_AUTH_USER_KEY)).toBe('user-2');
+    expect(screen.queryByTestId('offline-indicator')).not.toBeInTheDocument();
+  });
+
+  test('keeps sign-in dialog open and avoids replaying queued ops when authStatus reports authenticated: false', async () => {
+    await enqueue({ type: 'srsReview', payload: { cardId: 9, grade: 2 } });
+    const review = vi.fn().mockRejectedValueOnce({ status: 401 }).mockResolvedValue(undefined);
+    const restoredListener = vi.fn();
+    window.addEventListener('lingua-read:offline-events:auth-restored', restoredListener);
+    authLogin.mockResolvedValue(new Response('{}'));
+    authStatus.mockResolvedValueOnce({ authenticated: false, user: null });
+
+    try {
+      render(<OfflineIndicator handlers={{ ...noopHandlers, srsReview: review }} />);
+      fireEvent.click(await screen.findByTestId('offline-indicator'));
+      await screen.findByRole('dialog');
+
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Sign in failed.');
+      expect(screen.getByRole('dialog')).toBeVisible();
+      expect(restoredListener).not.toHaveBeenCalled();
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(await pending()).toBe(1);
+    } finally {
+      window.removeEventListener('lingua-read:offline-events:auth-restored', restoredListener);
+    }
   });
 });

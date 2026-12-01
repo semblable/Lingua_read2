@@ -656,6 +656,67 @@ public class PostgresStudyActivityTests
     }
 
     [PostgresStudyFact]
+    public async Task GetText_InvalidatesETagOnSameLengthTermRewriteAndCancellingBackdatedStatusSwap()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        var t0 = new DateTime(2026, 11, 12, 10, 0, 0, DateTimeKind.Utc);
+        var tBackdated = t0.AddMinutes(5);
+        var tNewer = t0.AddHours(1);
+
+        writer.Words.AddRange(
+            new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "Casa", Status = 2, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 3, UserId = UserId, LanguageId = 1, Term = "Otro", Status = 3, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 4, UserId = UserId, LanguageId = 1, Term = "Nuevo", Status = 1, LastEditedAt = tNewer, LastStatusEditedAt = tNewer });
+        writer.TextWords.AddRange(
+            new TextWord { TextWordId = 2, TextId = 1, WordId = 2 },
+            new TextWord { TextWordId = 3, TextId = 1, WordId = 3 },
+            new TextWord { TextWordId = 4, TextId = 1, WordId = 4 });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Same-length Term rewrite without timestamp bump.
+        var w2 = await writer.Words.SingleAsync(w => w.WordId == 2);
+        w2.Term = "casa";
+        await writer.SaveChangesAsync();
+
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var afterTerm = Assert.IsType<TextDetailDto>((await second.GetText(1)).Value);
+        Assert.Equal("casa", afterTerm.Words.Single(w => w.WordId == 2).Term);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Cancelling backdated status swap (earlier than Word 4's timestamps).
+        var w3 = await writer.Words.SingleAsync(w => w.WordId == 3);
+        w2.Status = 3;
+        w2.LastEditedAt = tBackdated;
+        w2.LastStatusEditedAt = tBackdated;
+        w3.Status = 2;
+        w3.LastEditedAt = tBackdated;
+        w3.LastStatusEditedAt = tBackdated;
+        await writer.SaveChangesAsync();
+
+        var third = Texts(reader, provider);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var afterSwap = Assert.IsType<TextDetailDto>((await third.GetText(1)).Value);
+        Assert.Equal(3, afterSwap.Words.Single(w => w.WordId == 2).Status);
+        Assert.Equal(2, afterSwap.Words.Single(w => w.WordId == 3).Status);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        var recheck = Texts(reader, provider);
+        recheck.Request.Headers.IfNoneMatch = etag3;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetText(1)).Result).StatusCode);
+    }
+
+    [PostgresStudyFact]
     public async Task GetWordsByLanguage_EmitsETagAndCacheControl_AndSupportsSingleScan304()
     {
         await using var db = await Database.Create();
@@ -786,6 +847,62 @@ public class PostgresStudyActivityTests
         await writer.SaveChangesAsync();
         var etag8 = await ReadAndAssertMissAsync(etag7, items => Assert.Single(items));
         Assert.NotEqual(etag7, etag8);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetWordsByLanguage_InvalidatesETagOnSameLengthTermRewriteAndCancellingBackdatedStatusSwap()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        var t0 = new DateTime(2026, 11, 12, 10, 0, 0, DateTimeKind.Utc);
+        var tBackdated = t0.AddMinutes(5);
+        var tNewer = t0.AddHours(1);
+
+        writer.Words.AddRange(
+            new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "Casa", Status = 2, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 3, UserId = UserId, LanguageId = 1, Term = "Otro", Status = 3, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 4, UserId = UserId, LanguageId = 1, Term = "Nuevo", Status = 1, LastEditedAt = tNewer, LastStatusEditedAt = tNewer });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+
+        var first = Words(reader);
+        Assert.Equal(4, Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await first.GetWordsByLanguage(1, skipSort: true)).Value!.Count());
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Same-length Term rewrite without timestamp bump.
+        var w2 = await writer.Words.SingleAsync(w => w.WordId == 2);
+        w2.Term = "casa";
+        await writer.SaveChangesAsync();
+
+        var second = Words(reader);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var afterTerm = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await second.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal("casa", afterTerm.Single(w => w.WordId == 2).Term);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Cancelling backdated status swap (earlier than Word 4's timestamps).
+        var w3 = await writer.Words.SingleAsync(w => w.WordId == 3);
+        w2.Status = 3;
+        w2.LastEditedAt = tBackdated;
+        w2.LastStatusEditedAt = tBackdated;
+        w3.Status = 2;
+        w3.LastEditedAt = tBackdated;
+        w3.LastStatusEditedAt = tBackdated;
+        await writer.SaveChangesAsync();
+
+        var third = Words(reader);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var afterSwap = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await third.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal(3, afterSwap.Single(w => w.WordId == 2).Status);
+        Assert.Equal(2, afterSwap.Single(w => w.WordId == 3).Status);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        var recheck = Words(reader);
+        recheck.Request.Headers.IfNoneMatch = etag3;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetWordsByLanguage(1, skipSort: true)).Result).StatusCode);
     }
 
     [PostgresStudyFact]

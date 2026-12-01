@@ -10,17 +10,20 @@ function normalizeAuthUserId(value: unknown): string | null {
   return null;
 }
 
-async function syncAuthenticatedUserScope(
+export async function syncAuthenticatedUserScope(
   nextUserId: unknown,
   currentUserId: unknown
-): Promise<void> {
+): Promise<boolean> {
   const normalizedNext = normalizeAuthUserId(nextUserId);
-  if (!normalizedNext) return;
+  if (!normalizedNext) return false;
   const previousUserId = normalizeAuthUserId(currentUserId) ?? storage.getItem(LAST_AUTH_USER_KEY);
+  let userChanged = false;
   if (previousUserId && previousUserId !== normalizedNext) {
     await clearOfflineState();
+    userChanged = true;
   }
   storage.setItem(LAST_AUTH_USER_KEY, normalizedNext);
+  return userChanged;
 }
 
 // --- Auth Store ---

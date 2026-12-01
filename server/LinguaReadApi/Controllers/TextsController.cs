@@ -205,9 +205,8 @@ namespace LinguaReadApi.Controllers
             // Trim sub-second precision so the value round-trips cleanly through HTTP date format.
             var lastModified = DateTimeOffset.FromUnixTimeSeconds(new DateTimeOffset(modified).ToUnixTimeSeconds());
             var metadataFingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-                $"{modified.Ticks}\n{textDto.Title}\n{textDto.Tag}\n{textDto.WordLinkingStatus}\n{textDto.StructuredContentRaw}\n{textDto.BookId}\n{textDto.BookTitle}\n{textDto.FolderId}\n{textDto.HasSrtContent}\n{textDto.TotalWords}\n{textDto.KnownWords}")))[..16];
+                $"{modified.Ticks}\n{textDto.Title}\n{textDto.Tag}\n{textDto.LanguageCode}\n{textDto.LanguageName}\n{textDto.IsAudioLesson}\n{textDto.WordLinkingStatus}\n{textDto.StructuredContentRaw}\n{textDto.BookId}\n{textDto.BookTitle}\n{textDto.FolderId}\n{textDto.HasSrtContent}\n{textDto.TotalWords}\n{textDto.KnownWords}")))[..16];
             var etagPrefix = $"text-v3-{textDto.TextId}-{lastModified.ToUnixTimeSeconds()}-{textDto.StudyRevision}-{textDto.SegmentationProfile ?? "legacy"}-{metadataFingerprint}-";
-            var countUnicodeScalars = _context.Database.IsNpgsql();
 
             string etag;
             var notModified = false;
@@ -235,12 +234,7 @@ namespace LinguaReadApi.Controllers
                         Term = link.Word.Term,
                         Status = link.Word.Status,
                         HasTranslation = link.Word.Translation != null,
-                        Translation = link.Word.Translation != null ? link.Word.Translation.Translation : null,
-                        LastEditedAt = link.Word.LastEditedAt,
-                        LastStatusEditedAt = link.Word.LastStatusEditedAt,
-                        LastTranslationEditedAt = link.Word.LastTranslationEditedAt,
-                        TranslationCreatedAt = link.Word.Translation != null ? (DateTime?)link.Word.Translation.CreatedAt : null,
-                        TranslationUpdatedAt = link.Word.Translation != null ? link.Word.Translation.UpdatedAt : null
+                        Translation = link.Word.Translation != null ? link.Word.Translation.Translation : null
                     })
                     .ToListAsync(cancellationToken);
 
@@ -252,7 +246,7 @@ namespace LinguaReadApi.Controllers
                     Translation = row.Translation
                 }).ToList();
 
-                var watermark = ComputeLinkedWordsWatermark(linkedRows, countUnicodeScalars);
+                var watermark = ComputeLinkedWordsWatermark(linkedRows);
                 etag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
             }
 
@@ -264,122 +258,84 @@ namespace LinguaReadApi.Controllers
 
         private async Task<LinkedWordsWatermark> ReadLinkedWordsWatermarkAsync(int textId, Guid userId, CancellationToken cancellationToken)
         {
-            // Explicit joins keep EF Core from emitting correlated scalar subqueries per aggregate.
-            var aggregate = await (
-                from link in _context.TextWords.AsNoTracking()
-                join word in _context.Words.AsNoTracking() on link.WordId equals word.WordId
-                join trans in _context.WordTranslations.AsNoTracking() on word.WordId equals trans.WordId into transGroup
-                from trans in transGroup.DefaultIfEmpty()
-                where link.TextId == textId && word.UserId == userId
-                group new { link, word, trans } by 1 into g
-                select new LinkedWordsAggregateRow
+            if (_context.Database.IsNpgsql())
+            {
+                var aggregate = (await _context.Database.SqlQuery<LinkedWordsAggregateRow>($"""
+                    SELECT
+                        COUNT(*)::int AS "Count",
+                        COALESCE(BIT_XOR(('x' || substr(d.h, 1, 16))::bit(64)::bigint), 0::bigint) AS "DigestHigh",
+                        COALESCE(BIT_XOR(('x' || substr(d.h, 17, 16))::bit(64)::bigint), 0::bigint) AS "DigestLow"
+                    FROM "TextWords" AS tw
+                    INNER JOIN "Words" AS w ON tw."WordId" = w."WordId"
+                    LEFT JOIN "WordTranslations" AS wt ON w."WordId" = wt."WordId"
+                    CROSS JOIN LATERAL (
+                        SELECT md5(
+                            tw."TextWordId"::text || ':' ||
+                            w."WordId"::text || ':' ||
+                            w."Status"::text || ':' ||
+                            CASE WHEN wt."WordId" IS NOT NULL THEN '1' ELSE '0' END || ':' ||
+                            octet_length(COALESCE(w."Term", ''))::text || ':' ||
+                            COALESCE(w."Term", '') || ':' ||
+                            COALESCE(wt."Translation", '')
+                        ) AS h
+                    ) AS d
+                    WHERE tw."TextId" = {textId} AND w."UserId" = {userId}
+                    """).ToListAsync(cancellationToken)).FirstOrDefault();
+
+                if (aggregate == null || aggregate.Count == 0)
+                    return LinkedWordsWatermark.Empty;
+
+                return new LinkedWordsWatermark(aggregate.Count, aggregate.DigestHigh, aggregate.DigestLow);
+            }
+
+            var rows = await _context.TextWords
+                .AsNoTracking()
+                .Where(link => link.TextId == textId && link.Word.UserId == userId)
+                .Select(link => new LinkedWordRow
                 {
-                    Count = g.Count(),
-                    MaxTextWordId = g.Max(x => x.link.TextWordId),
-                    WordIdSum = g.Sum(x => (long)x.link.WordId),
-                    StatusSum = g.Sum(x => (long)x.word.Status),
-                    TermLengthSum = g.Sum(x => (long)x.word.Term.Length),
-                    TranslationCount = g.Sum(x => x.trans != null ? 1 : 0),
-                    TranslationLengthSum = g.Sum(x => x.trans != null ? (long)x.trans.Translation.Length : 0L),
-                    MaxLastEdited = g.Max(x => x.word.LastEditedAt),
-                    MaxLastStatusEdited = g.Max(x => x.word.LastStatusEditedAt),
-                    MaxLastTranslationEdited = g.Max(x => x.word.LastTranslationEditedAt),
-                    MaxTranslationCreated = g.Max(x => x.trans != null ? (DateTime?)x.trans.CreatedAt : null),
-                    MaxTranslationUpdated = g.Max(x => x.trans != null ? x.trans.UpdatedAt : null)
+                    TextWordId = link.TextWordId,
+                    WordId = link.Word.WordId,
+                    Term = link.Word.Term,
+                    Status = link.Word.Status,
+                    HasTranslation = link.Word.Translation != null,
+                    Translation = link.Word.Translation != null ? link.Word.Translation.Translation : null
                 })
-                .FirstOrDefaultAsync(cancellationToken);
+                .ToListAsync(cancellationToken);
 
-            if (aggregate == null)
-                return LinkedWordsWatermark.Empty;
-
-            return new LinkedWordsWatermark(
-                aggregate.Count,
-                aggregate.MaxTextWordId,
-                aggregate.WordIdSum,
-                aggregate.StatusSum,
-                aggregate.TermLengthSum,
-                aggregate.TranslationCount,
-                aggregate.TranslationLengthSum,
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastEdited),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastStatusEdited),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastTranslationEdited),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxTranslationCreated),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxTranslationUpdated));
+            return ComputeLinkedWordsWatermark(rows);
         }
 
-        private static LinkedWordsWatermark ComputeLinkedWordsWatermark(IReadOnlyList<LinkedWordRow> rows, bool countUnicodeScalars)
+        private static LinkedWordsWatermark ComputeLinkedWordsWatermark(IReadOnlyList<LinkedWordRow> rows)
         {
             if (rows.Count == 0)
                 return LinkedWordsWatermark.Empty;
 
-            int maxTextWordId = int.MinValue;
-            long wordIdSum = 0;
-            long statusSum = 0;
-            long termLengthSum = 0;
-            int translationCount = 0;
-            long translationLengthSum = 0;
-            long maxLastEditedTicks = 0;
-            long maxLastStatusEditedTicks = 0;
-            long maxLastTranslationEditedTicks = 0;
-            long maxTranslationCreatedTicks = 0;
-            long maxTranslationUpdatedTicks = 0;
+            long digestHigh = 0;
+            long digestLow = 0;
 
             foreach (var row in rows)
             {
-                if (row.TextWordId > maxTextWordId)
-                    maxTextWordId = row.TextWordId;
-
-                wordIdSum += row.WordId;
-                statusSum += row.Status;
-                termLengthSum += ConditionalRequestHelper.CountLengthUnits(row.Term, countUnicodeScalars);
-
-                if (row.HasTranslation)
-                {
-                    translationCount++;
-                    translationLengthSum += ConditionalRequestHelper.CountLengthUnits(row.Translation, countUnicodeScalars);
-                }
-
-                maxLastEditedTicks = Math.Max(maxLastEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastEditedAt));
-                maxLastStatusEditedTicks = Math.Max(maxLastStatusEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastStatusEditedAt));
-                maxLastTranslationEditedTicks = Math.Max(maxLastTranslationEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastTranslationEditedAt));
-                maxTranslationCreatedTicks = Math.Max(maxTranslationCreatedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.TranslationCreatedAt));
-                maxTranslationUpdatedTicks = Math.Max(maxTranslationUpdatedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.TranslationUpdatedAt));
+                var (high, low) = ConditionalRequestHelper.ComputeWordDigest(
+                    row.WordId,
+                    row.Status,
+                    row.HasTranslation,
+                    row.Term,
+                    row.HasTranslation ? row.Translation : string.Empty,
+                    row.TextWordId);
+                digestHigh ^= high;
+                digestLow ^= low;
             }
 
-            return new LinkedWordsWatermark(
-                rows.Count,
-                maxTextWordId,
-                wordIdSum,
-                statusSum,
-                termLengthSum,
-                translationCount,
-                translationLengthSum,
-                maxLastEditedTicks,
-                maxLastStatusEditedTicks,
-                maxLastTranslationEditedTicks,
-                maxTranslationCreatedTicks,
-                maxTranslationUpdatedTicks);
+            return new LinkedWordsWatermark(rows.Count, digestHigh, digestLow);
         }
 
-        internal readonly record struct LinkedWordsWatermark(
-            int Count,
-            int MaxTextWordId,
-            long WordIdSum,
-            long StatusSum,
-            long TermLengthSum,
-            int TranslationCount,
-            long TranslationLengthSum,
-            long MaxLastEditedTicks,
-            long MaxLastStatusEditedTicks,
-            long MaxLastTranslationEditedTicks,
-            long MaxTranslationCreatedTicks,
-            long MaxTranslationUpdatedTicks)
+        internal readonly record struct LinkedWordsWatermark(int Count, long DigestHigh, long DigestLow)
         {
-            public static LinkedWordsWatermark Empty => new(0, 0, 0L, 0L, 0L, 0, 0L, 0L, 0L, 0L, 0L, 0L);
+            public static LinkedWordsWatermark Empty => new(0, 0L, 0L);
 
             public string ToFingerprint()
             {
-                var payload = $"{Count}\n{MaxTextWordId}\n{WordIdSum}\n{StatusSum}\n{TermLengthSum}\n{TranslationCount}\n{TranslationLengthSum}\n{MaxLastEditedTicks}\n{MaxLastStatusEditedTicks}\n{MaxLastTranslationEditedTicks}\n{MaxTranslationCreatedTicks}\n{MaxTranslationUpdatedTicks}";
+                var payload = $"v2\n{Count}\n{DigestHigh:x16}\n{DigestLow:x16}";
                 return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))[..16];
             }
         }
@@ -387,17 +343,8 @@ namespace LinguaReadApi.Controllers
         private sealed class LinkedWordsAggregateRow
         {
             public int Count { get; init; }
-            public int MaxTextWordId { get; init; }
-            public long WordIdSum { get; init; }
-            public long StatusSum { get; init; }
-            public long TermLengthSum { get; init; }
-            public int TranslationCount { get; init; }
-            public long TranslationLengthSum { get; init; }
-            public DateTime? MaxLastEdited { get; init; }
-            public DateTime? MaxLastStatusEdited { get; init; }
-            public DateTime? MaxLastTranslationEdited { get; init; }
-            public DateTime? MaxTranslationCreated { get; init; }
-            public DateTime? MaxTranslationUpdated { get; init; }
+            public long DigestHigh { get; init; }
+            public long DigestLow { get; init; }
         }
 
         private sealed class LinkedWordRow
@@ -408,11 +355,6 @@ namespace LinguaReadApi.Controllers
             public int Status { get; init; }
             public bool HasTranslation { get; init; }
             public string? Translation { get; init; }
-            public DateTime? LastEditedAt { get; init; }
-            public DateTime? LastStatusEditedAt { get; init; }
-            public DateTime? LastTranslationEditedAt { get; init; }
-            public DateTime? TranslationCreatedAt { get; init; }
-            public DateTime? TranslationUpdatedAt { get; init; }
         }
 
         [HttpGet("{id}/reader-vocabulary")]

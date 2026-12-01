@@ -19,6 +19,13 @@ export { LAST_AUTH_USER_KEY };
  * caller is not expected to handle errors.
  */
 export async function clearOfflineCaches(): Promise<void> {
+  // Wipe in-memory reader caches synchronously before any async Cache Storage
+  // awaits so an in-flight request sees the bumped generation immediately.
+  clearLanguageVocabularyCache();
+  // No-op until the one-time bookmark upload has run: before that the cache
+  // is the only copy of those bookmarks.
+  clearCachedBookmarks();
+  clearCachedSentenceProgress();
   try {
     if (typeof caches !== 'undefined') {
       const names = await caches.keys();
@@ -27,11 +34,6 @@ export async function clearOfflineCaches(): Promise<void> {
   } catch {
     /* swallow — best effort */
   }
-  // No-op until the one-time bookmark upload has run: before that the cache
-  // is the only copy of those bookmarks.
-  clearCachedBookmarks();
-  clearCachedSentenceProgress();
-  clearLanguageVocabularyCache();
 }
 
 /** Explicit logout discards queued mutations; session expiry must preserve them. */

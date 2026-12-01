@@ -5,6 +5,7 @@ import { newClientEventId } from '../offline/clientEventId';
 import { removePending } from '../offline/syncQueue';
 import { tzOffsetMinutes as tzOffset } from '../timezone';
 import type { SrsExampleSentenceDisplay } from './settings';
+import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 
 export type SrsDueCards = ResponseOf<'/api/Srs/due', 'get'>;
 export type SrsStats = ResponseOf<'/api/Srs/stats', 'get'>;
@@ -88,6 +89,7 @@ export const submitSrsReview = async (
   if (response && typeof response === 'object' && 'offline' in response) {
     return { queued: true, clientEventId };
   }
+  clearLanguageVocabularyCache();
   return { queued: false, clientEventId, result: response as SrsReviewResult };
 };
 
@@ -140,10 +142,12 @@ export const updateSrsDeckSettings = (
 export const undoSrsReview = async (
   review: { srsReviewLogId: number } | { clientEventId: string }
 ): Promise<unknown> => {
-  return await fetchApi(srsUrl('undo'), {
+  const result = await fetchApi(srsUrl('undo'), {
     method: 'POST',
     body: JSON.stringify(review)
   });
+  clearLanguageVocabularyCache();
+  return result;
 };
 
 /** Drops a grade still waiting in the offline queue. Returns false if it already synced. */

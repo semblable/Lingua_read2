@@ -2,6 +2,7 @@ using System.Data;
 using System.Data.Common;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
@@ -104,14 +105,31 @@ public class PostgresStudyActivityTests
             Assert.Equal(304, cached.StatusCode);
             Assert.Equal(etag, controller.Response.Headers.ETag.ToString());
             Assert.Equal("private, no-cache", controller.Response.Headers.CacheControl.ToString());
-            Assert.Equal(body.Sql, Assert.Single(commands.Items).Sql);
+            Assert.Equal(2, commands.Items.Count);
+            Assert.Equal(body.Sql, commands.Items[0].Sql);
+            var watermarkSql = commands.Items[1].Sql;
+            Assert.Single(Regex.Matches(watermarkSql, "\"TextWords\""));
+            Assert.Single(Regex.Matches(watermarkSql, "\"Words\""));
+            Assert.DoesNotContain("\"Content\"", watermarkSql);
+            Assert.DoesNotContain("\"StructuredContent\"", watermarkSql);
+            Assert.DoesNotContain("ORDER BY", watermarkSql, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("AS \"Term\"", watermarkSql);
+            Assert.NotNull(commands.Items[0].TransactionId);
+            Assert.Equal(commands.Items[0].TransactionId, commands.Items[1].TransactionId);
+            Assert.Equal(IsolationLevel.RepeatableRead, commands.Items[0].Isolation);
         }
 
-        commands.Items.Clear();
-        controller = Texts(reader, provider);
-        controller.Request.Headers.IfNoneMatch = etag.Trim('"');
-        Assert.IsType<TextDetailDto>((await controller.GetText(1)).Value);
-        Assert.Equal(3, commands.Items.Count);
+        foreach (var invalidHeader in new[] { etag.Trim('"'), $"w/{etag}" })
+        {
+            commands.Items.Clear();
+            controller = Texts(reader, provider);
+            controller.Request.Headers.IfNoneMatch = invalidHeader;
+            Assert.IsType<TextDetailDto>((await controller.GetText(1)).Value);
+            Assert.Equal(3, commands.Items.Count);
+            Assert.Equal(body.Sql, commands.Items[0].Sql);
+            Assert.Equal(words.Sql, commands.Items[1].Sql);
+            Assert.StartsWith("UPDATE \"Texts\"", commands.Items[2].Sql);
+        }
 
         commands.Items.Clear();
         controller = Texts(reader, provider);
@@ -345,6 +363,296 @@ public class PostgresStudyActivityTests
         await writer.SaveChangesAsync();
         var etag4 = await FetchETagAsync(etag3);
         Assert.NotEqual(etag3, etag4);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_InvalidatesETagWhenLinkedWordStatusChangesWithoutBumpingTextStats()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "two", Status = 2 });
+        writer.TextWords.Add(new TextWord { TextWordId = 2, TextId = 1, WordId = 2 });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        Assert.Equal(2, Assert.Single(initial.Words).Status);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        var recheck = Texts(reader, provider);
+        recheck.Request.Headers.IfNoneMatch = etag1;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetText(1)).Result).StatusCode);
+        Assert.Equal(etag1, recheck.Response.Headers.ETag.ToString());
+
+        // Change Status 2 -> 3 without changing TotalWords, KnownWords, or StatsUpdatedAt.
+        var word = await writer.Words.SingleAsync(w => w.WordId == 2);
+        word.Status = 3;
+        await writer.SaveChangesAsync();
+
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var updated = Assert.IsType<TextDetailDto>((await second.GetText(1)).Value);
+        Assert.Equal(3, Assert.Single(updated.Words).Status);
+        Assert.NotEqual(etag1, second.Response.Headers.ETag.ToString());
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_InvalidatesETagWhenLinkedWordTranslationIsAddedEditedOrCleared()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "two", Status = 2 });
+        writer.TextWords.Add(new TextWord { TextWordId = 2, TextId = 1, WordId = 2 });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        Assert.Null(Assert.Single(initial.Words).Translation);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Add translation
+        var createdAt = new DateTime(2026, 11, 12, 10, 0, 0, DateTimeKind.Utc);
+        writer.WordTranslations.Add(new WordTranslation { WordId = 2, Translation = "pair", CreatedAt = createdAt });
+        var word = await writer.Words.SingleAsync(w => w.WordId == 2);
+        word.LastEditedAt = createdAt;
+        word.LastTranslationEditedAt = createdAt;
+        await writer.SaveChangesAsync();
+
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var added = Assert.IsType<TextDetailDto>((await second.GetText(1)).Value);
+        Assert.Equal("pair", Assert.Single(added.Words).Translation);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Same-length translation edit changing timestamps
+        var updatedAt = createdAt.AddSeconds(5);
+        var translation = await writer.WordTranslations.SingleAsync(t => t.WordId == 2);
+        translation.Translation = "dual";
+        translation.UpdatedAt = updatedAt;
+        word.LastEditedAt = updatedAt;
+        word.LastTranslationEditedAt = updatedAt;
+        await writer.SaveChangesAsync();
+
+        var third = Texts(reader, provider);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var edited = Assert.IsType<TextDetailDto>((await third.GetText(1)).Value);
+        Assert.Equal("dual", Assert.Single(edited.Words).Translation);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        // Clear translation
+        writer.WordTranslations.Remove(translation);
+        word.LastEditedAt = updatedAt.AddSeconds(5);
+        word.LastTranslationEditedAt = updatedAt.AddSeconds(5);
+        await writer.SaveChangesAsync();
+
+        var fourth = Texts(reader, provider);
+        fourth.Request.Headers.IfNoneMatch = etag3;
+        var cleared = Assert.IsType<TextDetailDto>((await fourth.GetText(1)).Value);
+        Assert.Null(Assert.Single(cleared.Words).Translation);
+        Assert.NotEqual(etag3, fourth.Response.Headers.ETag.ToString());
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_InvalidatesETagWhenTextWordLinkIsAddedOrRemoved()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "two", Status = 2 });
+        writer.TextWords.Add(new TextWord { TextWordId = 1, TextId = 1, WordId = 1 });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        Assert.Equal(["one"], initial.Words.Select(w => w.Term));
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Add link
+        writer.TextWords.Add(new TextWord { TextWordId = 2, TextId = 1, WordId = 2 });
+        await writer.SaveChangesAsync();
+
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var added = Assert.IsType<TextDetailDto>((await second.GetText(1)).Value);
+        Assert.Equal(["one", "two"], added.Words.Select(w => w.Term));
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Remove link
+        writer.TextWords.Remove(await writer.TextWords.SingleAsync(tw => tw.TextWordId == 2));
+        await writer.SaveChangesAsync();
+
+        var third = Texts(reader, provider);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var removed = Assert.IsType<TextDetailDto>((await third.GetText(1)).Value);
+        Assert.Equal(["one"], removed.Words.Select(w => w.Term));
+        Assert.NotEqual(etag2, third.Response.Headers.ETag.ToString());
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_ZeroLinkedWordsProducesIdenticalETagOn200And304()
+    {
+        await using var db = await Database.Create();
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        var dto = Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        Assert.Empty(dto.Words);
+        var etag = first.Response.Headers.ETag.ToString();
+
+        foreach (var header in new[] { etag, "*", $"\"other\", W/{etag}" })
+        {
+            var recheck = Texts(reader, provider);
+            recheck.Request.Headers.IfNoneMatch = header;
+            var cached = Assert.IsType<StatusCodeResult>((await recheck.GetText(1)).Result);
+            Assert.Equal(304, cached.StatusCode);
+            Assert.Equal(etag, recheck.Response.Headers.ETag.ToString());
+        }
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_ConcurrentLinkedWordMutationBetweenQuery1AndWatermarkOrWordsReadUsesRepeatableReadSnapshot()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "two", Status = 2 });
+        writer.TextWords.Add(new TextWord { TextWordId = 1, TextId = 1, WordId = 1 });
+        await writer.SaveChangesAsync();
+
+        await using var baselineReader = db.Context();
+        using var baselineProvider = new ServiceCollection().AddSingleton(baselineReader).BuildServiceProvider();
+        var baseline = Texts(baselineReader, baselineProvider);
+        var original = Assert.IsType<TextDetailDto>((await baseline.GetText(1)).Value);
+        Assert.Equal(5, Assert.Single(original.Words).Status);
+        var etag1 = baseline.Response.Headers.ETag.ToString();
+
+        // Concurrent linked word mutation fires after Query 1 starts the RepeatableRead snapshot,
+        // right before the watermark aggregate query runs.
+        var commands = new TextDetailCommandCapture(async cancellationToken =>
+        {
+            var word = await writer.Words.SingleAsync(w => w.WordId == 1, cancellationToken);
+            word.Status = 3;
+            writer.TextWords.Add(new TextWord { TextWordId = 2, TextId = 1, WordId = 2 });
+            await writer.SaveChangesAsync(cancellationToken);
+        });
+        await using var reader = db.Context(commands);
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var concurrentConditional = Texts(reader, provider);
+        concurrentConditional.Request.Headers.IfNoneMatch = etag1;
+        var cached = Assert.IsType<StatusCodeResult>((await concurrentConditional.GetText(1)).Result);
+        Assert.Equal(304, cached.StatusCode);
+        Assert.Equal(etag1, concurrentConditional.Response.Headers.ETag.ToString());
+        Assert.Equal(2, commands.Items.Count);
+        Assert.Equal(commands.Items[0].TransactionId, commands.Items[1].TransactionId);
+        Assert.Equal(IsolationLevel.RepeatableRead, commands.Items[0].Isolation);
+
+        // Next request sees the committed mutation and returns 200 OK with updated Words and new ETag.
+        var afterMutation = Texts(baselineReader, baselineProvider);
+        afterMutation.Request.Headers.IfNoneMatch = etag1;
+        var updated = Assert.IsType<TextDetailDto>((await afterMutation.GetText(1)).Value);
+        Assert.Equal(new[] { (1, 3), (2, 2) }, updated.Words.Select(w => (w.WordId, w.Status)).ToArray());
+        Assert.NotEqual(etag1, afterMutation.Response.Headers.ETag.ToString());
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_NonBmpEmojiTranslationAndTerm_ProducesIdenticalETagOn200And304()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "😀", Status = 2 });
+        writer.WordTranslations.Add(new WordTranslation { WordId = 2, Translation = "😀 hello" });
+        writer.TextWords.Add(new TextWord { TextWordId = 2, TextId = 1, WordId = 2 });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        var dto = Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        var linked = Assert.Single(dto.Words);
+        Assert.Equal(("😀", "😀 hello"), (linked.Term, linked.Translation));
+        var etag = first.Response.Headers.ETag.ToString();
+
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = etag;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await second.GetText(1)).Result).StatusCode);
+        Assert.Equal(etag, second.Response.Headers.ETag.ToString());
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_StaleV3ETagMatchingPrefix_FallsThroughInsideSameRepeatableReadTransaction()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.TextWords.Add(new TextWord { TextWordId = 1, TextId = 1, WordId = 1 });
+        await writer.SaveChangesAsync();
+
+        var commands = new TextDetailCommandCapture();
+        await using var reader = db.Context(commands);
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        var etag = first.Response.Headers.ETag.ToString();
+        var lastDash = etag.LastIndexOf('-');
+        var staleMatchingPrefix = string.Concat(etag.AsSpan(0, lastDash + 1), "0000000000000000\"");
+
+        commands.Items.Clear();
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = staleMatchingPrefix;
+        var dto = Assert.IsType<TextDetailDto>((await second.GetText(1)).Value);
+        Assert.Single(dto.Words);
+        Assert.Equal(etag, second.Response.Headers.ETag.ToString());
+
+        Assert.Equal(4, commands.Items.Count);
+        Assert.NotNull(commands.Items[0].TransactionId);
+        Assert.Equal(commands.Items[0].TransactionId, commands.Items[1].TransactionId);
+        Assert.Equal(commands.Items[0].TransactionId, commands.Items[2].TransactionId);
+        Assert.Equal(IsolationLevel.RepeatableRead, commands.Items[0].Isolation);
+        Assert.Single(Regex.Matches(commands.Items[1].Sql, "\"TextWords\""));
+        Assert.Contains("ORDER BY", commands.Items[2].Sql);
+        Assert.StartsWith("UPDATE \"Texts\"", commands.Items[3].Sql);
+        Assert.NotEqual(commands.Items[0].TransactionId, commands.Items[3].TransactionId);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_InvalidatesETagWhenLinkedWordTermLengthChangesWithoutBumpingTimestamps()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.Words.Add(new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "cafe\u0301", Status = 2 });
+        writer.TextWords.Add(new TextWord { TextWordId = 2, TextId = 1, WordId = 2 });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        Assert.Equal("cafe\u0301", Assert.Single(initial.Words).Term);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        var word = await writer.Words.SingleAsync(w => w.WordId == 2);
+        word.Term = "café"; // Normalized NFC form without bumping LastEditedAt.
+        await writer.SaveChangesAsync();
+
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var updated = Assert.IsType<TextDetailDto>((await second.GetText(1)).Value);
+        Assert.Equal("café", Assert.Single(updated.Words).Term);
+        Assert.NotEqual(etag1, second.Response.Headers.ETag.ToString());
     }
 
     [PostgresStudyFact]

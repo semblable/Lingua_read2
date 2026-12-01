@@ -201,36 +201,204 @@ namespace LinguaReadApi.Controllers
                 return default;
 
             // A source edit can change the study revision without bumping StatsUpdatedAt.
-            var rawModified = textDto.StatsUpdatedAt ?? textDto.CreatedAt;
-            var modified = rawModified.Kind == DateTimeKind.Local
-                ? rawModified.ToUniversalTime()
-                : DateTime.SpecifyKind(rawModified, DateTimeKind.Utc);
+            var modified = ToUtc(textDto.StatsUpdatedAt ?? textDto.CreatedAt);
             // Trim sub-second precision so the value round-trips cleanly through HTTP date format.
             var lastModified = DateTimeOffset.FromUnixTimeSeconds(new DateTimeOffset(modified).ToUnixTimeSeconds());
             var metadataFingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                 $"{modified.Ticks}\n{textDto.Title}\n{textDto.Tag}\n{textDto.WordLinkingStatus}\n{textDto.StructuredContentRaw}\n{textDto.BookId}\n{textDto.BookTitle}\n{textDto.FolderId}\n{textDto.HasSrtContent}\n{textDto.TotalWords}\n{textDto.KnownWords}")))[..16];
-            var etag = $"\"text-v2-{textDto.TextId}-{lastModified.ToUnixTimeSeconds()}-{textDto.StudyRevision}-{textDto.SegmentationProfile ?? "legacy"}-{metadataFingerprint}\"";
-            var notModified = MatchesIfNoneMatch(ifNoneMatch, etag);
+            var etagPrefix = $"text-v3-{textDto.TextId}-{lastModified.ToUnixTimeSeconds()}-{textDto.StudyRevision}-{textDto.SegmentationProfile ?? "legacy"}-{metadataFingerprint}-";
+            var countUnicodeScalars = _context.Database.IsNpgsql();
+
+            string etag;
+            var notModified = false;
+            if (MightMatchIfNoneMatchPrefix(ifNoneMatch, etagPrefix))
+            {
+                var watermark = await ReadLinkedWordsWatermarkAsync(id, userId, cancellationToken);
+                etag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
+                notModified = MatchesIfNoneMatch(ifNoneMatch, etag);
+            }
+            else
+            {
+                etag = string.Empty;
+            }
+
             if (!notModified)
             {
-                textDto.Words = await _context.TextWords
+                var linkedRows = await _context.TextWords
                     .AsNoTracking()
                     .Where(link => link.TextId == id && link.Word.UserId == userId)
                     .OrderBy(link => link.TextWordId)
-                    .Select(link => new WordDto
+                    .Select(link => new LinkedWordRow
                     {
+                        TextWordId = link.TextWordId,
                         WordId = link.Word.WordId,
                         Term = link.Word.Term,
                         Status = link.Word.Status,
-                        Translation = link.Word.Translation != null ? link.Word.Translation.Translation : null
+                        HasTranslation = link.Word.Translation != null,
+                        Translation = link.Word.Translation != null ? link.Word.Translation.Translation : null,
+                        LastEditedAt = link.Word.LastEditedAt,
+                        LastStatusEditedAt = link.Word.LastStatusEditedAt,
+                        LastTranslationEditedAt = link.Word.LastTranslationEditedAt,
+                        TranslationCreatedAt = link.Word.Translation != null ? (DateTime?)link.Word.Translation.CreatedAt : null,
+                        TranslationUpdatedAt = link.Word.Translation != null ? link.Word.Translation.UpdatedAt : null
                     })
                     .ToListAsync(cancellationToken);
+
+                textDto.Words = linkedRows.Select(row => new WordDto
+                {
+                    WordId = row.WordId,
+                    Term = row.Term,
+                    Status = row.Status,
+                    Translation = row.Translation
+                }).ToList();
+
+                var watermark = ComputeLinkedWordsWatermark(linkedRows, countUnicodeScalars);
+                etag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
             }
 
             if (transaction != null)
                 await transaction.CommitAsync(cancellationToken);
 
             return (textDto, etag, lastModified, notModified);
+        }
+
+        private async Task<LinkedWordsWatermark> ReadLinkedWordsWatermarkAsync(int textId, Guid userId, CancellationToken cancellationToken)
+        {
+            // Explicit joins keep EF Core from emitting correlated scalar subqueries per aggregate.
+            var aggregate = await (
+                from link in _context.TextWords.AsNoTracking()
+                join word in _context.Words.AsNoTracking() on link.WordId equals word.WordId
+                join trans in _context.WordTranslations.AsNoTracking() on word.WordId equals trans.WordId into transGroup
+                from trans in transGroup.DefaultIfEmpty()
+                where link.TextId == textId && word.UserId == userId
+                group new { link, word, trans } by 1 into g
+                select new LinkedWordsAggregateRow
+                {
+                    Count = g.Count(),
+                    MaxTextWordId = g.Max(x => x.link.TextWordId),
+                    WordIdSum = g.Sum(x => (long)x.link.WordId),
+                    StatusSum = g.Sum(x => (long)x.word.Status),
+                    TermLengthSum = g.Sum(x => (long)x.word.Term.Length),
+                    TranslationCount = g.Sum(x => x.trans != null ? 1 : 0),
+                    TranslationLengthSum = g.Sum(x => x.trans != null ? (long)x.trans.Translation.Length : 0L),
+                    MaxLastEdited = g.Max(x => x.word.LastEditedAt),
+                    MaxLastStatusEdited = g.Max(x => x.word.LastStatusEditedAt),
+                    MaxLastTranslationEdited = g.Max(x => x.word.LastTranslationEditedAt),
+                    MaxTranslationCreated = g.Max(x => x.trans != null ? (DateTime?)x.trans.CreatedAt : null),
+                    MaxTranslationUpdated = g.Max(x => x.trans != null ? x.trans.UpdatedAt : null)
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (aggregate == null)
+                return LinkedWordsWatermark.Empty;
+
+            return new LinkedWordsWatermark(
+                aggregate.Count,
+                aggregate.MaxTextWordId,
+                aggregate.WordIdSum,
+                aggregate.StatusSum,
+                aggregate.TermLengthSum,
+                aggregate.TranslationCount,
+                aggregate.TranslationLengthSum,
+                UtcTicksOrZero(aggregate.MaxLastEdited),
+                UtcTicksOrZero(aggregate.MaxLastStatusEdited),
+                UtcTicksOrZero(aggregate.MaxLastTranslationEdited),
+                UtcTicksOrZero(aggregate.MaxTranslationCreated),
+                UtcTicksOrZero(aggregate.MaxTranslationUpdated));
+        }
+
+        private static LinkedWordsWatermark ComputeLinkedWordsWatermark(IReadOnlyList<LinkedWordRow> rows, bool countUnicodeScalars)
+        {
+            if (rows.Count == 0)
+                return LinkedWordsWatermark.Empty;
+
+            int maxTextWordId = int.MinValue;
+            long wordIdSum = 0;
+            long statusSum = 0;
+            long termLengthSum = 0;
+            int translationCount = 0;
+            long translationLengthSum = 0;
+            long maxLastEditedTicks = 0;
+            long maxLastStatusEditedTicks = 0;
+            long maxLastTranslationEditedTicks = 0;
+            long maxTranslationCreatedTicks = 0;
+            long maxTranslationUpdatedTicks = 0;
+
+            foreach (var row in rows)
+            {
+                if (row.TextWordId > maxTextWordId)
+                    maxTextWordId = row.TextWordId;
+
+                wordIdSum += row.WordId;
+                statusSum += row.Status;
+                termLengthSum += CountLengthUnits(row.Term, countUnicodeScalars);
+
+                if (row.HasTranslation)
+                {
+                    translationCount++;
+                    translationLengthSum += CountLengthUnits(row.Translation, countUnicodeScalars);
+                }
+
+                maxLastEditedTicks = Math.Max(maxLastEditedTicks, UtcTicksOrZero(row.LastEditedAt));
+                maxLastStatusEditedTicks = Math.Max(maxLastStatusEditedTicks, UtcTicksOrZero(row.LastStatusEditedAt));
+                maxLastTranslationEditedTicks = Math.Max(maxLastTranslationEditedTicks, UtcTicksOrZero(row.LastTranslationEditedAt));
+                maxTranslationCreatedTicks = Math.Max(maxTranslationCreatedTicks, UtcTicksOrZero(row.TranslationCreatedAt));
+                maxTranslationUpdatedTicks = Math.Max(maxTranslationUpdatedTicks, UtcTicksOrZero(row.TranslationUpdatedAt));
+            }
+
+            return new LinkedWordsWatermark(
+                rows.Count,
+                maxTextWordId,
+                wordIdSum,
+                statusSum,
+                termLengthSum,
+                translationCount,
+                translationLengthSum,
+                maxLastEditedTicks,
+                maxLastStatusEditedTicks,
+                maxLastTranslationEditedTicks,
+                maxTranslationCreatedTicks,
+                maxTranslationUpdatedTicks);
+        }
+
+        private static int CountLengthUnits(string? value, bool countUnicodeScalars)
+        {
+            if (string.IsNullOrEmpty(value))
+                return 0;
+            if (!countUnicodeScalars)
+                return value.Length;
+
+            var count = 0;
+            foreach (var _ in value.EnumerateRunes())
+                count++;
+            return count;
+        }
+
+        private static DateTime ToUtc(DateTime value) => value.Kind == DateTimeKind.Local
+            ? value.ToUniversalTime()
+            : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+        private static long UtcTicksOrZero(DateTime? dt) => dt.HasValue ? ToUtc(dt.Value).Ticks : 0L;
+
+        private static bool MightMatchIfNoneMatchPrefix(string ifNoneMatch, string etagPrefix)
+        {
+            if (string.IsNullOrWhiteSpace(ifNoneMatch)) return false;
+            foreach (var token in ifNoneMatch.Split(','))
+            {
+                var candidate = token.Trim();
+                if (candidate == "*")
+                    return true;
+
+                if (candidate.StartsWith("W/", StringComparison.Ordinal))
+                    candidate = candidate[2..];
+
+                if (candidate.Length >= 2 && candidate[0] == '"' && candidate[^1] == '"'
+                    && candidate.AsSpan(1, candidate.Length - 2).StartsWith(etagPrefix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static bool MatchesIfNoneMatch(string ifNoneMatch, string etag)
@@ -243,6 +411,60 @@ namespace LinguaReadApi.Controllers
                     return true;
             }
             return false;
+        }
+
+        internal readonly record struct LinkedWordsWatermark(
+            int Count,
+            int MaxTextWordId,
+            long WordIdSum,
+            long StatusSum,
+            long TermLengthSum,
+            int TranslationCount,
+            long TranslationLengthSum,
+            long MaxLastEditedTicks,
+            long MaxLastStatusEditedTicks,
+            long MaxLastTranslationEditedTicks,
+            long MaxTranslationCreatedTicks,
+            long MaxTranslationUpdatedTicks)
+        {
+            public static LinkedWordsWatermark Empty => new(0, 0, 0L, 0L, 0L, 0, 0L, 0L, 0L, 0L, 0L, 0L);
+
+            public string ToFingerprint()
+            {
+                var payload = $"{Count}\n{MaxTextWordId}\n{WordIdSum}\n{StatusSum}\n{TermLengthSum}\n{TranslationCount}\n{TranslationLengthSum}\n{MaxLastEditedTicks}\n{MaxLastStatusEditedTicks}\n{MaxLastTranslationEditedTicks}\n{MaxTranslationCreatedTicks}\n{MaxTranslationUpdatedTicks}";
+                return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))[..16];
+            }
+        }
+
+        private sealed class LinkedWordsAggregateRow
+        {
+            public int Count { get; init; }
+            public int MaxTextWordId { get; init; }
+            public long WordIdSum { get; init; }
+            public long StatusSum { get; init; }
+            public long TermLengthSum { get; init; }
+            public int TranslationCount { get; init; }
+            public long TranslationLengthSum { get; init; }
+            public DateTime? MaxLastEdited { get; init; }
+            public DateTime? MaxLastStatusEdited { get; init; }
+            public DateTime? MaxLastTranslationEdited { get; init; }
+            public DateTime? MaxTranslationCreated { get; init; }
+            public DateTime? MaxTranslationUpdated { get; init; }
+        }
+
+        private sealed class LinkedWordRow
+        {
+            public int TextWordId { get; init; }
+            public int WordId { get; init; }
+            public string Term { get; init; } = string.Empty;
+            public int Status { get; init; }
+            public bool HasTranslation { get; init; }
+            public string? Translation { get; init; }
+            public DateTime? LastEditedAt { get; init; }
+            public DateTime? LastStatusEditedAt { get; init; }
+            public DateTime? LastTranslationEditedAt { get; init; }
+            public DateTime? TranslationCreatedAt { get; init; }
+            public DateTime? TranslationUpdatedAt { get; init; }
         }
 
         [HttpGet("{id}/reader-vocabulary")]

@@ -324,7 +324,7 @@ public class LessonLoadingOptimizationTests
         Assert.NotNull(result.Value);
         var etag = controller.Response.Headers.ETag.ToString();
         Assert.False(string.IsNullOrWhiteSpace(etag));
-        Assert.StartsWith("\"text-v2-1-", etag);
+        Assert.StartsWith("\"text-v3-1-", etag);
         var lastModified = controller.Response.Headers.LastModified.ToString();
         Assert.False(string.IsNullOrWhiteSpace(lastModified));
         // RFC 1123 ("Fri, 01 May 2026 10:30:00 GMT")
@@ -373,9 +373,12 @@ public class LessonLoadingOptimizationTests
             Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetText(2)).Result).StatusCode);
         }
 
-        var partial = CreateTextsController(context, userId);
-        partial.Request.Headers.IfNoneMatch = etag.Trim('"');
-        Assert.NotNull((await partial.GetText(2)).Value);
+        foreach (var nonMatching in new[] { etag.Trim('"'), $"w/{etag}" })
+        {
+            var partial = CreateTextsController(context, userId);
+            partial.Request.Headers.IfNoneMatch = nonMatching;
+            Assert.NotNull((await partial.GetText(2)).Value);
+        }
     }
 
     [Fact]
@@ -399,7 +402,7 @@ public class LessonLoadingOptimizationTests
 
         Assert.Equal("Fri, 01 May 2026 10:30:00 GMT", controller.Response.Headers.LastModified.ToString());
         var expectedEpoch = new DateTimeOffset(DateTime.SpecifyKind(unspecified, DateTimeKind.Utc)).ToUnixTimeSeconds();
-        Assert.StartsWith($"\"text-v2-5-{expectedEpoch}-", controller.Response.Headers.ETag.ToString());
+        Assert.StartsWith($"\"text-v3-5-{expectedEpoch}-", controller.Response.Headers.ETag.ToString());
     }
 
     [Fact]
@@ -497,5 +500,252 @@ public class LessonLoadingOptimizationTests
         var updatedDto = Assert.IsType<TextDetailDto>((await second.GetText(6)).Value);
         Assert.Equal(initialDto.StudyRevision, updatedDto.StudyRevision);
         Assert.NotEqual(etag, second.Response.Headers.ETag.ToString());
+    }
+
+    [Fact]
+    public async Task GetText_InvalidatesETagWhenLinkedWordStatusChangesWithoutBumpingTextStats()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserLanguageAndText(context, userId, textId: 10, content: "hola");
+        context.Words.Add(new Word { WordId = 10, UserId = userId, LanguageId = 1, Term = "hola", Status = 2 });
+        context.TextWords.Add(new TextWord { TextWordId = 10, TextId = 10, WordId = 10 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(10)).Value);
+        Assert.Equal(2, Assert.Single(initial.Words).Status);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        var recheck = CreateTextsController(context, userId);
+        recheck.Request.Headers.IfNoneMatch = etag1;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetText(10)).Result).StatusCode);
+        Assert.Equal(etag1, recheck.Response.Headers.ETag.ToString());
+
+        context.ChangeTracker.Clear();
+        var word = await context.Words.SingleAsync(w => w.WordId == 10);
+        word.Status = 3; // TotalWords, KnownWords, and StatsUpdatedAt stay unchanged.
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var second = CreateTextsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var updated = Assert.IsType<TextDetailDto>((await second.GetText(10)).Value);
+        Assert.Equal(3, Assert.Single(updated.Words).Status);
+        Assert.NotEqual(etag1, second.Response.Headers.ETag.ToString());
+    }
+
+    [Fact]
+    public async Task GetText_InvalidatesETagWhenLinkedWordTranslationIsAddedEditedOrCleared()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserLanguageAndText(context, userId, textId: 11, content: "casa");
+        context.Words.Add(new Word { WordId = 11, UserId = userId, LanguageId = 1, Term = "casa", Status = 2 });
+        context.TextWords.Add(new TextWord { TextWordId = 11, TextId = 11, WordId = 11 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(11)).Value);
+        Assert.Null(Assert.Single(initial.Words).Translation);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Add translation
+        var createdAt = new DateTime(2026, 5, 1, 10, 0, 0, DateTimeKind.Utc);
+        context.WordTranslations.Add(new WordTranslation { WordId = 11, Translation = "home", CreatedAt = createdAt });
+        var word = await context.Words.SingleAsync(w => w.WordId == 11);
+        word.LastEditedAt = createdAt;
+        word.LastTranslationEditedAt = createdAt;
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var second = CreateTextsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var withTranslation = Assert.IsType<TextDetailDto>((await second.GetText(11)).Value);
+        Assert.Equal("home", Assert.Single(withTranslation.Words).Translation);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Same-length translation edit changing timestamps
+        var updatedAt = createdAt.AddSeconds(5);
+        var translation = await context.WordTranslations.SingleAsync(t => t.WordId == 11);
+        translation.Translation = "yard";
+        translation.UpdatedAt = updatedAt;
+        var word2 = await context.Words.SingleAsync(w => w.WordId == 11);
+        word2.LastEditedAt = updatedAt;
+        word2.LastTranslationEditedAt = updatedAt;
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var third = CreateTextsController(context, userId);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var edited = Assert.IsType<TextDetailDto>((await third.GetText(11)).Value);
+        Assert.Equal("yard", Assert.Single(edited.Words).Translation);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        // Clear translation
+        context.WordTranslations.Remove(await context.WordTranslations.SingleAsync(t => t.WordId == 11));
+        var word3 = await context.Words.SingleAsync(w => w.WordId == 11);
+        word3.LastEditedAt = updatedAt.AddSeconds(5);
+        word3.LastTranslationEditedAt = updatedAt.AddSeconds(5);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var fourth = CreateTextsController(context, userId);
+        fourth.Request.Headers.IfNoneMatch = etag3;
+        var cleared = Assert.IsType<TextDetailDto>((await fourth.GetText(11)).Value);
+        Assert.Null(Assert.Single(cleared.Words).Translation);
+        Assert.NotEqual(etag3, fourth.Response.Headers.ETag.ToString());
+    }
+
+    [Fact]
+    public async Task GetText_InvalidatesETagWhenTextWordLinkIsAddedOrRemoved()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserLanguageAndText(context, userId, textId: 12, content: "uno dos");
+        context.Words.AddRange(
+            new Word { WordId = 12, UserId = userId, LanguageId = 1, Term = "uno", Status = 2 },
+            new Word { WordId = 13, UserId = userId, LanguageId = 1, Term = "dos", Status = 3 });
+        context.TextWords.Add(new TextWord { TextWordId = 12, TextId = 12, WordId = 12 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(12)).Value);
+        Assert.Single(initial.Words);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Add link
+        context.TextWords.Add(new TextWord { TextWordId = 13, TextId = 12, WordId = 13 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var second = CreateTextsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var added = Assert.IsType<TextDetailDto>((await second.GetText(12)).Value);
+        Assert.Equal(2, added.Words.Count);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Remove link
+        context.TextWords.Remove(await context.TextWords.SingleAsync(tw => tw.TextWordId == 13));
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var third = CreateTextsController(context, userId);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var removed = Assert.IsType<TextDetailDto>((await third.GetText(12)).Value);
+        Assert.Single(removed.Words);
+        Assert.NotEqual(etag2, third.Response.Headers.ETag.ToString());
+    }
+
+    [Fact]
+    public async Task GetText_ZeroLinkedWordsProducesIdenticalETagFor200And304()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserLanguageAndText(context, userId, textId: 13, content: "empty words");
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        var dto = Assert.IsType<TextDetailDto>((await first.GetText(13)).Value);
+        Assert.Empty(dto.Words);
+        var etag = first.Response.Headers.ETag.ToString();
+
+        foreach (var header in new[] { etag, "*", $"W/{etag}" })
+        {
+            var recheck = CreateTextsController(context, userId);
+            recheck.Request.Headers.IfNoneMatch = header;
+            var status = Assert.IsType<StatusCodeResult>((await recheck.GetText(13)).Result);
+            Assert.Equal(304, status.StatusCode);
+            Assert.Equal(etag, recheck.Response.Headers.ETag.ToString());
+        }
+    }
+
+    [Fact]
+    public async Task GetText_LinkedWordsWatermarkTreatsUnspecifiedTimestampsAsUtcAndMatchesBetween200And304()
+    {
+        var t1 = new DateTime(2026, 5, 1, 10, 0, 0, 123, DateTimeKind.Unspecified);
+        var t2 = new DateTime(2026, 5, 1, 10, 0, 0, 123, DateTimeKind.Utc);
+        var created = new DateTime(2026, 5, 1, 9, 30, 0, DateTimeKind.Unspecified);
+
+        async Task<(string ETag200, string ETag304)> RunWithKindAsync(DateTime editTime, DateTime translationCreated)
+        {
+            await using var context = CreateContext();
+            var userId = Guid.NewGuid();
+            SeedUserAndLanguage(context, userId);
+            context.Texts.Add(new Text
+            {
+                TextId = 14, UserId = userId, LanguageId = 1, Title = "T", Content = "uno dos",
+                CreatedAt = new DateTime(2026, 5, 1, 8, 0, 0, DateTimeKind.Utc),
+                StatsUpdatedAt = new DateTime(2026, 5, 1, 8, 0, 0, DateTimeKind.Utc)
+            });
+            context.Words.AddRange(
+                new Word
+                {
+                    WordId = 14, UserId = userId, LanguageId = 1, Term = "uno", Status = 2,
+                    LastEditedAt = editTime, LastStatusEditedAt = editTime, LastTranslationEditedAt = editTime
+                },
+                new Word { WordId = 15, UserId = userId, LanguageId = 1, Term = "dos", Status = 3 });
+            context.WordTranslations.Add(new WordTranslation
+            {
+                WordId = 14, Translation = "one", CreatedAt = translationCreated, UpdatedAt = null
+            });
+            context.TextWords.AddRange(
+                new TextWord { TextWordId = 14, TextId = 14, WordId = 14 },
+                new TextWord { TextWordId = 15, TextId = 14, WordId = 15 });
+            await context.SaveChangesAsync();
+            context.ChangeTracker.Clear();
+
+            var first = CreateTextsController(context, userId);
+            Assert.IsType<TextDetailDto>((await first.GetText(14)).Value);
+            var etag200 = first.Response.Headers.ETag.ToString();
+
+            var second = CreateTextsController(context, userId);
+            second.Request.Headers.IfNoneMatch = etag200;
+            Assert.Equal(304, Assert.IsType<StatusCodeResult>((await second.GetText(14)).Result).StatusCode);
+            var etag304 = second.Response.Headers.ETag.ToString();
+            return (etag200, etag304);
+        }
+
+        var (unspec200, unspec304) = await RunWithKindAsync(t1, created);
+        var (utc200, utc304) = await RunWithKindAsync(t2, DateTime.SpecifyKind(created, DateTimeKind.Utc));
+
+        Assert.Equal(unspec200, unspec304);
+        Assert.Equal(utc200, utc304);
+        Assert.Equal(unspec200, utc200);
+    }
+
+    [Fact]
+    public async Task GetText_InvalidatesETagWhenLinkedWordTermLengthChangesWithoutBumpingTimestamps()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserLanguageAndText(context, userId, textId: 15, content: "cafe");
+        context.Words.Add(new Word { WordId = 16, UserId = userId, LanguageId = 1, Term = "cafe\u0301", Status = 2 });
+        context.TextWords.Add(new TextWord { TextWordId = 16, TextId = 15, WordId = 16 });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        var initial = Assert.IsType<TextDetailDto>((await first.GetText(15)).Value);
+        Assert.Equal("cafe\u0301", Assert.Single(initial.Words).Term);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        context.ChangeTracker.Clear();
+        var word = await context.Words.SingleAsync(w => w.WordId == 16);
+        word.Term = "café";
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var second = CreateTextsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var updated = Assert.IsType<TextDetailDto>((await second.GetText(15)).Value);
+        Assert.Equal("café", Assert.Single(updated.Words).Term);
+        Assert.NotEqual(etag1, second.Response.Headers.ETag.ToString());
     }
 }

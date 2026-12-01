@@ -24,8 +24,11 @@ RUN apt-get update && \
     # Ubuntu-based .NET 10 images, "bookworm" on the Debian-based .NET 8 images) so this
     # keeps working when the base distro changes across .NET major versions.
     apt-get install -y --no-install-recommends curl ca-certificates gnupg lsb-release && \
-    curl https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/postgresql-archive-keyring.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/postgresql-archive-keyring.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
+    (curl -fsSL --connect-timeout 15 --max-time 45 --retry 3 --retry-delay 2 --retry-all-errors https://apt.postgresql.org/pub/repos/apt/ACCC4CF8.asc -o /tmp/pgdg.asc || \
+     curl -fsSL --connect-timeout 15 --max-time 45 --retry 3 --retry-delay 2 --retry-all-errors https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/pgdg.asc) && \
+    gpg --dearmor -o /usr/share/keyrings/postgresql-archive-keyring.gpg /tmp/pgdg.asc && \
+    rm -f /tmp/pgdg.asc && \
+    echo "deb [signed-by=/usr/share/keyrings/postgresql-archive-keyring.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
     apt-get update && \
     # Install specific client version
     apt-get install -y --no-install-recommends postgresql-client-18 && \

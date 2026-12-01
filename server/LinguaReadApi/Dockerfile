@@ -22,7 +22,7 @@ RUN set -e; \
     APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"; \
     # Fail fast if the default Ubuntu mirror is unreachable on CI runners, then fall back to the Azure Ubuntu mirror.
     # Only archive/security.ubuntu.com are rewritten so Debian and ARM64 ports.ubuntu.com stay untouched.
-    if ! apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=0 -o Acquire::http::Timeout=5 update; then \
+    if ! apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=0 -o Acquire::http::Timeout=5 -o Acquire::https::Timeout=5 update; then \
         for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do \
             if [ -f "$f" ]; then \
                 sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$f"; \

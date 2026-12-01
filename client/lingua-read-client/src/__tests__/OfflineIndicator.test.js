@@ -6,6 +6,7 @@ import OfflineIndicator from '../components/offline/OfflineIndicator';
 import { enqueue, drain, clearAll, pending, listWordConflicts } from '../utils/offline/syncQueue';
 import { authLogin, authStatus } from '../utils/api/auth';
 import { LAST_AUTH_USER_KEY } from '../utils/storage';
+import { notifyOfflineEvent } from '../utils/offline/events';
 import { useAuthStore } from '../utils/store';
 vi.mock('../utils/api/auth', async importOriginal => ({
   ...await importOriginal(),
@@ -230,5 +231,100 @@ describe('OfflineIndicator', () => {
     } finally {
       window.removeEventListener('lingua-read:offline-events:auth-restored', restoredListener);
     }
+  });
+
+  test('reconnect while authRequired or mid-signIn for a different user never replays the previous user queue', async () => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'user-1');
+    await enqueue({ type: 'srsReview', payload: { cardId: 9, grade: 2 } });
+    const review = vi.fn().mockRejectedValueOnce({ status: 401 }).mockResolvedValue(undefined);
+    let resolveStatus;
+    const statusPromise = new Promise((resolve) => { resolveStatus = resolve; });
+    authLogin.mockResolvedValue(new Response('{}'));
+    authStatus.mockReturnValueOnce(statusPromise);
+
+    render(<OfflineIndicator handlers={{ ...noopHandlers, srsReview: review }} />);
+    fireEvent.click(await screen.findByTestId('offline-indicator'));
+    await screen.findByRole('dialog');
+
+    // Reconnect while authRequired is active before signing in must not drain.
+    setOnline(false);
+    await act(async () => { window.dispatchEvent(new Event('offline')); });
+    setOnline(true);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(review).toHaveBeenCalledTimes(1);
+
+    // Start signIn as a different user, then fire a reconnect while authStatus is still in flight.
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'user2-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(authStatus).toHaveBeenCalledTimes(1));
+
+    setOnline(false);
+    await act(async () => { window.dispatchEvent(new Event('offline')); });
+    setOnline(true);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(review).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveStatus({ authenticated: true, user: { id: 'user-2' } });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(async () => expect(await pending()).toBe(0));
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+
+  test('fails closed when authStatus omits authenticated: true', async () => {
+    await enqueue({ type: 'srsReview', payload: { cardId: 9, grade: 2 } });
+    const review = vi.fn().mockRejectedValueOnce({ status: 401 }).mockResolvedValue(undefined);
+    const restoredListener = vi.fn();
+    window.addEventListener('lingua-read:offline-events:auth-restored', restoredListener);
+    authLogin.mockResolvedValue(new Response('{}'));
+    authStatus.mockResolvedValueOnce({});
+
+    try {
+      render(<OfflineIndicator handlers={{ ...noopHandlers, srsReview: review }} />);
+      fireEvent.click(await screen.findByTestId('offline-indicator'));
+      await screen.findByRole('dialog');
+
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Sign in failed.');
+      expect(screen.getByRole('dialog')).toBeVisible();
+      expect(restoredListener).not.toHaveBeenCalled();
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(await pending()).toBe(1);
+    } finally {
+      window.removeEventListener('lingua-read:offline-events:auth-restored', restoredListener);
+    }
+  });
+
+  test('session-ended clears authRequired modal, form fields, and pending badge', async () => {
+    await enqueue({ type: 'srsReview', payload: { cardId: 9, grade: 2 } });
+    const review = vi.fn().mockRejectedValueOnce({ status: 401 });
+    authLogin.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'Wrong password.' }), { status: 401 }));
+
+    render(<OfflineIndicator handlers={{ ...noopHandlers, srsReview: review }} pollIntervalMs={60_000} />);
+    fireEvent.click(await screen.findByTestId('offline-indicator'));
+    await screen.findByRole('dialog');
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'user1-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Wrong password.');
+    expect(screen.getByText('Sign in to sync', { selector: 'span.badge' })).toBeInTheDocument();
+
+    await act(async () => {
+      await clearAll();
+      notifyOfflineEvent('session-ended');
+    });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByTestId('offline-indicator')).not.toBeInTheDocument();
+
+    // Re-opening authRequired later must not retain User 1's password or error alert.
+    await act(async () => {
+      notifyOfflineEvent('auth-required');
+    });
+    await screen.findByRole('dialog');
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

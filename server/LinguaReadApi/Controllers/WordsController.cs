@@ -258,15 +258,14 @@ namespace LinguaReadApi.Controllers
             CancellationToken cancellationToken)
         {
             var checkConditional = ConditionalRequestHelper.MightMatchIfNoneMatchPrefix(ifNoneMatch, etagPrefix);
+            var usePostgresWatermarkFastPath = checkConditional && _context.Database.IsNpgsql();
 
-            // Only conditional candidates need a RepeatableRead snapshot across watermark + fallback row read.
-            await using var transaction = checkConditional && _context.Database.IsRelational()
-                ? await _context.Database.BeginTransactionAsync(
-                    _context.Database.IsNpgsql() ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable,
-                    cancellationToken)
+            // Only conditional Postgres requests need a RepeatableRead snapshot across watermark + fallback row read.
+            await using var transaction = usePostgresWatermarkFastPath
+                ? await _context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
                 : null;
 
-            if (checkConditional)
+            if (usePostgresWatermarkFastPath)
             {
                 var watermark = await ReadLanguageWordsWatermarkAsync(languageId, userId, cancellationToken);
                 var conditionalEtag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
@@ -296,6 +295,17 @@ namespace LinguaReadApi.Controllers
                 })
                 .ToListAsync(cancellationToken);
 
+            var finalWatermark = ComputeLanguageWordsWatermark(rows);
+            var etag = $"\"{etagPrefix}{finalWatermark.ToFingerprint()}\"";
+
+            if (transaction != null)
+                await transaction.CommitAsync(cancellationToken);
+
+            if (checkConditional && !usePostgresWatermarkFastPath && ConditionalRequestHelper.MatchesIfNoneMatch(ifNoneMatch, etag))
+            {
+                return (null, etag, true);
+            }
+
             var words = rows.Select(row => new WordResponseDto
             {
                 WordId = row.WordId,
@@ -306,12 +316,6 @@ namespace LinguaReadApi.Controllers
                 CreatedAt = row.CreatedAt
             }).ToList();
 
-            var finalWatermark = ComputeLanguageWordsWatermark(rows);
-            var etag = $"\"{etagPrefix}{finalWatermark.ToFingerprint()}\"";
-
-            if (transaction != null)
-                await transaction.CommitAsync(cancellationToken);
-
             return (words, etag, false);
         }
 
@@ -320,54 +324,35 @@ namespace LinguaReadApi.Controllers
             Guid userId,
             CancellationToken cancellationToken)
         {
-            if (_context.Database.IsNpgsql())
-            {
-                var aggregate = (await _context.Database.SqlQuery<LanguageWordsAggregateRow>($"""
-                    SELECT
-                        COUNT(*)::int AS "Count",
-                        COALESCE(BIT_XOR(('x' || substr(d.h, 1, 16))::bit(64)::bigint), 0::bigint) AS "DigestHigh",
-                        COALESCE(BIT_XOR(('x' || substr(d.h, 17, 16))::bit(64)::bigint), 0::bigint) AS "DigestLow",
-                        MAX(w."CreatedAt") AS "MaxCreatedAt"
-                    FROM "Words" AS w
-                    LEFT JOIN "WordTranslations" AS wt ON w."WordId" = wt."WordId"
-                    CROSS JOIN LATERAL (
-                        SELECT md5(
-                            w."WordId"::text || ':' ||
-                            w."Status"::text || ':' ||
-                            CASE WHEN wt."WordId" IS NOT NULL THEN '1' ELSE '0' END || ':' ||
-                            octet_length(COALESCE(w."Term", ''))::text || ':' ||
-                            COALESCE(w."Term", '') || ':' ||
-                            COALESCE(wt."Translation", '')
-                        ) AS h
-                    ) AS d
-                    WHERE w."LanguageId" = {languageId} AND w."UserId" = {userId}
-                    """).ToListAsync(cancellationToken)).FirstOrDefault();
+            var aggregate = (await _context.Database.SqlQuery<LanguageWordsAggregateRow>($"""
+                SELECT
+                    COUNT(*)::int AS "Count",
+                    COALESCE(BIT_XOR(('x' || substr(d.h, 1, 16))::bit(64)::bigint), 0::bigint) AS "DigestHigh",
+                    COALESCE(BIT_XOR(('x' || substr(d.h, 17, 16))::bit(64)::bigint), 0::bigint) AS "DigestLow",
+                    MAX(w."CreatedAt") AS "MaxCreatedAt"
+                FROM "Words" AS w
+                LEFT JOIN "WordTranslations" AS wt ON w."WordId" = wt."WordId"
+                CROSS JOIN LATERAL (
+                    SELECT md5(
+                        w."WordId"::text || ':' ||
+                        w."Status"::text || ':' ||
+                        CASE WHEN wt."WordId" IS NOT NULL THEN '1' ELSE '0' END || ':' ||
+                        octet_length(COALESCE(w."Term", ''))::text || ':' ||
+                        COALESCE(w."Term", '') || ':' ||
+                        COALESCE(wt."Translation", '')
+                    ) AS h
+                ) AS d
+                WHERE w."LanguageId" = {languageId} AND w."UserId" = {userId}
+                """).ToListAsync(cancellationToken)).FirstOrDefault();
 
-                if (aggregate == null || aggregate.Count == 0)
-                    return LanguageWordsWatermark.Empty;
+            if (aggregate == null || aggregate.Count == 0)
+                return LanguageWordsWatermark.Empty;
 
-                return new LanguageWordsWatermark(
-                    aggregate.Count,
-                    aggregate.DigestHigh,
-                    aggregate.DigestLow,
-                    ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxCreatedAt));
-            }
-
-            var rows = await _context.Words
-                .AsNoTracking()
-                .Where(w => w.LanguageId == languageId && w.UserId == userId)
-                .Select(w => new LanguageWordRow
-                {
-                    WordId = w.WordId,
-                    Term = w.Term,
-                    Status = w.Status,
-                    HasTranslation = w.Translation != null,
-                    Translation = w.Translation != null ? w.Translation.Translation : "",
-                    CreatedAt = w.CreatedAt
-                })
-                .ToListAsync(cancellationToken);
-
-            return ComputeLanguageWordsWatermark(rows);
+            return new LanguageWordsWatermark(
+                aggregate.Count,
+                aggregate.DigestHigh,
+                aggregate.DigestLow,
+                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxCreatedAt));
         }
 
         private static LanguageWordsWatermark ComputeLanguageWordsWatermark(IReadOnlyList<LanguageWordRow> rows)

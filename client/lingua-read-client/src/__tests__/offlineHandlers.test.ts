@@ -9,6 +9,13 @@ vi.mock('../utils/api/client', () => ({
 
 import { fetchApi } from '../utils/api/client';
 import { productionSyncHandlers } from '../utils/offline/handlers';
+import { offlineSessionRevision } from '../utils/offline/events';
+import {
+  clearLanguageVocabularyCache,
+  getCachedLanguageVocabulary,
+  setCachedLanguageVocabulary,
+  vocabularyCacheGeneration,
+} from '../utils/readerLanguageVocabularyCache';
 
 test('listening replay keeps the original event ID and fractional lesson exposure', async () => {
   vi.clearAllMocks();
@@ -161,5 +168,64 @@ describe('productionSyncHandlers.bookmarkSet', () => {
       bookmarked: false,
       clientUpdatedAt: '2026-09-22T08:00:00.000Z',
     });
+  });
+});
+
+describe('productionSyncHandlers vocabulary cache invalidation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetchApi).mockResolvedValue(undefined);
+    clearLanguageVocabularyCache();
+  });
+
+  test('srsReview, wordStatusUpdate, and wordCreate clear the vocabulary cache immediately on replay success', async () => {
+    const rev = offlineSessionRevision();
+
+    setCachedLanguageVocabulary(1, '"etag-1"', [{ wordId: 1, term: 'uno', status: 2 }], rev);
+    const genAfterSeed1 = vocabularyCacheGeneration();
+    await productionSyncHandlers.srsReview({
+      type: 'srsReview',
+      payload: { cardId: 7, grade: 2, clientEventId: 'evt-cache-1', reviewedAt: '2026-09-19T08:00:00.000Z', timezoneOffsetMinutes: 0 },
+    });
+    expect(vocabularyCacheGeneration()).toBe(genAfterSeed1 + 1);
+    expect(getCachedLanguageVocabulary(1, rev)).toBeNull();
+
+    setCachedLanguageVocabulary(1, '"etag-2"', [{ wordId: 1, term: 'uno', status: 3 }], rev);
+    const genAfterSeed2 = vocabularyCacheGeneration();
+    await productionSyncHandlers.wordStatusUpdate({
+      type: 'wordStatusUpdate',
+      payload: { wordId: 5, status: 3 },
+      enqueuedAt: Date.parse('2026-09-19T08:00:00.000Z'),
+    });
+    expect(vocabularyCacheGeneration()).toBe(genAfterSeed2 + 1);
+    expect(getCachedLanguageVocabulary(1, rev)).toBeNull();
+
+    setCachedLanguageVocabulary(1, '"etag-3"', [{ wordId: 1, term: 'uno', status: 4 }], rev);
+    const genAfterSeed3 = vocabularyCacheGeneration();
+    await productionSyncHandlers.wordCreate({
+      type: 'wordCreate',
+      payload: { textId: 10, term: 'dos', status: 1 },
+      enqueuedAt: Date.parse('2026-09-19T08:00:00.000Z'),
+    });
+    expect(vocabularyCacheGeneration()).toBe(genAfterSeed3 + 1);
+    expect(getCachedLanguageVocabulary(1, rev)).toBeNull();
+  });
+
+  test('rejected replay does not clear the vocabulary cache', async () => {
+    const rev = offlineSessionRevision();
+    setCachedLanguageVocabulary(1, '"etag-keep"', [{ wordId: 1, term: 'uno', status: 2 }], rev);
+    const genBefore = vocabularyCacheGeneration();
+    vi.mocked(fetchApi).mockRejectedValueOnce({ status: 500 });
+
+    await expect(
+      productionSyncHandlers.wordStatusUpdate({
+        type: 'wordStatusUpdate',
+        payload: { wordId: 5, status: 3 },
+        enqueuedAt: Date.parse('2026-09-19T08:00:00.000Z'),
+      })
+    ).rejects.toEqual({ status: 500 });
+
+    expect(vocabularyCacheGeneration()).toBe(genBefore);
+    expect(getCachedLanguageVocabulary(1, rev)?.etag).toBe('"etag-keep"');
   });
 });

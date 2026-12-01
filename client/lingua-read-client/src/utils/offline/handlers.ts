@@ -8,6 +8,7 @@ import { notifyStudyChange } from '../studyIntent';
 import type { SentenceProgress } from '../api/audiobook';
 import { queuedSentenceCursorTime, rememberSentenceProgress } from '../sentenceProgress';
 import { offlineSessionRevision } from './events';
+import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 
 const fetchApi = (endpoint: string, options: FetchApiOptions) =>
   request(endpoint, { ...options, suppressAuthRedirect: true });
@@ -24,9 +25,10 @@ export const productionSyncHandlers: SyncHandlers = {
         ...(payload.durationMs !== undefined ? { durationMs: payload.durationMs } : {}),
       }),
     });
+    clearLanguageVocabularyCache();
   },
   wordStatusUpdate: async ({ payload, enqueuedAt }) => {
-    return await fetchApi(`/words/${payload.wordId}`, {
+    const result = await fetchApi(`/words/${payload.wordId}`, {
       method: 'PUT',
       body: JSON.stringify({ status: payload.status, translation: payload.translation,
         clientUpdatedAt: queuedWordEditTime(payload.clientUpdatedAt, enqueuedAt),
@@ -36,9 +38,11 @@ export const productionSyncHandlers: SyncHandlers = {
         translationUpdatedAt: payload.translationUpdatedAt,
         ...(payload.sentence && payload.textId ? { textId: payload.textId, sentence: payload.sentence } : {}) }),
     });
+    clearLanguageVocabularyCache();
+    return result;
   },
   wordCreate: async ({ payload, enqueuedAt }) => {
-    return await fetchApi('/words', {
+    const result = await fetchApi('/words', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify({
@@ -55,6 +59,8 @@ export const productionSyncHandlers: SyncHandlers = {
         ...(payload.replaceExisting ? { replaceExisting: true } : {}),
       }),
     });
+    clearLanguageVocabularyCache();
+    return result;
   },
   // Replay handlers reconstruct the request directly from the stored payload —
   // they must NOT call the wrapped API helpers, which would mint a fresh

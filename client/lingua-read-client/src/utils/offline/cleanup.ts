@@ -42,10 +42,10 @@ export async function clearOfflineState(): Promise<void> {
   // Late failures must not enqueue work into a subsequent user's session.
   notifyOfflineEvent('session-ended');
   storage.removeItem(LAST_AUTH_USER_KEY);
-  await clearOfflineCaches();
-  try {
-    await clearAll();
-  } catch {
-    /* swallow — best effort */
-  }
+  await Promise.all([
+    clearOfflineCaches(),
+    clearAll().catch(() => {
+      /* swallow — best effort */
+    }),
+  ]);
 }

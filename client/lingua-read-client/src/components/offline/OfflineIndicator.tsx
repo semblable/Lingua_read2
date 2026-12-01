@@ -41,6 +41,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   const retryDelay = useRef(1000);
   const nextAttemptAt = useRef(0);
   const authRequiredRef = useRef(false);
+  const signingInRef = useRef(false);
   useEffect(() => {
     const stopRequired = subscribeOfflineEvent('auth-required', () => {
       if (authRequiredRef.current) return;
@@ -56,6 +57,15 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       setShowLogin(false);
     });
     const stopSession = subscribeOfflineEvent('session-ended', () => {
+      authRequiredRef.current = false;
+      setAuthRequired(false);
+      setPassword('');
+      setLoginError('');
+      setRecoveryAvailable(false);
+      setRecoveryToken('');
+      setShowLogin(false);
+      setPendingCount(0);
+      setConflictError('');
       setWordConflicts([]);
       setShowWordConflicts(false);
     });
@@ -77,7 +87,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   }, []);
 
   const handleDrainNow = useCallback(async () => {
-    if (draining || Date.now() < nextAttemptAt.current) return;
+    if (draining || authRequiredRef.current || signingInRef.current || Date.now() < nextAttemptAt.current) return;
     setDraining(true);
     try {
       const result = await drain(handlers);
@@ -118,6 +128,8 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
 
   const signIn = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (signingInRef.current) return;
+    signingInRef.current = true;
     setSigningIn(true);
     setLoginError('');
     try {
@@ -125,22 +137,20 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       const response = await (token ? authLogin(password, token) : authLogin(password));
       await ensureLoginSucceeded(response, 'Sign in failed.');
       const status = await authStatus();
-      if (status.authenticated === false) {
+      if (status?.authenticated !== true) {
         throw new Error('Sign in failed.');
       }
-      let userChanged = false;
-      if (status.authenticated) {
-        userChanged = await syncAuthenticatedUserScope(status.user?.id, useAuthStore.getState().user?.id);
-        useAuthStore.setState({
-          isAuthenticated: status.authenticated,
-          user: status.user || null,
-          needsSetup: false,
-          localMode: status.localMode ?? false,
-          logoutWarning: null,
-        });
-      }
+      const userChanged = await syncAuthenticatedUserScope(status.user?.id, useAuthStore.getState().user?.id);
+      useAuthStore.setState({
+        isAuthenticated: true,
+        user: status.user || null,
+        needsSetup: false,
+        localMode: status.localMode ?? false,
+        logoutWarning: null,
+      });
       setPassword('');
       authRequiredRef.current = false;
+      signingInRef.current = false;
       setAuthRequired(false);
       setRecoveryAvailable(false);
       setRecoveryToken('');
@@ -158,7 +168,10 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         if (!error.recoveryAvailable) setRecoveryToken('');
       }
       setLoginError(error instanceof Error ? error.message : 'Sign in failed.');
-    } finally { setSigningIn(false); }
+    } finally {
+      signingInRef.current = false;
+      setSigningIn(false);
+    }
   };
 
   // Periodically re-read the queue count so mutations enqueued from other

@@ -210,7 +210,8 @@ namespace LinguaReadApi.Controllers
 
             string etag;
             var notModified = false;
-            if (ConditionalRequestHelper.MightMatchIfNoneMatchPrefix(ifNoneMatch, etagPrefix))
+            var checkConditional = ConditionalRequestHelper.MightMatchIfNoneMatchPrefix(ifNoneMatch, etagPrefix);
+            if (checkConditional && _context.Database.IsNpgsql())
             {
                 var watermark = await ReadLinkedWordsWatermarkAsync(id, userId, cancellationToken);
                 etag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
@@ -238,16 +239,20 @@ namespace LinguaReadApi.Controllers
                     })
                     .ToListAsync(cancellationToken);
 
-                textDto.Words = linkedRows.Select(row => new WordDto
-                {
-                    WordId = row.WordId,
-                    Term = row.Term,
-                    Status = row.Status,
-                    Translation = row.Translation
-                }).ToList();
-
                 var watermark = ComputeLinkedWordsWatermark(linkedRows);
                 etag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
+                notModified = checkConditional && ConditionalRequestHelper.MatchesIfNoneMatch(ifNoneMatch, etag);
+
+                if (!notModified)
+                {
+                    textDto.Words = linkedRows.Select(row => new WordDto
+                    {
+                        WordId = row.WordId,
+                        Term = row.Term,
+                        Status = row.Status,
+                        Translation = row.Translation
+                    }).ToList();
+                }
             }
 
             if (transaction != null)
@@ -258,51 +263,32 @@ namespace LinguaReadApi.Controllers
 
         private async Task<LinkedWordsWatermark> ReadLinkedWordsWatermarkAsync(int textId, Guid userId, CancellationToken cancellationToken)
         {
-            if (_context.Database.IsNpgsql())
-            {
-                var aggregate = (await _context.Database.SqlQuery<LinkedWordsAggregateRow>($"""
-                    SELECT
-                        COUNT(*)::int AS "Count",
-                        COALESCE(BIT_XOR(('x' || substr(d.h, 1, 16))::bit(64)::bigint), 0::bigint) AS "DigestHigh",
-                        COALESCE(BIT_XOR(('x' || substr(d.h, 17, 16))::bit(64)::bigint), 0::bigint) AS "DigestLow"
-                    FROM "TextWords" AS tw
-                    INNER JOIN "Words" AS w ON tw."WordId" = w."WordId"
-                    LEFT JOIN "WordTranslations" AS wt ON w."WordId" = wt."WordId"
-                    CROSS JOIN LATERAL (
-                        SELECT md5(
-                            tw."TextWordId"::text || ':' ||
-                            w."WordId"::text || ':' ||
-                            w."Status"::text || ':' ||
-                            CASE WHEN wt."WordId" IS NOT NULL THEN '1' ELSE '0' END || ':' ||
-                            octet_length(COALESCE(w."Term", ''))::text || ':' ||
-                            COALESCE(w."Term", '') || ':' ||
-                            COALESCE(wt."Translation", '')
-                        ) AS h
-                    ) AS d
-                    WHERE tw."TextId" = {textId} AND w."UserId" = {userId}
-                    """).ToListAsync(cancellationToken)).FirstOrDefault();
+            var aggregate = (await _context.Database.SqlQuery<LinkedWordsAggregateRow>($"""
+                SELECT
+                    COUNT(*)::int AS "Count",
+                    COALESCE(BIT_XOR(('x' || substr(d.h, 1, 16))::bit(64)::bigint), 0::bigint) AS "DigestHigh",
+                    COALESCE(BIT_XOR(('x' || substr(d.h, 17, 16))::bit(64)::bigint), 0::bigint) AS "DigestLow"
+                FROM "TextWords" AS tw
+                INNER JOIN "Words" AS w ON tw."WordId" = w."WordId"
+                LEFT JOIN "WordTranslations" AS wt ON w."WordId" = wt."WordId"
+                CROSS JOIN LATERAL (
+                    SELECT md5(
+                        tw."TextWordId"::text || ':' ||
+                        w."WordId"::text || ':' ||
+                        w."Status"::text || ':' ||
+                        CASE WHEN wt."WordId" IS NOT NULL THEN '1' ELSE '0' END || ':' ||
+                        octet_length(COALESCE(w."Term", ''))::text || ':' ||
+                        COALESCE(w."Term", '') || ':' ||
+                        COALESCE(wt."Translation", '')
+                    ) AS h
+                ) AS d
+                WHERE tw."TextId" = {textId} AND w."UserId" = {userId}
+                """).ToListAsync(cancellationToken)).FirstOrDefault();
 
-                if (aggregate == null || aggregate.Count == 0)
-                    return LinkedWordsWatermark.Empty;
+            if (aggregate == null || aggregate.Count == 0)
+                return LinkedWordsWatermark.Empty;
 
-                return new LinkedWordsWatermark(aggregate.Count, aggregate.DigestHigh, aggregate.DigestLow);
-            }
-
-            var rows = await _context.TextWords
-                .AsNoTracking()
-                .Where(link => link.TextId == textId && link.Word.UserId == userId)
-                .Select(link => new LinkedWordRow
-                {
-                    TextWordId = link.TextWordId,
-                    WordId = link.Word.WordId,
-                    Term = link.Word.Term,
-                    Status = link.Word.Status,
-                    HasTranslation = link.Word.Translation != null,
-                    Translation = link.Word.Translation != null ? link.Word.Translation.Translation : null
-                })
-                .ToListAsync(cancellationToken);
-
-            return ComputeLinkedWordsWatermark(rows);
+            return new LinkedWordsWatermark(aggregate.Count, aggregate.DigestHigh, aggregate.DigestLow);
         }
 
         private static LinkedWordsWatermark ComputeLinkedWordsWatermark(IReadOnlyList<LinkedWordRow> rows)

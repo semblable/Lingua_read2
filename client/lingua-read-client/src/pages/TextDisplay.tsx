@@ -17,7 +17,8 @@ import LessonStudyPanel from '../components/reader/LessonStudyPanel';
 import './TextDisplay.css';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { isOfflineQueued } from '../utils/offline/enqueueIfOffline';
-import { offlineSessionRevision } from '../utils/offline/events';
+import { offlineSessionRevision, subscribeOfflineEvent } from '../utils/offline/events';
+import { handleUnauthorized } from '../utils/api/client';
 import { useReaderBookmarks } from '../hooks/useReaderBookmarks';
 import { useReaderKeyboard, type WordStatus } from '../hooks/useReaderKeyboard';
 import { useReaderSelectionMarker } from '../hooks/useReaderSelectionMarker';
@@ -192,6 +193,18 @@ const TextDisplay = () => {
   const selectableWordTouchStartRef = useRef(0);
   const currentTextIdForSummaryRef = useRef<number | null>(null);
   const fetchReaderVocabularyRef = useRef<FetchReaderVocabulary | null>(null);
+  const activeTextIdRef = useRef<string | undefined>(textId);
+  const prevTextIdForNavRef = useRef<string | undefined>(textId);
+  const chapterNavSeqRef = useRef(0);
+  if (prevTextIdForNavRef.current !== textId) {
+    prevTextIdForNavRef.current = textId;
+    chapterNavSeqRef.current += 1;
+  }
+  activeTextIdRef.current = textId;
+  const activeVocabularyReloadControllerRef = useRef<AbortController | null>(null);
+  const translateOpIdRef = useRef(0);
+  const markAllOpIdRef = useRef(0);
+  const completeOpIdRef = useRef(0);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -291,8 +304,11 @@ const TextDisplay = () => {
     setWords,
     languageWordsLoaded,
     setLanguageWordsLoaded,
+    vocabularyLoaded,
+    setVocabularyLoaded,
     languageConfig,
     setLanguageConfig,
+    languageConfigLoaded,
     previousTextId,
     nextTextId,
     isLastBookPart,
@@ -718,61 +734,144 @@ const TextDisplay = () => {
   const activeVocabularyChapter = useRef<ReaderText | null>(null);
   useEffect(() => {
     activeVocabularyChapter.current = text;
-    return () => { activeVocabularyChapter.current = null; };
+    return () => {
+      activeVocabularyChapter.current = null;
+      activeVocabularyReloadControllerRef.current?.abort();
+      activeVocabularyReloadControllerRef.current = null;
+    };
   }, [text]);
+  useEffect(() => {
+    setTranslatingUnknown(false);
+    setIsMarkingAll(false);
+    completionIntentBusy.current = false;
+    setCompleting(false);
+  }, [textId]);
 
   const fetchReaderVocabulary = useCallback(async (
     chapter: ReaderText,
-    shouldApply: () => boolean = () => true
+    shouldApply: () => boolean = () => true,
+    externalSignal?: AbortSignal
   ) => {
     if (!chapter.languageId) return;
+    const session = offlineSessionRevision();
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (externalSignal?.aborted) {
+      controller.abort();
+      return;
+    }
+    externalSignal?.addEventListener('abort', abort, { once: true });
+    const stopSession = subscribeOfflineEvent('session-ended', abort);
+    const isStillActive = () =>
+      shouldApply() && offlineSessionRevision() === session && !controller.signal.aborted;
     const readOwner = wordStatusReconciliationRef.current;
     const readVersion = readOwner.version();
     const request = (path: string) => fetch(API_URL + path, {
       credentials: 'include',
-      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      signal: controller.signal
     });
+    let unauthorized = false;
+    let loadedSuccessfully = false;
     try {
       const languageUrl = `/words/language/${chapter.languageId}?skipSort=true`;
       const baseCode = chapter.languageCode?.trim().toLowerCase().split(/[-_]/, 1)[0];
-      let response: Response | undefined;
-      if (baseCode === 'pt' && chapter.textId != null && !chapter.segmentationProfile) {
-        const revision = chapter.studyRevision ? `?revision=${encodeURIComponent(chapter.studyRevision)}` : '';
+      let vocabulary: Word[] | undefined;
+      if (baseCode === 'pt' && chapter.textId != null && chapter.studyRevision && !chapter.segmentationProfile) {
+        const revision = `?revision=${encodeURIComponent(chapter.studyRevision)}`;
+        let response: Response | undefined;
         try {
           response = await request(`/texts/${chapter.textId}/reader-vocabulary${revision}`);
-        } catch { /* The legacy URL may still be cached when this request cannot reach the server. */ }
+        } catch {
+          if (controller.signal.aborted) return;
+          /* The legacy URL may still be cached when this request cannot reach the server. */
+        }
+        if (response?.status === 401) {
+          unauthorized = true;
+          if (isStillActive()) handleUnauthorized();
+          return;
+        }
+        if (response?.ok) {
+          try {
+            const parsed: unknown = await response.json();
+            if (Array.isArray(parsed)) vocabulary = parsed as Word[];
+          } catch {
+            /* Fall back to the full language vocabulary if the scoped payload is unreadable. */
+          }
+        }
         // Fall back for a pre-upgrade API, a cached revision that differs from the
-        // server, or an offline chapter with only the old language cache available.
-        if (response?.status === 404 || response?.status === 409
-          || (!response?.ok && navigator.onLine === false)) response = undefined;
+        // server, a transient 5xx, or an offline chapter with only the old language cache available.
+        if (!vocabulary && response && response.status !== 404 && response.status !== 409
+          && response.status < 500 && navigator.onLine !== false && !response.ok) {
+          throw new Error('Failed to fetch reader vocabulary');
+        }
       }
-      if (!shouldApply()) return;
-      response ??= await request(languageUrl);
-      if (!response.ok) throw new Error('Failed to fetch reader vocabulary');
-      const vocabulary: Word[] = await response.json();
-      if (!shouldApply()) return;
+      if (!isStillActive()) return;
+      if (!vocabulary) {
+        const response = await request(languageUrl);
+        if (response.status === 401) {
+          unauthorized = true;
+          if (isStillActive()) handleUnauthorized();
+          return;
+        }
+        if (!response.ok) throw new Error('Failed to fetch reader vocabulary');
+        const parsed: unknown = await response.json();
+        if (!Array.isArray(parsed)) throw new Error('Invalid reader vocabulary payload');
+        vocabulary = parsed as Word[];
+      }
+      if (!isStillActive()) return;
       setWords(current => {
         const latest = wordStatusReconciliationRef.current;
         return latest.reconcileWords(vocabulary, current, latest.version === readOwner.version ? readVersion : 0);
       });
+      loadedSuccessfully = true;
     } catch (error) {
-      if (shouldApply()) console.error('Error fetching reader vocabulary:', error);
+      if (!controller.signal.aborted && isStillActive()) {
+        console.error('Error fetching reader vocabulary:', error);
+      }
     } finally {
-      if (shouldApply()) setLanguageWordsLoaded(true);
+      externalSignal?.removeEventListener('abort', abort);
+      stopSession();
+      if (!unauthorized && isStillActive()) {
+        if (loadedSuccessfully) setVocabularyLoaded(true);
+        setLanguageWordsLoaded(true);
+      }
     }
-  }, [setWords, setLanguageWordsLoaded]);
+  }, [setWords, setLanguageWordsLoaded, setVocabularyLoaded]);
   fetchReaderVocabularyRef.current = fetchReaderVocabulary;
+  const bulkWordsReady = vocabularyLoaded && languageConfigLoaded;
   // After a batch save the response carries the saved rows, so only those change in the word
   // list; reloading the whole language (tens of thousands of words) took seconds. An API that
   // doesn't send them yet (mid-deploy) reloads the reader's vocabulary.
-  const applySavedWords = useCallback(async (saved: AddTermsBatchResult | null | undefined) => {
-    const isCurrentChapter = () => text !== null && activeVocabularyChapter.current === text;
-    if (!isCurrentChapter()) return;
+  const applySavedWords = useCallback(async (
+    saved: AddTermsBatchResult | null | undefined,
+    chapter: ReaderText | null = text,
+    isCurrentChapter?: () => boolean
+  ) => {
+    const session = offlineSessionRevision();
+    const navSeq = chapterNavSeqRef.current;
+    const checkCurrent = isCurrentChapter ?? (() =>
+      chapter !== null
+      && activeVocabularyChapter.current === chapter
+      && String(activeTextIdRef.current ?? '') === String(chapter.textId ?? '')
+      && chapterNavSeqRef.current === navSeq
+      && offlineSessionRevision() === session);
+    if (!checkCurrent() || !chapter) return;
     const savedWords = saved?.words;
     if (Array.isArray(savedWords)) {
-      setWords(prev => reconcileWords(mergeSavedWords(prev, savedWords, languageConfig?.code || languageConfig?.languageCode || text?.languageCode), prev, wordStatusVersion()));
-    } else if (text) {
-      await fetchReaderVocabulary(text, isCurrentChapter);
+      setWords(prev => reconcileWords(
+        mergeSavedWords(prev, savedWords, languageConfig?.code || languageConfig?.languageCode || chapter.languageCode),
+        prev,
+        wordStatusVersion()
+      ));
+    } else {
+      activeVocabularyReloadControllerRef.current?.abort();
+      const reloadController = new AbortController();
+      activeVocabularyReloadControllerRef.current = reloadController;
+      await fetchReaderVocabulary(chapter, checkCurrent, reloadController.signal);
+      if (activeVocabularyReloadControllerRef.current === reloadController) {
+        activeVocabularyReloadControllerRef.current = null;
+      }
     }
   }, [setWords, fetchReaderVocabulary, languageConfig?.code, languageConfig?.languageCode, text, reconcileWords, wordStatusVersion]);
 
@@ -787,12 +886,23 @@ const TextDisplay = () => {
   const wordMap = useMemo<Map<string, Word>>(() => {
     const map = new Map<string, Word>();
     words.forEach(w => {
-      if (w.term) map.set(lookupTerm(w.term), w);
+      if (!w.term) return;
+      const key = lookupTerm(w.term);
+      const existing = map.get(key);
+      const existingTracked = existing ? ((existing.status ?? 0) > 0 || !!existing.translation) : false;
+      const candidateTracked = (w.status ?? 0) > 0 || !!w.translation;
+      if (!existing || !existingTracked || candidateTracked) {
+        map.set(key, w);
+      }
     });
     words.forEach(w => {
-      if (w.term) {
-        const folded = foldTerm(w.term);
-        if (!map.has(folded)) map.set(folded, w);
+      if (!w.term) return;
+      const folded = foldTerm(w.term);
+      const existing = map.get(folded);
+      const existingTracked = existing ? ((existing.status ?? 0) > 0 || !!existing.translation) : false;
+      const candidateTracked = (w.status ?? 0) > 0 || !!w.translation;
+      if (!existing || (!existingTracked && candidateTracked)) {
+        map.set(folded, w);
       }
     });
     return map;
@@ -2050,7 +2160,7 @@ const TextDisplay = () => {
     let cancelled = false;
     if (
       globalSettings.autoTranslateOnOpen &&
-      languageWordsLoaded &&
+      bulkWordsReady &&
       text?.content &&
       text?.languageId &&
       !autoTranslateTriggeredRef.current &&
@@ -2067,7 +2177,7 @@ const TextDisplay = () => {
       });
     }
     return () => { cancelled = true; };
-  }, [languageWordsLoaded, text, globalSettings.autoTranslateOnOpen]);
+  }, [bulkWordsReady, text, globalSettings.autoTranslateOnOpen]);
 
   const handleSetWordStatusFromKeyboard = useCallback(
     (term: string, status: WordStatus) => {
@@ -2412,8 +2522,18 @@ const TextDisplay = () => {
   const handleTranslateUnknownWords = async ({ silent = false } = {}) => {
     // Saved rows are merged into the word list; the list's own load, if still running, would
     // replace them with what it read before the save.
-    if (!text || !text.content || !text.languageId || !languageWordsLoaded) return;
+    if (!text || !text.content || !text.languageId || !bulkWordsReady) return;
+    const callingChapter = text;
     const callingTextId = text.textId; // Capture which text we're translating for
+    const session = offlineSessionRevision();
+    const navSeq = chapterNavSeqRef.current;
+    const opId = ++translateOpIdRef.current;
+    const isCurrentChapter = () =>
+      callingChapter !== null
+      && activeVocabularyChapter.current === callingChapter
+      && String(activeTextIdRef.current ?? '') === String(callingTextId ?? '')
+      && chapterNavSeqRef.current === navSeq
+      && offlineSessionRevision() === session;
     setTranslatingUnknown(true); setTranslateUnknownError('');
     try {
       // Use the same canonical tokenizer the reader renders with, so apostrophe
@@ -2425,10 +2545,10 @@ const TextDisplay = () => {
       const unknownCandidates = getBulkWordCandidates(allWords)
         .filter(({ saved }) => !saved || ((saved.status ?? 0) <= 2 && !saved.translation));
       const unknownWords = unknownCandidates.map(({ key }) => key);
-      if (unknownWords.length === 0) { if (!silent) alert("No words found needing translation."); setTranslatingUnknown(false); return; } // Exit early
+      if (unknownWords.length === 0) { if (!silent && isCurrentChapter()) alert("No words found needing translation."); return; } // Exit early
       const translations = (await batchTranslateWords(unknownWords, translationTargetLanguageCode, text.languageCode)) as Record<string, string>;
-      // Bail out if user navigated away during the API call
-      if (silent && autoTranslateTextIdRef.current !== callingTextId) { setTranslatingUnknown(false); return; }
+      // Bail out if user navigated away or logged out during the API call
+      if (!isCurrentChapter() || (silent && autoTranslateTextIdRef.current !== callingTextId)) return;
       const originalCaseMap = new Map<string, string>();
       allWords.forEach((w: string) => { const lower = lookupTerm(w); if (!originalCaseMap.has(lower)) { originalCaseMap.set(lower, w); } });
       // New words get the user's chosen status; words already tracked (Learning without a
@@ -2442,7 +2562,7 @@ const TextDisplay = () => {
         status: newWordStatus
       })).filter(term => term.translation);
 
-      if (translatedTerms.length === 0) { if (!silent) alert("No translations received."); setTranslatingUnknown(false); return; } // Exit early
+      if (translatedTerms.length === 0) { if (!silent && isCurrentChapter()) alert("No translations received."); return; } // Exit early
 
       const examplesByKey = new Map<string, string>();
       if (newWordStatus <= 4 && globalSettings.srsAutoCaptureExampleSentence !== false && callingTextId != null) {
@@ -2464,28 +2584,45 @@ const TextDisplay = () => {
       // Two-step workflow: first fetch translations, then save terms+translations
       let saved: AddTermsBatchResult;
       try {
-        saved = await addTermsBatch(text.languageId, termsToAdd, {
+        saved = await addTermsBatch(callingChapter.languageId!, termsToAdd, {
           keepExistingStatus: true,
           ...(examplesByKey.size > 0 && callingTextId != null ? { exampleTextId: callingTextId } : {}),
         });
       } catch (saveError: unknown) {
         console.error("Error saving translated terms:", saveError);
+        if (!isCurrentChapter()) return;
         setTranslateUnknownError(`Failed to save terms: ${(saveError as Error)?.message}`);
         if (!silent) alert(`Error saving terms: ${(saveError as Error)?.message}`);
-        setTranslatingUnknown(false);
         return;
       }
-      // Bail out if user navigated away before refreshing word list
-      if (silent && autoTranslateTextIdRef.current !== callingTextId) { setTranslatingUnknown(false); return; }
-      await applySavedWords(saved);
-      if (!silent) alert(`Successfully translated and updated ${termsToAdd.length} words.`);
-    } catch (err: unknown) { console.error("Error translating unknown words:", err); setTranslateUnknownError(`Failed: ${(err as Error)?.message}`); if (!silent) alert(`Error: ${(err as Error)?.message}`); }
-    finally { setTranslatingUnknown(false); }
+      // Bail out if user navigated away or logged out before refreshing word list
+      if (!isCurrentChapter() || (silent && autoTranslateTextIdRef.current !== callingTextId)) return;
+      await applySavedWords(saved, callingChapter, isCurrentChapter);
+      if (!silent && isCurrentChapter()) alert(`Successfully translated and updated ${termsToAdd.length} words.`);
+    } catch (err: unknown) {
+      console.error("Error translating unknown words:", err);
+      if (!isCurrentChapter()) return;
+      setTranslateUnknownError(`Failed: ${(err as Error)?.message}`);
+      if (!silent) alert(`Error: ${(err as Error)?.message}`);
+    } finally {
+      if (translateOpIdRef.current === opId && isCurrentChapter()) setTranslatingUnknown(false);
+    }
   };
   handleTranslateUnknownWordsRef.current = handleTranslateUnknownWords;
 
   const handleMarkAllUnknownAsKnown = async () => {
-    if (!text || !text.content || !text.languageId || !text.textId || !languageWordsLoaded) return;
+    if (!text || !text.content || !text.languageId || !text.textId || !bulkWordsReady) return;
+    const callingChapter = text;
+    const callingTextId = text.textId;
+    const session = offlineSessionRevision();
+    const navSeq = chapterNavSeqRef.current;
+    const opId = ++markAllOpIdRef.current;
+    const isCurrentChapter = () =>
+      callingChapter !== null
+      && activeVocabularyChapter.current === callingChapter
+      && String(activeTextIdRef.current ?? '') === String(callingTextId ?? '')
+      && chapterNavSeqRef.current === navSeq
+      && offlineSessionRevision() === session;
     setIsMarkingAll(true); setError('');
     try {
       // Use the same canonical tokenizer the reader renders with, so apostrophe
@@ -2501,43 +2638,69 @@ const TextDisplay = () => {
       });
       // Linking a text stores its unsaved words at status 0; those are untracked too.
       const unknownCandidates = getBulkWordCandidates(allWords).filter(({ saved }) => (saved?.status ?? 0) === 0);
-      if (unknownCandidates.length === 0) { alert("No untracked words found."); setIsMarkingAll(false); return; } // Exit early
+      if (unknownCandidates.length === 0) { if (isCurrentChapter()) alert("No untracked words found."); return; } // Exit early
       const originalCaseMap = new Map<string, string>();
       allWords.forEach((w: string) => { const lower = lookupTerm(w); if (!originalCaseMap.has(lower)) { originalCaseMap.set(lower, w); } });
       const termsToMark = unknownCandidates.map(({ key, saved }) => ({
         term: (koreanWordLookup || isFrenchLookupLanguage ? saved?.term : null) || originalCaseMap.get(key) || key, translation: '', status: 5
       }));
-      await applySavedWords(await addTermsBatch(text.languageId, termsToMark));
-      alert(`Attempted to mark ${unknownCandidates.length} words as Known.`);
-    } catch (err: unknown) { console.error("Error marking all unknown as known:", err); setError(`Failed: ${(err as Error)?.message}`); alert(`Error: ${(err as Error)?.message}`); }
-    finally { setIsMarkingAll(false); }
+      const saved = await addTermsBatch(callingChapter.languageId!, termsToMark);
+      if (!isCurrentChapter()) return;
+      await applySavedWords(saved, callingChapter, isCurrentChapter);
+      if (isCurrentChapter()) alert(`Attempted to mark ${unknownCandidates.length} words as Known.`);
+    } catch (err: unknown) {
+      console.error("Error marking all unknown as known:", err);
+      if (!isCurrentChapter()) return;
+      setError(`Failed: ${(err as Error)?.message}`);
+      alert(`Error: ${(err as Error)?.message}`);
+    } finally {
+      if (markAllOpIdRef.current === opId && isCurrentChapter()) setIsMarkingAll(false);
+    }
   };
 
   const completionIntentBusy = useRef(false);
   const handleCompleteLesson = async () => {
     if (!text?.textId || completionIntentBusy.current) return;
+    const callingChapter = text;
+    const callingTextId = text.textId;
+    const session = offlineSessionRevision();
+    const navSeq = chapterNavSeqRef.current;
+    const opId = ++completeOpIdRef.current;
+    const isCurrentChapter = () =>
+      callingChapter !== null
+      && activeVocabularyChapter.current === callingChapter
+      && String(activeTextIdRef.current ?? '') === String(callingTextId ?? '')
+      && chapterNavSeqRef.current === navSeq
+      && offlineSessionRevision() === session;
     completionIntentBusy.current = true;
     setCompleting(true);
     try {
       // Call the correct API endpoint using the imported completeLesson function
       // Pass bookId if available, otherwise null/undefined (handled by completeLesson in api.js)
-      const textStats = await completeLesson(text?.bookId ?? null, text.textId, false, {
-        sourceRevision: text.studyRevision,
+      const textStats = await completeLesson(callingChapter.bookId ?? null, callingTextId, false, {
+        sourceRevision: callingChapter.studyRevision,
         ...(book?.rereadStartedAt ? { rereadStartedAt: book.rereadStartedAt } : {})
       });
+      if (!isCurrentChapter()) return;
       // If standalone text, always go back to its Library folder after completion
-      if (!text?.bookId) {
-        navigate(libraryPath(text?.folderId));
+      if (!callingChapter.bookId) {
+        navigate(libraryPath(callingChapter.folderId));
       } else if (globalSettings.autoAdvanceToNextLesson && nextTextId) {
         navigate(`/texts/${nextTextId}`);
       } else if (globalSettings.showProgressStats) {
         setStats(textStats as LessonCompletionStats | null); // completeLesson returns Promise<unknown>; cast to the narrow stats shape consumed below.
         setShowStatsModal(true);
       } else {
-        navigate(`/books/${text.bookId}`);
+        navigate(`/books/${callingChapter.bookId}`);
       }
-    } catch (error: unknown) { alert(`Failed to complete lesson: ${(error as Error)?.message}`); }
-    finally { completionIntentBusy.current = false; setCompleting(false); }
+    } catch (error: unknown) {
+      if (isCurrentChapter()) alert(`Failed to complete lesson: ${(error as Error)?.message}`);
+    } finally {
+      if (completeOpIdRef.current === opId) {
+        completionIntentBusy.current = false;
+        setCompleting(false);
+      }
+    }
   };
 
   // Sentence boundaries come from readerText in both reading modes.
@@ -2617,7 +2780,7 @@ const TextDisplay = () => {
       translatingUnknown={translatingUnknown}
       handleMarkAllUnknownAsKnown={handleMarkAllUnknownAsKnown}
       isMarkingAll={isMarkingAll}
-      wordsReady={languageWordsLoaded}
+      wordsReady={bulkWordsReady}
     />
   );
 

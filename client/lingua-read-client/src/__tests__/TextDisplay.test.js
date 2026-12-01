@@ -39,6 +39,12 @@ import {
   getSentenceProgress,
   logSentenceReadActivity
 } from '../utils/api';
+import { handleUnauthorized } from '../utils/api/client';
+
+vi.mock('../utils/api/client', async (importOriginal) => ({
+  ...(await importOriginal()),
+  handleUnauthorized: vi.fn()
+}));
 
 vi.mock('../utils/api', () => ({
   getText: vi.fn(),
@@ -326,6 +332,7 @@ describe('TextDisplay', () => {
     getTextSrt.mockResolvedValue('');
     getWordLinkingStatus.mockReset();
     getWordLinkingStatus.mockResolvedValue({ wordLinkingStatus: null });
+    handleUnauthorized.mockReset();
     toggleBookmark.mockReset();
     speakText.mockClear();
     cancelSpeech.mockClear();
@@ -917,7 +924,7 @@ describe('TextDisplay', () => {
   test('a batch save finishing after navigation does not reload the previous Portuguese chapter vocabulary', async () => {
     const portuguese = { languageId: 6, languageCode: 'pt', isAudioLesson: false, words: [] };
     getText.mockImplementation(async id => ({
-      ...portuguese, textId: Number(id), title: `Capítulo ${id}`, content: id === '1' ? 'Choveu.' : 'Nevou.',
+      ...portuguese, textId: Number(id), studyRevision: `REV_${id}`, title: `Capítulo ${id}`, content: id === '1' ? 'Choveu.' : 'Nevou.',
     }));
     getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
     const fetchMock = vi.fn(async url => ({
@@ -941,9 +948,457 @@ describe('TextDisplay', () => {
 
     expect(screen.getByText('Nevou')).toHaveClass('word-status-3');
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      expect.stringContaining('/texts/1/reader-vocabulary'),
-      expect.stringContaining('/texts/2/reader-vocabulary'),
+      expect.stringContaining('/texts/1/reader-vocabulary?revision=REV_1'),
+      expect.stringContaining('/texts/2/reader-vocabulary?revision=REV_2'),
     ]);
+  });
+
+  test('500 on reader-vocabulary falls back to language fetch, while online 403 does not', async () => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Choveu.',
+      languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+    try {
+      const fallbackFetch = vi.fn(async url => String(url).includes('/reader-vocabulary')
+        ? { ok: false, status: 500 }
+        : { ok: true, json: async () => [{ wordId: 1, term: 'choveu', status: 3 }] });
+      vi.stubGlobal('fetch', fallbackFetch);
+      const { unmount } = renderTextDisplay();
+      expect(await screen.findByText('Choveu')).toHaveClass('word-status-3');
+      expect(fallbackFetch.mock.calls.map(([url]) => url)).toEqual([
+        expect.stringContaining('/texts/1/reader-vocabulary?revision=REV_1'),
+        expect.stringContaining('/words/language/6?skipSort=true'),
+      ]);
+      unmount();
+
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const forbiddenFetch = vi.fn(async () => ({ ok: false, status: 403 }));
+      vi.stubGlobal('fetch', forbiddenFetch);
+      try {
+        renderTextDisplay();
+        await waitFor(() => expect(consoleErrorSpy).toHaveBeenCalled());
+        expect(forbiddenFetch.mock.calls.map(([url]) => url)).toEqual([
+          expect.stringContaining('/texts/1/reader-vocabulary?revision=REV_1'),
+        ]);
+        expect(screen.getByRole('button', { name: 'Auto ?' })).toBeDisabled();
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
+  test('rapid A -> B -> A navigation suppresses late batch save from first visit to chapter A', async () => {
+    let resolveVisit2;
+    let finishBatch;
+    let callsForChapter1 = 0;
+    getText.mockImplementation(id => {
+      if (id === '1') {
+        callsForChapter1 += 1;
+        return Promise.resolve({
+          textId: 1, title: 'Capítulo 1', content: 'Choveu.',
+          languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+        });
+      }
+      return new Promise(resolve => { resolveVisit2 = resolve; });
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const fetchMock = vi.fn(async () => ({
+      ok: true, json: async () => [{ wordId: 1, term: 'choveu', status: 0 }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const alertSpy = vi.fn();
+    vi.stubGlobal('alert', alertSpy);
+    addTermsBatch.mockImplementationOnce(() => new Promise(resolve => { finishBatch = resolve; }));
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    await waitFor(() => expect(screen.getByText('Choveu')).toHaveClass('word-status-0'));
+    fireEvent.click(getAllKnownButton());
+    await waitFor(() => expect(addTermsBatch).toHaveBeenCalledTimes(1));
+
+    // Navigate 1 -> 2 -> 1 before chapter 1's second getText resolves.
+    await act(async () => { await router.navigate('/texts/2'); });
+    getText.mockImplementationOnce(() => new Promise(resolve => { resolveVisit2 = resolve; }));
+    await act(async () => { await router.navigate('/texts/1'); });
+
+    await act(async () => { finishBatch({ message: 'ok' }); });
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveVisit2({
+        textId: 1, title: 'Capítulo 1', content: 'Choveu.',
+        languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+      });
+    });
+    await waitFor(() => expect(callsForChapter1).toBe(1));
+  });
+
+  test('Portuguese structuredContent highlights phrases and preserves lookup', async () => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Fallback ignored',
+      structuredContent: [{ type: 'paragraph', text: 'Num primeiro momento choveu.' }],
+      languageId: 6, languageCode: 'pt-BR', studyRevision: 'REV_PT', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt-BR', name: 'Portuguese' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => [
+        { wordId: 1, term: 'num primeiro momento', status: 4, translation: 'at first' },
+        { wordId: 2, term: 'choveu', status: 2, translation: 'it rained' },
+      ],
+    })));
+
+    renderTextDisplay();
+    const phrase = await screen.findByText('Num primeiro momento');
+    expect(phrase).toHaveClass('word-status-4');
+    expect(screen.getByText('choveu')).toHaveClass('word-status-2');
+    fireEvent.click(phrase);
+    expect(screen.getByDisplayValue('at first')).toBeInTheDocument();
+  });
+
+  test('Portuguese chapter without studyRevision skips reader-vocabulary and uses language fetch', async () => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo legado', content: 'Choveu.',
+      languageId: 6, languageCode: 'pt', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const fetchMock = vi.fn(async () => ({
+      ok: true, json: async () => [{ wordId: 1, term: 'choveu', status: 4, translation: 'rained' }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderTextDisplay();
+
+    expect(await screen.findByText('Choveu')).toHaveClass('word-status-4');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('/words/language/6?skipSort=true'),
+    ]);
+  });
+
+  test.each([true, false])('401 on reader-vocabulary redirects to login without falling back (online=%s)', async online => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Choveu.',
+      languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(online);
+    const fetchMock = vi.fn(async () => ({ ok: false, status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      renderTextDisplay();
+      await waitFor(() => expect(handleUnauthorized).toHaveBeenCalledTimes(1));
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        expect.stringContaining('/texts/1/reader-vocabulary?revision=REV_1'),
+      ]);
+      expect(screen.getByRole('button', { name: 'Auto ?' })).toBeDisabled();
+      expect(getAllKnownButton()).toHaveAttribute('aria-disabled', 'true');
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
+  test('failed vocabulary load keeps Auto ? and All Known disabled', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Choveu.',
+      languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 })));
+
+    try {
+      renderTextDisplay();
+      await waitFor(() => expect(consoleErrorSpy).toHaveBeenCalled());
+      expect(screen.getByRole('button', { name: 'Auto ?' })).toBeDisabled();
+      expect(getAllKnownButton()).toHaveAttribute('aria-disabled', 'true');
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('Portuguese Auto ? and All Known wait for getLanguage and preserve existing definitions and grades', async () => {
+    let resolveLanguage;
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Guarda-sol D´água novo.',
+      languageId: 6, languageCode: 'pt-BR', studyRevision: 'REV_PT', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockReturnValueOnce(new Promise(resolve => { resolveLanguage = resolve; }));
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => [
+        { wordId: 10, term: 'guarda-sol', status: 2, translation: 'parasol' },
+        { wordId: 11, term: 'guarda', status: 5, translation: 'guard' },
+        { wordId: 12, term: 'sol', status: 4, translation: 'sun' },
+        { wordId: 13, term: "d'água", status: 1, translation: 'of water' },
+        { wordId: 14, term: 'água', status: 5, translation: 'water' },
+      ],
+    })));
+    batchTranslateWords.mockResolvedValue({ novo: 'new' });
+    addTermsBatch.mockResolvedValue({ message: 'ok', words: [{ wordId: 15, term: 'novo', status: 1, translation: 'new' }] });
+    vi.stubGlobal('alert', vi.fn());
+
+    renderTextDisplay({ autoTranslateWordStatus: 1 });
+    await screen.findByText('Guarda-sol');
+    await waitFor(() => expect(screen.getByText('Guarda-sol')).toHaveClass('word-status-2'));
+    // Still waiting on getLanguage: bulk actions must stay disabled until character substitutions arrive.
+    expect(screen.getByRole('button', { name: 'Auto ?' })).toBeDisabled();
+    expect(getAllKnownButton()).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      resolveLanguage({
+        languageId: 6, code: 'pt-BR', name: 'Portuguese',
+        characterSubstitutions: "´='|`='|’='|‘='",
+        wordCharacters: String.raw`a-zA-ZÀ-ÖØ-öø-ɏḀ-ỿ\p{M}`,
+      });
+    });
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Auto ?' })).toBeEnabled());
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Auto ?' })); });
+
+    await waitFor(() => expect(batchTranslateWords).toHaveBeenCalledWith(['novo'], 'EN', 'pt-BR'));
+    expect(addTermsBatch).toHaveBeenCalledWith(6, [expect.objectContaining({ term: 'novo', translation: 'new', status: 1 })], expect.any(Object));
+    await act(async () => { fireEvent.click(getAllKnownButton()); });
+    await waitFor(() => expect(window.alert).toHaveBeenCalledWith('No untracked words found.'));
+  });
+
+  test('status-0 linker row does not shadow tracked legacy spelling in highlight or lookup', async () => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Fresco.',
+      languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => [
+        { wordId: 1, term: 'FRESCO', status: 4, translation: 'fresh' },
+        { wordId: 2, term: 'fresco', status: 0, translation: null },
+      ],
+    })));
+
+    renderTextDisplay();
+    const wordSpan = await screen.findByText('Fresco');
+    expect(wordSpan).toHaveClass('word-status-4');
+    fireEvent.click(wordSpan);
+    expect(screen.getByDisplayValue('fresh')).toBeInTheDocument();
+  });
+
+  test.each(['text', 'sentence', 'audio'])('Portuguese lookup and highlighting work in %s mode', async mode => {
+    const isAudio = mode === 'audio';
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'De repente pão guarda-sol.',
+      languageId: 6, languageCode: 'pt-BR', studyRevision: 'REV_PT',
+      isAudioLesson: isAudio, audioFilePath: isAudio ? 'audio_lessons/test.mp3' : null, hasSrtContent: isAudio,
+      words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt-BR', name: 'Portuguese' });
+    if (isAudio) getTextSrt.mockResolvedValue('1\n00:00:00,000 --> 00:00:03,000\nDe repente pão guarda-sol.\n');
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => [
+        { wordId: 1, term: 'de repente', status: 5, translation: 'suddenly' },
+        { wordId: 2, term: 'PA\u0303O', status: 3, translation: 'bread' },
+        { wordId: 3, term: 'guarda-sol', status: 2, translation: 'parasol' },
+      ],
+    })));
+
+    renderTextDisplay({ sentenceMode: mode === 'sentence', sentenceTtsEnabled: false });
+
+    const phraseSpan = await screen.findByText('De repente');
+    expect(phraseSpan).toHaveClass('word-status-5');
+    expect(screen.getByText('pão')).toHaveClass('word-status-3');
+    expect(screen.getByText('guarda-sol')).toHaveClass('word-status-2');
+
+    fireEvent.click(phraseSpan);
+    expect(screen.getByDisplayValue('suddenly')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('pão'));
+    expect(screen.getByDisplayValue('bread')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('guarda-sol'));
+    expect(screen.getByDisplayValue('parasol')).toBeInTheDocument();
+  });
+
+  test('logout aborts in-flight vocabulary fetch and ignores late response', async () => {
+    let observedSignal;
+    let resolveFetch;
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Choveu.',
+      languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    vi.stubGlobal('fetch', vi.fn((_url, options) => {
+      observedSignal = options?.signal;
+      return new Promise(resolve => { resolveFetch = resolve; });
+    }));
+
+    renderTextDisplay();
+    await waitFor(() => expect(observedSignal).toBeDefined());
+    expect(observedSignal.aborted).toBe(false);
+
+    act(() => notifyOfflineEvent('session-ended'));
+    expect(observedSignal.aborted).toBe(true);
+
+    await act(async () => {
+      resolveFetch({ ok: true, json: async () => [{ wordId: 1, term: 'choveu', status: 5 }] });
+    });
+    expect(screen.getByText('Choveu')).not.toHaveClass('word-status-5');
+  });
+
+  test('late batch save after navigation does not reload chapter 1 even while chapter 2 is still loading', async () => {
+    let resolveChapter2;
+    let finishBatch;
+    getText.mockImplementation(id => {
+      if (id === '1') {
+        return Promise.resolve({
+          textId: 1, title: 'Capítulo 1', content: 'Choveu.',
+          languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+        });
+      }
+      return new Promise(resolve => { resolveChapter2 = resolve; });
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const fetchMock = vi.fn(async url => ({
+      ok: true, json: async () => String(url).includes('/texts/1/')
+        ? [{ wordId: 1, term: 'choveu', status: 0 }]
+        : [{ wordId: 2, term: 'nevou', status: 4 }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const alertSpy = vi.fn();
+    vi.stubGlobal('alert', alertSpy);
+    addTermsBatch.mockImplementationOnce(() => new Promise(resolve => { finishBatch = resolve; }));
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    await waitFor(() => expect(screen.getByText('Choveu')).toHaveClass('word-status-0'));
+    fireEvent.click(getAllKnownButton());
+    await waitFor(() => expect(addTermsBatch).toHaveBeenCalledTimes(1));
+
+    await act(async () => { await router.navigate('/texts/2'); });
+    await act(async () => { finishBatch({ message: 'ok' }); });
+    expect(alertSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveChapter2({
+        textId: 2, title: 'Capítulo 2', content: 'Nevou.',
+        languageId: 6, languageCode: 'pt', studyRevision: 'REV_2', isAudioLesson: false, words: [],
+      });
+    });
+    await waitFor(() => expect(screen.getByText('Nevou')).toHaveClass('word-status-4'));
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('/texts/1/reader-vocabulary?revision=REV_1'),
+      expect.stringContaining('/texts/2/reader-vocabulary?revision=REV_2'),
+    ]);
+  });
+
+  test('500 on reader-vocabulary falls back to language fetch, while online 403 does not', async () => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Choveu.',
+      languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+    try {
+      const fallbackFetch = vi.fn(async url => String(url).includes('/reader-vocabulary')
+        ? { ok: false, status: 500 }
+        : { ok: true, json: async () => [{ wordId: 1, term: 'choveu', status: 3 }] });
+      vi.stubGlobal('fetch', fallbackFetch);
+      const { unmount } = renderTextDisplay();
+      expect(await screen.findByText('Choveu')).toHaveClass('word-status-3');
+      expect(fallbackFetch.mock.calls.map(([url]) => url)).toEqual([
+        expect.stringContaining('/texts/1/reader-vocabulary?revision=REV_1'),
+        expect.stringContaining('/words/language/6?skipSort=true'),
+      ]);
+      unmount();
+
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const forbiddenFetch = vi.fn(async () => ({ ok: false, status: 403 }));
+      vi.stubGlobal('fetch', forbiddenFetch);
+      try {
+        renderTextDisplay();
+        await waitFor(() => expect(consoleErrorSpy).toHaveBeenCalled());
+        expect(forbiddenFetch.mock.calls.map(([url]) => url)).toEqual([
+          expect.stringContaining('/texts/1/reader-vocabulary?revision=REV_1'),
+        ]);
+        expect(screen.getByRole('button', { name: 'Auto ?' })).toBeDisabled();
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
+  test('rapid A -> B -> A navigation suppresses late batch save from first visit to chapter A', async () => {
+    let resolveVisit2;
+    let finishBatch;
+    let callsForChapter1 = 0;
+    getText.mockImplementation(id => {
+      if (id === '1') {
+        callsForChapter1 += 1;
+        return Promise.resolve({
+          textId: 1, title: 'Capítulo 1', content: 'Choveu.',
+          languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+        });
+      }
+      return new Promise(resolve => { resolveVisit2 = resolve; });
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const fetchMock = vi.fn(async () => ({
+      ok: true, json: async () => [{ wordId: 1, term: 'choveu', status: 0 }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const alertSpy = vi.fn();
+    vi.stubGlobal('alert', alertSpy);
+    addTermsBatch.mockImplementationOnce(() => new Promise(resolve => { finishBatch = resolve; }));
+
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    await waitFor(() => expect(screen.getByText('Choveu')).toHaveClass('word-status-0'));
+    fireEvent.click(getAllKnownButton());
+    await waitFor(() => expect(addTermsBatch).toHaveBeenCalledTimes(1));
+
+    // Navigate 1 -> 2 -> 1 before chapter 1's second getText resolves.
+    await act(async () => { await router.navigate('/texts/2'); });
+    getText.mockImplementationOnce(() => new Promise(resolve => { resolveVisit2 = resolve; }));
+    await act(async () => { await router.navigate('/texts/1'); });
+
+    await act(async () => { finishBatch({ message: 'ok' }); });
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveVisit2({
+        textId: 1, title: 'Capítulo 1', content: 'Choveu.',
+        languageId: 6, languageCode: 'pt', studyRevision: 'REV_1', isAudioLesson: false, words: [],
+      });
+    });
+    await waitFor(() => expect(callsForChapter1).toBe(1));
+  });
+
+  test('Portuguese structuredContent highlights phrases and preserves lookup', async () => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'Fallback ignored',
+      structuredContent: [{ type: 'paragraph', text: 'Num primeiro momento choveu.' }],
+      languageId: 6, languageCode: 'pt-BR', studyRevision: 'REV_PT', isAudioLesson: false, words: [],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt-BR', name: 'Portuguese' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => [
+        { wordId: 1, term: 'num primeiro momento', status: 4, translation: 'at first' },
+        { wordId: 2, term: 'choveu', status: 2, translation: 'it rained' },
+      ],
+    })));
+
+    renderTextDisplay();
+    const phrase = await screen.findByText('Num primeiro momento');
+    expect(phrase).toHaveClass('word-status-4');
+    expect(screen.getByText('choveu')).toHaveClass('word-status-2');
+    fireEvent.click(phrase);
+    expect(screen.getByDisplayValue('at first')).toBeInTheDocument();
   });
 
   test('deleting a tracked word from Word Info removes it locally', async () => {

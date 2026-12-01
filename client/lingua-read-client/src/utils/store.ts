@@ -1,7 +1,27 @@
 import { create } from 'zustand';
 import { authStatus, authLogin, authLogout, authSetup } from './api';
 import { ensureLoginSucceeded, type AuthUser } from './api/auth';
-import { clearOfflineState } from './offline/cleanup';
+import { clearOfflineState, LAST_AUTH_USER_KEY } from './offline/cleanup';
+import storage from './storage';
+
+function normalizeAuthUserId(value: unknown): string | null {
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+async function syncAuthenticatedUserScope(
+  nextUserId: unknown,
+  currentUserId: unknown
+): Promise<void> {
+  const normalizedNext = normalizeAuthUserId(nextUserId);
+  if (!normalizedNext) return;
+  const previousUserId = normalizeAuthUserId(currentUserId) ?? storage.getItem(LAST_AUTH_USER_KEY);
+  if (previousUserId && previousUserId !== normalizedNext) {
+    await clearOfflineState();
+  }
+  storage.setItem(LAST_AUTH_USER_KEY, normalizedNext);
+}
 
 // --- Auth Store ---
 
@@ -29,6 +49,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     set({ isLoading: true });
     try {
       const data = await authStatus();
+      if (data.authenticated) {
+        await syncAuthenticatedUserScope(data.user?.id, get().user?.id);
+      }
       set({
         isAuthenticated: data.authenticated,
         needsSetup: data.needsSetup ?? false,
@@ -44,6 +67,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     await ensureLoginSucceeded(await authLogin(...credentials), 'Login failed.');
     // After successful login, re-check auth status to get user info
     const status = await authStatus();
+    if (status.authenticated) {
+      await syncAuthenticatedUserScope(status.user?.id, get().user?.id);
+    }
     set({
       isAuthenticated: status.authenticated,
       user: status.user || null,
@@ -76,6 +102,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       throw new Error(data.message || 'Setup failed.');
     }
     const status = await authStatus();
+    if (status.authenticated) {
+      await syncAuthenticatedUserScope(status.user?.id, get().user?.id);
+    }
     set({
       isAuthenticated: status.authenticated,
       user: status.user || null,

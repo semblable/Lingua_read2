@@ -363,6 +363,43 @@ public class LessonLoadingOptimizationTests
         // Cache headers should still be present on the 304 response.
         Assert.Equal(etag, second.Response.Headers.ETag.ToString());
         Assert.False(string.IsNullOrEmpty(second.Response.Headers.LastModified.ToString()));
+        Assert.Equal("private, no-cache", second.Response.Headers.CacheControl.ToString());
+
+        // Wildcard and weak ETag headers also revalidate as 304, while substring-only values do not.
+        foreach (var header in new[] { "*", "W/" + etag })
+        {
+            var recheck = CreateTextsController(context, userId);
+            recheck.Request.Headers.IfNoneMatch = header;
+            Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetText(2)).Result).StatusCode);
+        }
+
+        var partial = CreateTextsController(context, userId);
+        partial.Request.Headers.IfNoneMatch = etag.Trim('"');
+        Assert.NotNull((await partial.GetText(2)).Value);
+    }
+
+    [Fact]
+    public async Task GetText_TreatsUnspecifiedTimestampsAsUtcInHeadersAndETag()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserAndLanguage(context, userId);
+        var unspecified = new DateTime(2026, 5, 1, 10, 30, 0, DateTimeKind.Unspecified);
+        context.Texts.Add(new Text
+        {
+            TextId = 5, UserId = userId, LanguageId = 1, Title = "T", Content = "hello",
+            StatsUpdatedAt = unspecified,
+            CreatedAt = unspecified,
+        });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var controller = CreateTextsController(context, userId);
+        await controller.GetText(5);
+
+        Assert.Equal("Fri, 01 May 2026 10:30:00 GMT", controller.Response.Headers.LastModified.ToString());
+        var expectedEpoch = new DateTimeOffset(DateTime.SpecifyKind(unspecified, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        Assert.StartsWith($"\"text-v2-5-{expectedEpoch}-", controller.Response.Headers.ETag.ToString());
     }
 
     [Fact]
@@ -420,6 +457,45 @@ public class LessonLoadingOptimizationTests
         second.Request.Headers.IfNoneMatch = etag;
         var updated = Assert.IsType<TextDetailDto>((await second.GetText(4)).Value);
         Assert.NotEqual(original.StudyRevision, updated.StudyRevision);
+        Assert.NotEqual(etag, second.Response.Headers.ETag.ToString());
+    }
+
+    [Theory]
+    [InlineData("title")]
+    [InlineData("tag")]
+    [InlineData("linking")]
+    [InlineData("subsecond")]
+    public async Task GetText_InvalidatesETagWhenMetadataOrSubSecondTimestampChanges(string change)
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        SeedUserAndLanguage(context, userId);
+        var timestamp = new DateTime(2026, 5, 1, 10, 30, 0, 100, DateTimeKind.Utc);
+        context.Texts.Add(new Text
+        {
+            TextId = 6, UserId = userId, LanguageId = 1, Title = "Initial", Tag = "t1",
+            Content = "hello", WordLinkingStatus = "processing", CreatedAt = timestamp, StatsUpdatedAt = timestamp
+        });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var first = CreateTextsController(context, userId);
+        var initialDto = Assert.IsType<TextDetailDto>((await first.GetText(6)).Value);
+        var etag = first.Response.Headers.ETag.ToString();
+
+        context.ChangeTracker.Clear();
+        var text = await context.Texts.SingleAsync(t => t.TextId == 6);
+        if (change == "title") text.Title = "Renamed";
+        if (change == "tag") text.Tag = "t2";
+        if (change == "linking") text.WordLinkingStatus = "completed";
+        if (change == "subsecond") text.StatsUpdatedAt = timestamp.AddMilliseconds(500);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var second = CreateTextsController(context, userId);
+        second.Request.Headers.IfNoneMatch = etag;
+        var updatedDto = Assert.IsType<TextDetailDto>((await second.GetText(6)).Value);
+        Assert.Equal(initialDto.StudyRevision, updatedDto.StudyRevision);
         Assert.NotEqual(etag, second.Response.Headers.ETag.ToString());
     }
 }

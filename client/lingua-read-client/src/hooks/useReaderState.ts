@@ -25,7 +25,8 @@ export type ReaderBook = BookDto & Record<string, unknown>;
 
 export type FetchReaderVocabulary = (
   text: ReaderText,
-  isCurrentRequest: () => boolean
+  isCurrentRequest: () => boolean,
+  signal?: AbortSignal
 ) => Promise<unknown>;
 
 export type UseReaderStateArgs = {
@@ -54,8 +55,11 @@ export type UseReaderStateResult = {
   setWords: React.Dispatch<React.SetStateAction<Word[]>>;
   languageWordsLoaded: boolean;
   setLanguageWordsLoaded: React.Dispatch<React.SetStateAction<boolean>>;
+  vocabularyLoaded: boolean;
+  setVocabularyLoaded: React.Dispatch<React.SetStateAction<boolean>>;
   languageConfig: LanguageConfig | null;
   setLanguageConfig: React.Dispatch<React.SetStateAction<LanguageConfig | null>>;
+  languageConfigLoaded: boolean;
   previousTextId: number | null;
   setPreviousTextId: React.Dispatch<React.SetStateAction<number | null>>;
   nextTextId: number | null;
@@ -92,7 +96,9 @@ export const useReaderState = ({
   const [book, setBook] = useState<ReaderBook | null>(null);
   const [words, setWords] = useState<Word[]>([]);
   const [languageWordsLoaded, setLanguageWordsLoaded] = useState(false);
+  const [vocabularyLoaded, setVocabularyLoaded] = useState(false);
   const [languageConfig, setLanguageConfig] = useState<LanguageConfig | null>(null);
+  const [languageConfigLoaded, setLanguageConfigLoaded] = useState(false);
   const [previousTextId, setPreviousTextId] = useState<number | null>(null);
   const [nextTextId, setNextTextId] = useState<number | null>(null);
   const [isAudioLesson, setIsAudioLesson] = useState(false);
@@ -126,6 +132,7 @@ export const useReaderState = ({
     const requestVersion = textLoadRequestVersionRef.current + 1;
     textLoadRequestVersionRef.current = requestVersion;
     let cancelled = false;
+    const vocabularyAbortController = new AbortController();
     let subtitleRequest = 0;
     let wordLinkingPollInterval: ReturnType<typeof setInterval> | null = null;
     const isCurrentRequest = (): boolean =>
@@ -139,7 +146,7 @@ export const useReaderState = ({
     const refreshWordsAfterLinking = async () => {
       if (!textId) return;
       try {
-        const refreshed = await getText(textId);
+        const refreshed = await getText(textId, { cache: 'no-store' });
         if (isCurrentRequest()) {
           // Only the rows the linker created. The text's own words would replace the whole
           // language (phrases included) and undo a save made while this request ran.
@@ -180,7 +187,9 @@ export const useReaderState = ({
       if (!isSameText) {
         setLoading(true);
         setLanguageWordsLoaded(false);
+        setVocabularyLoaded(false);
         setLanguageConfig(null);
+        setLanguageConfigLoaded(false);
         autoTranslateTriggeredRef.current = false;
         autoTranslateTextIdRef.current = null;
         setError('');
@@ -221,6 +230,9 @@ export const useReaderState = ({
           if (!config) throw new Error('Thai language settings could not be loaded. Reconnect and reopen this text.');
           profileConfig = { ...config, parserType: 'thai-dict-v1' };
           setLanguageConfig(profileConfig);
+        }
+        if (profileConfig) {
+          setLanguageConfigLoaded(true);
         }
         setText(data);
         setWords(data.words || []);
@@ -263,10 +275,14 @@ export const useReaderState = ({
         }
         setLoading(false);
         if (data.languageId && fetchReaderVocabularyRef.current) {
-          void fetchReaderVocabularyRef.current(data, isCurrentRequest).catch(reason => {
+          void fetchReaderVocabularyRef.current(data, isCurrentRequest, vocabularyAbortController.signal).catch(reason => {
             if (isCurrentRequest()) console.error('Failed to load reader vocabulary:', reason);
           });
-        } else if (!data.languageId) setLanguageWordsLoaded(true);
+        } else if (!data.languageId) {
+          setLanguageWordsLoaded(true);
+          setVocabularyLoaded(true);
+          setLanguageConfigLoaded(true);
+        }
 
         // Book navigation only needs the part list, so apply it as soon as it arrives rather than
         // after the whole batch: the vocabulary above loads independently, and until
@@ -325,10 +341,13 @@ export const useReaderState = ({
                         ? 'spacedel'
                         : config.parserType;
           setLanguageConfig({ ...config, parserType: resolvedParserType });
+          setLanguageConfigLoaded(true);
         } else {
           if (language.status === 'rejected') {
             console.error('Failed to fetch language configuration:', language.reason);
             setError(prev => `${prev} (Warning: Failed to load language config)`);
+          } else {
+            setLanguageConfigLoaded(true);
           }
           setLanguageConfig(null);
         }
@@ -367,6 +386,7 @@ export const useReaderState = ({
 
     return () => {
       cancelled = true;
+      vocabularyAbortController.abort();
       retrySubtitlesRef.current = null;
       clearWordLinkingPoll();
     };
@@ -394,8 +414,11 @@ export const useReaderState = ({
     setWords,
     languageWordsLoaded,
     setLanguageWordsLoaded,
+    vocabularyLoaded,
+    setVocabularyLoaded,
     languageConfig,
     setLanguageConfig,
+    languageConfigLoaded,
     previousTextId,
     setPreviousTextId,
     nextTextId,

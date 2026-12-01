@@ -1,6 +1,6 @@
 import { useAuthStore } from '../utils/store';
 import { authStatus, authLogin, authLogout, authSetup } from '../utils/api';
-import { clearOfflineState } from '../utils/offline/cleanup';
+import { clearOfflineState, LAST_AUTH_USER_KEY } from '../utils/offline/cleanup';
 
 vi.mock('../utils/api', () => ({
   authStatus: vi.fn(),
@@ -10,6 +10,7 @@ vi.mock('../utils/api', () => ({
 }));
 
 vi.mock('../utils/offline/cleanup', () => ({
+  LAST_AUTH_USER_KEY: 'linguaReadLastAuthUserId',
   clearOfflineState: vi.fn(async () => {})
 }));
 
@@ -23,6 +24,7 @@ const initialState = {
 
 describe('useAuthStore', () => {
   beforeEach(() => {
+    localStorage.removeItem(LAST_AUTH_USER_KEY);
     useAuthStore.setState(initialState);
     vi.clearAllMocks();
   });
@@ -205,5 +207,45 @@ describe('useAuthStore', () => {
     await useAuthStore.getState().setup('newpassword');
 
     expect(useAuthStore.getState().needsSetup).toBe(false);
+  });
+
+  test('account switching on login or checkAuth wipes offline state, while same-user re-auth keeps it', async () => {
+    authLogin.mockResolvedValue({ ok: true });
+    authStatus.mockResolvedValueOnce({ authenticated: true, needsSetup: false, user: { id: 'u1' } });
+    await useAuthStore.getState().login('pw1');
+    expect(clearOfflineState).not.toHaveBeenCalled();
+
+    // Same user re-checking auth preserves offline state.
+    authStatus.mockResolvedValueOnce({ authenticated: true, needsSetup: false, user: { id: 'u1' } });
+    await useAuthStore.getState().checkAuth();
+    expect(clearOfflineState).not.toHaveBeenCalled();
+
+    // Switching to another account without an explicit logout clears caches and queue.
+    authStatus.mockResolvedValueOnce({ authenticated: true, needsSetup: false, user: { id: 'u2' } });
+    await useAuthStore.getState().login('pw2');
+    expect(clearOfflineState).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().user).toEqual({ id: 'u2' });
+
+    // Switching via checkAuth (e.g. session cookie changed in another tab) also clears.
+    authStatus.mockResolvedValueOnce({ authenticated: true, needsSetup: false, user: { id: 'u3' } });
+    await useAuthStore.getState().checkAuth();
+    expect(clearOfflineState).toHaveBeenCalledTimes(2);
+    expect(useAuthStore.getState().user).toEqual({ id: 'u3' });
+  });
+
+  test('account switch after reload (null store user, persisted LAST_AUTH_USER_KEY) clears via checkAuth and setup', async () => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'u1');
+    authStatus.mockResolvedValueOnce({ authenticated: true, needsSetup: false, user: { id: 'u2' } });
+    await useAuthStore.getState().checkAuth();
+    expect(clearOfflineState).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(LAST_AUTH_USER_KEY)).toBe('u2');
+
+    // setup() switching from persisted u2 -> u3 also clears offline state.
+    useAuthStore.setState(initialState);
+    authSetup.mockResolvedValue({ ok: true });
+    authStatus.mockResolvedValueOnce({ authenticated: true, needsSetup: false, user: { id: 'u3' } });
+    await useAuthStore.getState().setup('newpassword123');
+    expect(clearOfflineState).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(LAST_AUTH_USER_KEY)).toBe('u3');
   });
 });

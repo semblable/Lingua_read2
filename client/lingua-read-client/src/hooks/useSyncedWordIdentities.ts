@@ -22,7 +22,7 @@ export function useSyncedWordIdentities(textId: number | string | null | undefin
       try {
         if (await pending() > 0 || disposed) return;
         const [text, conflicts] = await Promise.all([
-          fetchApi<{ words?: Word[] }>(`/texts/${textId}`, { suppressAuthRedirect: true }),
+          fetchApi<{ words?: Word[] }>(`/texts/${textId}`, { suppressAuthRedirect: true, cache: 'no-store' }),
           hasQueuedStatuses ? listWordConflicts() : []
         ]);
         if (await pending() > 0 || disposed) return;

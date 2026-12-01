@@ -1,5 +1,5 @@
 import { fetchApi, uploadWithProgress, API_URL, handleUnauthorized } from './client';
-import type { UploadProgressCallback } from './client';
+import type { FetchApiOptions, UploadProgressCallback } from './client';
 import type { ResponseOf } from '../fetchApi';
 
 export type Text = ResponseOf<'/api/Texts/{id}', 'get'> & { studyRevision?: string; segmentationProfile?: string | null };
@@ -16,8 +16,8 @@ export const getTexts = ({ liveCoverage = false }: { liveCoverage?: boolean } = 
   return fetchApi<TextsList>(liveCoverage ? '/texts?liveCoverage=true' : '/texts');
 };
 
-export const getText = (textId: number | string): Promise<Text> => {
-  return fetchApi<Text>(`/texts/${textId}`);
+export const getText = (textId: number | string, options?: FetchApiOptions): Promise<Text> => {
+  return options ? fetchApi<Text>(`/texts/${textId}`, options) : fetchApi<Text>(`/texts/${textId}`);
 };
 
 export const getTextSrt = async (textId: number | string): Promise<string> => {

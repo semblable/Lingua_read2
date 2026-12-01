@@ -247,4 +247,33 @@ describe('useReaderState', () => {
       expect(result.current.isLastBookPart).toBe(false);
     });
   });
+
+  test('refreshes linked words with cache no-store once background linking completes', async () => {
+    vi.useFakeTimers();
+    try {
+      getText
+        .mockResolvedValueOnce({
+          textId: 1, title: 'T', content: 'hello', languageId: 5, languageCode: 'ES',
+          isAudioLesson: false, wordLinkingStatus: 'processing', words: [],
+        })
+        .mockResolvedValueOnce({
+          textId: 1, title: 'T', content: 'hello', languageId: 5, languageCode: 'ES',
+          isAudioLesson: false, wordLinkingStatus: 'completed',
+          words: [{ wordId: 10, term: 'hello', status: 0 }],
+        });
+      getLanguage.mockResolvedValue({ languageId: 5, name: 'Spanish', code: 'ES' });
+      getWordLinkingStatus.mockResolvedValueOnce({ wordLinkingStatus: 'completed' });
+
+      const { result } = renderReaderStateHook({ textId: '1' });
+      await act(async () => { await Promise.resolve(); });
+      expect(result.current.text?.textId).toBe(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(getWordLinkingStatus).toHaveBeenCalledWith('1');
+      expect(getText).toHaveBeenLastCalledWith('1', { cache: 'no-store' });
+      expect(result.current.words).toEqual([{ wordId: 10, term: 'hello', status: 0 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

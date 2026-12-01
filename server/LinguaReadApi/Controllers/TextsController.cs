@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using LinguaReadApi.Data;
@@ -127,23 +129,30 @@ namespace LinguaReadApi.Controllers
 
             Response.Headers.ETag = etag;
             Response.Headers.LastModified = lastModified.ToString("R");
+            Response.Headers.CacheControl = "private, no-cache";
             if (notModified)
                 return StatusCode(304);
 
             textDto.StructuredContent = ReadStructuredContent(textDto.StructuredContentRaw, id);
 
             // Record the open after the read transaction, without loading or rewriting the text body.
-            try
+            if (!HttpContext.RequestAborted.IsCancellationRequested)
             {
-                var textToUpdate = _context.Texts.Local.FirstOrDefault(t => t.TextId == id)
-                    ?? _context.Texts.Attach(new Text { TextId = id, UserId = userId }).Entity;
-                textToUpdate.LastAccessedAt = DateTime.UtcNow;
-                _context.Entry(textToUpdate).Property(x => x.LastAccessedAt).IsModified = true;
-                await _context.SaveChangesAsync();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Update of LastAccessedAt failed for TextId {TextId}", id);
+                try
+                {
+                    var textToUpdate = _context.Texts.Local.FirstOrDefault(t => t.TextId == id)
+                        ?? _context.Texts.Attach(new Text { TextId = id, UserId = userId }).Entity;
+                    textToUpdate.LastAccessedAt = DateTime.UtcNow;
+                    _context.Entry(textToUpdate).Property(x => x.LastAccessedAt).IsModified = true;
+                    await _context.SaveChangesAsync(HttpContext.RequestAborted);
+                }
+                catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+                {
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Update of LastAccessedAt failed for TextId {TextId}", id);
+                }
             }
 
             return textDto;
@@ -192,16 +201,21 @@ namespace LinguaReadApi.Controllers
                 return default;
 
             // A source edit can change the study revision without bumping StatsUpdatedAt.
-            var modified = (textDto.StatsUpdatedAt ?? textDto.CreatedAt).ToUniversalTime();
+            var rawModified = textDto.StatsUpdatedAt ?? textDto.CreatedAt;
+            var modified = rawModified.Kind == DateTimeKind.Local
+                ? rawModified.ToUniversalTime()
+                : DateTime.SpecifyKind(rawModified, DateTimeKind.Utc);
             // Trim sub-second precision so the value round-trips cleanly through HTTP date format.
             var lastModified = DateTimeOffset.FromUnixTimeSeconds(new DateTimeOffset(modified).ToUnixTimeSeconds());
-            var etag = $"\"text-v2-{textDto.TextId}-{lastModified.ToUnixTimeSeconds()}-{textDto.StudyRevision}-{textDto.SegmentationProfile ?? "legacy"}\"";
-            var notModified = ifNoneMatch.Contains(etag, StringComparison.Ordinal);
+            var metadataFingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                $"{modified.Ticks}\n{textDto.Title}\n{textDto.Tag}\n{textDto.WordLinkingStatus}\n{textDto.StructuredContentRaw}\n{textDto.BookId}\n{textDto.BookTitle}\n{textDto.FolderId}\n{textDto.HasSrtContent}\n{textDto.TotalWords}\n{textDto.KnownWords}")))[..16];
+            var etag = $"\"text-v2-{textDto.TextId}-{lastModified.ToUnixTimeSeconds()}-{textDto.StudyRevision}-{textDto.SegmentationProfile ?? "legacy"}-{metadataFingerprint}\"";
+            var notModified = MatchesIfNoneMatch(ifNoneMatch, etag);
             if (!notModified)
             {
                 textDto.Words = await _context.TextWords
                     .AsNoTracking()
-                    .Where(link => link.TextId == id)
+                    .Where(link => link.TextId == id && link.Word.UserId == userId)
                     .OrderBy(link => link.TextWordId)
                     .Select(link => new WordDto
                     {
@@ -219,6 +233,18 @@ namespace LinguaReadApi.Controllers
             return (textDto, etag, lastModified, notModified);
         }
 
+        private static bool MatchesIfNoneMatch(string ifNoneMatch, string etag)
+        {
+            if (string.IsNullOrWhiteSpace(ifNoneMatch)) return false;
+            foreach (var token in ifNoneMatch.Split(','))
+            {
+                var candidate = token.Trim();
+                if (candidate == "*" || candidate == etag || candidate == "W/" + etag)
+                    return true;
+            }
+            return false;
+        }
+
         [HttpGet("{id}/reader-vocabulary")]
         public async Task<ActionResult<List<WordDto>>> GetReaderVocabulary(int id, [FromQuery] string? revision = null,
             CancellationToken cancellationToken = default)
@@ -229,7 +255,7 @@ namespace LinguaReadApi.Controllers
                 .Select(text => new { text.Language, text.Content, text.StructuredContent, text.SrtContent,
                     text.AudioFilePath, text.LanguageId, text.SegmentationProfile })
                 .FirstOrDefaultAsync(cancellationToken);
-            if (source == null || source.SegmentationProfile != null
+            if (source == null || !string.IsNullOrEmpty(source.SegmentationProfile)
                 || !source.Language.Code.Trim().Replace('_', '-').Split('-', 2)[0].Equals("pt", StringComparison.OrdinalIgnoreCase))
                 return NotFound();
             if (revision != null && revision != LessonStudyActivity.Revision(source.Content, source.LanguageId, source.AudioFilePath))
@@ -239,7 +265,14 @@ namespace LinguaReadApi.Controllers
             foreach (var block in ReadStructuredContent(source.StructuredContent, id))
                 if (!string.IsNullOrWhiteSpace(block?.Text)) content.Add(block.Text);
             if (!string.IsNullOrWhiteSpace(source.SrtContent))
-                content.Add(ParseSrt(source.SrtContent));
+            {
+                var cues = ParseSrtCues(source.SrtContent);
+                var cueLines = string.Join("\n", cues.SelectMany(cue => cue));
+                if (!string.IsNullOrEmpty(cueLines)) content.Add(cueLines);
+                var flowTranscript = JoinPortugueseFlowTranscript(cues);
+                if (!string.IsNullOrEmpty(flowTranscript) && !content.Contains(flowTranscript, StringComparer.Ordinal))
+                    content.Add(flowTranscript);
+            }
 
             var language = Tokenizer.ForTextProfile(source.Language, source.SegmentationProfile);
             // Sentence mode collapses whitespace before it applies substitutions.
@@ -254,13 +287,25 @@ namespace LinguaReadApi.Controllers
             // Language substitutions apply to displayed text, while stored-word lookups
             // apply the built-ins only. Use both stages, as the reader does.
             var lookupLanguage = new Language { Code = source.Language.Code };
-            var sourceKeys = content.Select(part => Tokenizer.NormalizeKey(
-                Tokenizer.NormalizeText(part, language), lookupLanguage)).ToArray();
+            var hasFallbackTokenizerDiff = !string.IsNullOrEmpty(language?.CharacterSubstitutions)
+                || !string.Equals(language?.WordCharacters?.Trim(), lookupLanguage.WordCharacters?.Trim(), StringComparison.Ordinal);
+            var sourceKeysList = content.Select(part => Tokenizer.NormalizeKey(
+                Tokenizer.NormalizeText(part, language), lookupLanguage)).ToList();
+            if (hasFallbackTokenizerDiff)
+            {
+                foreach (var part in content)
+                {
+                    var fallbackKey = Tokenizer.NormalizeKey(part, lookupLanguage);
+                    if (!sourceKeysList.Contains(fallbackKey, StringComparer.Ordinal))
+                        sourceKeysList.Add(fallbackKey);
+                }
+            }
+            var sourceKeys = sourceKeysList.ToArray();
             var selectionKey = Regex.Replace(string.Join(' ', sourceKeys), @"\s+", " ");
             var terms = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var part in content)
+            void CollectTerms(string part, Language? tokenizerLanguage)
             {
-                foreach (var token in Tokenizer.Tokenize(part, language).Tokens)
+                foreach (var token in Tokenizer.Tokenize(part, tokenizerLanguage).Tokens)
                 {
                     if (!token.IsWord) continue;
                     var key = Tokenizer.NormalizeKey(token.Text, lookupLanguage);
@@ -268,7 +313,10 @@ namespace LinguaReadApi.Controllers
                     if (key.Contains('-'))
                     {
                         foreach (var component in key.Split('-', StringSplitOptions.RemoveEmptyEntries))
-                            terms.Add(Tokenizer.NormalizeKey(component, lookupLanguage));
+                        {
+                            var componentKey = Tokenizer.NormalizeKey(component, lookupLanguage);
+                            if (componentKey.Length != 0) terms.Add(componentKey);
+                        }
                     }
                     // A saved phrase may end partway through a word. The reader resumes
                     // tokenization at that point and still needs the remaining word's row.
@@ -277,6 +325,12 @@ namespace LinguaReadApi.Controllers
                         if (!char.IsLowSurrogate(key[start])) terms.Add(key[start..]);
                     }
                 }
+            }
+            foreach (var part in content)
+            {
+                CollectTerms(part, language);
+                if (hasFallbackTokenizerDiff)
+                    CollectTerms(part, lookupLanguage);
             }
 
             var candidateTerms = terms.ToArray();
@@ -292,6 +346,7 @@ namespace LinguaReadApi.Controllers
                         Translation = word.Translation != null ? word.Translation.Translation : null }
                 }).ToListAsync(cancellationToken);
 
+            Response.Headers.CacheControl = "private, no-store";
             return candidates.Where(candidate =>
             {
                 if (candidate.Linked || terms.Contains(candidate.Word.Term)) return true;
@@ -693,20 +748,48 @@ namespace LinguaReadApi.Controllers
             => BookAssetStorage.DeleteAudioLessonFile(relativeAudioPath, _logger, WebRoot);
 
         internal static string ParseSrt(string srtContent)
+            => string.Join("\n", ParseSrtCues(srtContent).SelectMany(cue => cue));
+
+        private static List<List<string>> ParseSrtCues(string srtContent)
         {
             var lines = srtContent.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
-            var transcriptLines = new List<string>();
-            var inCue = false;
+            var cues = new List<List<string>>();
+            List<string>? currentCue = null;
             foreach (var line in lines)
             {
-                if (string.IsNullOrWhiteSpace(line)) { inCue = false; continue; }
-                if (System.Text.RegularExpressions.Regex.IsMatch(line, @"^\s*\d{1,2}:\d{2}:\d{2}[,.]\d+\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d+"))
-                { inCue = true; continue; }
+                if (string.IsNullOrWhiteSpace(line)) { currentCue = null; continue; }
+                if (Regex.IsMatch(line, @"^\s*\d+:\d{2}:\d{2}[,.]\d+\s*-->\s*\d+:\d{2}:\d{2}[,.]\d+"))
+                {
+                    currentCue = new List<string>();
+                    cues.Add(currentCue);
+                    continue;
+                }
                 // Sequence numbers occur before timing lines; inside a cue,
                 // numbers such as "1984" are spoken dialogue and must survive.
-                if (inCue) transcriptLines.Add(line.Trim());
+                if (currentCue != null) currentCue.Add(line.Trim());
             }
-            return string.Join("\n", transcriptLines);
+            return cues;
+        }
+
+        private static string JoinPortugueseFlowTranscript(List<List<string>> cues)
+        {
+            var sb = new System.Text.StringBuilder();
+            string? previous = null;
+            foreach (var cue in cues)
+            {
+                var text = Regex.Replace(string.Join(" ", cue), @"\s+", " ").Trim();
+                if (text.Length == 0) continue;
+                if (previous != null)
+                {
+                    var noSpace = Regex.IsMatch(text, @"^[,.;:!?，。！？；：、…\])}»”’」』】]")
+                        || Regex.IsMatch(previous, @"[([{«“‘「『【¿¡]$")
+                        || (Regex.IsMatch(previous, @"[\p{L}\p{M}][-‐‑]$") && Regex.IsMatch(text, @"^[\p{L}\p{M}]"));
+                    if (!noSpace) sb.Append(' ');
+                }
+                sb.Append(text);
+                previous = text;
+            }
+            return sb.ToString();
         }
 
         // POST: api/texts/audio/batch

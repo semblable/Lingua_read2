@@ -10,6 +10,8 @@ test.each(['/api/languages/3', '/api/words/language/3?skipSort=true'])('caches r
 test('caches vocabulary separately for the chapter revision', () => {
   const url = 'https://reader.example/api/texts/12/reader-vocabulary?revision=ABC';
   expect(readerVocabularyUrlPattern.test(url)).toBe(true);
+  expect(readerVocabularyUrlPattern.test('https://reader.example/api/texts/12/reader-vocabulary')).toBe(false);
+  expect(readerVocabularyUrlPattern.test('https://reader.example/api/texts/12/reader-vocabulary?revision=')).toBe(false);
   expect(readerTextUrlPattern.test(url)).toBe(false);
   expect(readerLanguageUrlPattern.test(url)).toBe(false);
 });

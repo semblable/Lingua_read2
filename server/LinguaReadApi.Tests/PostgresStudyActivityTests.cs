@@ -76,6 +76,7 @@ public class PostgresStudyActivityTests
         Assert.Null(dto.Words[1].Translation);
         Assert.All(dto.Words, word => Assert.Equal(3, word.Status));
         Assert.Equal("Thu, 12 Nov 2026 10:00:00 GMT", controller.Response.Headers.LastModified.ToString());
+        Assert.Equal("private, no-cache", controller.Response.Headers.CacheControl.ToString());
         var etag = controller.Response.Headers.ETag.ToString();
 
         Assert.Equal(3, commands.Items.Count);
@@ -94,22 +95,33 @@ public class PostgresStudyActivityTests
         Assert.NotEqual(body.TransactionId, access.TransactionId);
         Assert.NotNull(await setup.Texts.Where(text => text.TextId == 1).Select(text => text.LastAccessedAt).SingleAsync());
 
+        foreach (var header in new[] { etag, "*", $"\"other\", W/{etag}" })
+        {
+            commands.Items.Clear();
+            controller = Texts(reader, provider);
+            controller.Request.Headers.IfNoneMatch = header;
+            var cached = Assert.IsType<StatusCodeResult>((await controller.GetText(1)).Result);
+            Assert.Equal(304, cached.StatusCode);
+            Assert.Equal(etag, controller.Response.Headers.ETag.ToString());
+            Assert.Equal("private, no-cache", controller.Response.Headers.CacheControl.ToString());
+            Assert.Equal(body.Sql, Assert.Single(commands.Items).Sql);
+        }
+
         commands.Items.Clear();
         controller = Texts(reader, provider);
-        controller.Request.Headers.IfNoneMatch = etag;
-        var cached = Assert.IsType<StatusCodeResult>((await controller.GetText(1)).Result);
-        Assert.Equal(304, cached.StatusCode);
-        Assert.Equal(etag, controller.Response.Headers.ETag.ToString());
-        Assert.Equal(body.Sql, Assert.Single(commands.Items).Sql);
+        controller.Request.Headers.IfNoneMatch = etag.Trim('"');
+        Assert.IsType<TextDetailDto>((await controller.GetText(1)).Value);
+        Assert.Equal(3, commands.Items.Count);
 
         commands.Items.Clear();
         controller = Texts(reader, provider);
         controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test"));
-        controller.Request.Headers.IfNoneMatch = etag;
+        controller.Request.Headers.IfNoneMatch = "*";
         Assert.IsType<NotFoundResult>((await controller.GetText(1)).Result);
         Assert.Equal(body.Sql, Assert.Single(commands.Items).Sql);
         Assert.False(controller.Response.Headers.ContainsKey("ETag"));
+        Assert.False(controller.Response.Headers.ContainsKey("LastModified"));
     }
 
     [PostgresStudyFact]
@@ -198,6 +210,24 @@ public class PostgresStudyActivityTests
     }
 
     [PostgresStudyFact]
+    public async Task GetText_SkipsLastAccessedWrite_WhenRequestIsCancelledAfterRead()
+    {
+        await using var db = await Database.Create();
+        using var request = new CancellationTokenSource();
+        var commands = new TextDetailCommandCapture();
+        await using var reader = db.Context(commands, new TransactionCommitInterceptor(() => request.Cancel()));
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+        var controller = Texts(reader, provider);
+        controller.HttpContext.RequestAborted = request.Token;
+
+        var dto = Assert.IsType<TextDetailDto>((await controller.GetText(1)).Value);
+        Assert.Equal("one two. one!", dto.Content);
+        Assert.Equal(2, commands.Items.Count);
+        Assert.DoesNotContain(commands.Items, item => item.Sql.StartsWith("UPDATE \"Texts\"", StringComparison.Ordinal));
+        Assert.Null(await reader.Texts.Where(text => text.TextId == 1).Select(text => text.LastAccessedAt).SingleAsync());
+    }
+
+    [PostgresStudyFact]
     public async Task PortugueseReaderVocabulary_ReturnsRelevantWordsAndPhrasesOnly()
     {
         await using var db = await Database.Create();
@@ -209,7 +239,7 @@ public class PostgresStudyActivityTests
         var chapter = new Text { TextId = 3, UserId = UserId, LanguageId = 2,
             Content = "De repente, ela contá-las-á. Pão fresco para elas. D´água. Guarda-sol-vermelho. Foi a\njuízo e voltou.",
             StructuredContent = """[null,{"type":"paragraph","text":"Num primeiro\n momento."}]""",
-            SrtContent = "1\n00:00:00,000 --> 00:00:02,000\nVoz tranquila.\n",
+            SrtContent = "1\n00:00:00,000 --> 00:00:02,000\nVoz tranquila.\n\n2\n00:00:02,000 --> 00:00:03,000\nchuva-\n\n3\n00:00:03,000 --> 00:00:04,000\nfina\n\n4\n100:00:00,000 --> 100:00:02,000\nBom\n\n5\n100:00:02,000 --> 100:00:04,000\n, dia.\n",
             IsAudioLesson = true };
         c.Texts.Add(chapter);
         c.Words.AddRange(
@@ -229,7 +259,10 @@ public class PostgresStudyActivityTests
             new Word { WordId = 15, UserId = UserId, LanguageId = 2, Term = "fresco" },
             new Word { WordId = 16, UserId = UserId, LanguageId = 2, Term = "guarda", Status = 5 },
             new Word { WordId = 17, UserId = UserId, LanguageId = 2, Term = "sol", Status = 4 },
-            new Word { WordId = 18, UserId = UserId, LanguageId = 2, Term = "ajuízo", Status = 4 });
+            new Word { WordId = 18, UserId = UserId, LanguageId = 2, Term = "ajuízo", Status = 4 },
+            new Word { WordId = 19, UserId = UserId, LanguageId = 2, Term = "chuva-fina", Status = 3 },
+            new Word { WordId = 20, UserId = UserId, LanguageId = 2, Term = "bom, dia", Status = 4 },
+            new Word { WordId = 21, UserId = UserId, LanguageId = 2, Term = "água", Status = 4 });
         c.TextWords.Add(new TextWord { TextId = 3, WordId = 10 });
         c.WordTranslations.Add(new WordTranslation { WordId = 2, Translation = "suddenly" });
         await c.SaveChangesAsync();
@@ -245,7 +278,8 @@ public class PostgresStudyActivityTests
         var controller = Texts(reader, provider);
         var revision = LessonStudyActivity.Revision(chapter.Content, chapter.LanguageId, chapter.AudioFilePath);
         var words = Assert.IsType<List<WordDto>>((await controller.GetReaderVocabulary(3, revision)).Value);
-        Assert.Equal(new[] { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18 }, words.Select(word => word.WordId).Order());
+        Assert.Equal("private, no-store", controller.Response.Headers.CacheControl.ToString());
+        Assert.Equal(new[] { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 20, 21 }, words.Select(word => word.WordId).Order());
         var phrase = Assert.Single(words, word => word.WordId == 2);
         Assert.Equal(("de repente", 4, "suddenly"), (phrase.Term, phrase.Status, phrase.Translation));
         Assert.Collection(commands.Items,
@@ -258,9 +292,59 @@ public class PostgresStudyActivityTests
             });
         Assert.IsType<ConflictResult>((await controller.GetReaderVocabulary(3, "old revision")).Result);
         Assert.IsType<NotFoundResult>((await controller.GetReaderVocabulary(1)).Result);
+
+        c.Texts.Add(new Text { TextId = 4, UserId = UserId, LanguageId = 2, Content = "Texto", SegmentationProfile = "pt-custom" });
+        await c.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>((await controller.GetReaderVocabulary(4)).Result);
+
         controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, otherUserId.ToString())], "test"));
         Assert.IsType<NotFoundResult>((await controller.GetReaderVocabulary(3)).Result);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_InvalidatesETagWhenMetadataLinkingStatusOrSubSecondStatsChange()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        var chapter = await writer.Texts.SingleAsync(t => t.TextId == 1);
+        chapter.Title = "Initial";
+        chapter.Tag = "tag-a";
+        chapter.WordLinkingStatus = "processing";
+        chapter.StatsUpdatedAt = new DateTime(2026, 11, 12, 10, 0, 0, 100, DateTimeKind.Utc);
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        async Task<string> FetchETagAsync(string? ifNoneMatch = null)
+        {
+            var ctrl = Texts(reader, provider);
+            if (ifNoneMatch != null) ctrl.Request.Headers.IfNoneMatch = ifNoneMatch;
+            var res = await ctrl.GetText(1);
+            Assert.IsType<TextDetailDto>(res.Value);
+            return ctrl.Response.Headers.ETag.ToString();
+        }
+
+        var etag1 = await FetchETagAsync();
+
+        // Title edit (without bumping StatsUpdatedAt) must invalidate ETag.
+        chapter.Title = "Updated Title";
+        await writer.SaveChangesAsync();
+        var etag2 = await FetchETagAsync(etag1);
+        Assert.NotEqual(etag1, etag2);
+
+        // Background linking status completion (before stats sweep) must invalidate ETag.
+        chapter.WordLinkingStatus = "completed";
+        await writer.SaveChangesAsync();
+        var etag3 = await FetchETagAsync(etag2);
+        Assert.NotEqual(etag2, etag3);
+
+        // Same-second sub-second StatsUpdatedAt update must invalidate ETag.
+        chapter.StatsUpdatedAt = new DateTime(2026, 11, 12, 10, 0, 0, 900, DateTimeKind.Utc);
+        await writer.SaveChangesAsync();
+        var etag4 = await FetchETagAsync(etag3);
+        Assert.NotEqual(etag3, etag4);
     }
 
     [PostgresStudyFact]
@@ -1054,7 +1138,8 @@ public class PostgresStudyActivityTests
     }
     private sealed record TextDetailCommand(string Sql, Guid? TransactionId, IsolationLevel? Isolation);
 
-    private sealed class TextDetailCommandCapture(Func<CancellationToken, Task>? beforeFirstWordQuery = null) : DbCommandInterceptor
+    private sealed class TextDetailCommandCapture(
+        Func<CancellationToken, Task>? beforeFirstWordQuery = null) : DbCommandInterceptor
     {
         public List<TextDetailCommand> Items { get; } = new();
         private bool _wordQuerySeen;
@@ -1082,11 +1167,20 @@ public class PostgresStudyActivityTests
             command.CommandText, eventData.Context?.Database.CurrentTransaction?.TransactionId, command.Transaction?.IsolationLevel));
     }
 
+    private sealed class TransactionCommitInterceptor(Action onCommit) : DbTransactionInterceptor
+    {
+        public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+        {
+            onCommit();
+            return base.TransactionCommittedAsync(transaction, eventData, cancellationToken);
+        }
+    }
+
     private sealed class Database(string schema, DbContextOptions<AppDbContext> options) : IAsyncDisposable
     {
         public AppDbContext Context() => new(options);
-        public AppDbContext Context(IInterceptor interceptor) => new(new DbContextOptionsBuilder<AppDbContext>(options)
-            .AddInterceptors(interceptor).Options);
+        public AppDbContext Context(params IInterceptor[] interceptors) => new(new DbContextOptionsBuilder<AppDbContext>(options)
+            .AddInterceptors(interceptors).Options);
         public static async Task<Database> Create(bool createTables = true)
         {
             var schema = "study_probe_" + Guid.NewGuid().ToString("N");

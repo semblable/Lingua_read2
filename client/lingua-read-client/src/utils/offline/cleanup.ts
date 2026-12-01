@@ -2,6 +2,9 @@ import { clearAll } from './syncQueue';
 import { clearCachedBookmarks } from '../bookmarks';
 import { clearCachedSentenceProgress } from '../sentenceProgress';
 import { notifyOfflineEvent } from './events';
+import storage from '../storage';
+
+export const LAST_AUTH_USER_KEY = 'linguaReadLastAuthUserId';
 
 /**
  * Wipe per-user service worker Cache Storage and local reader caches.
@@ -34,6 +37,7 @@ export async function clearOfflineState(): Promise<void> {
   // Invalidate pending reader coordinators before awaiting cache/queue cleanup.
   // Late failures must not enqueue work into a subsequent user's session.
   notifyOfflineEvent('session-ended');
+  storage.removeItem(LAST_AUTH_USER_KEY);
   await clearOfflineCaches();
   try {
     await clearAll();

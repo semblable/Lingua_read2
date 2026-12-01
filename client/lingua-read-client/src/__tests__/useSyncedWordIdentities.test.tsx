@@ -29,6 +29,7 @@ test('reconciles server IDs after sync while retaining the latest optimistic edi
   vi.mocked(pending).mockResolvedValue(0);
   act(() => notifyOfflineEvent('sync-complete'));
   await waitFor(() => expect(result.current.words[0].wordId).toBe(41));
+  expect(fetchApi).toHaveBeenCalledWith('/texts/1', { suppressAuthRedirect: true, cache: 'no-store' });
   expect(result.current.words[0]).toMatchObject({ term: 'Cat', status: 2, translation: '' });
   expect(result.current.displayed).toMatchObject({ wordId: 41, status: 2, translation: '' });
 });

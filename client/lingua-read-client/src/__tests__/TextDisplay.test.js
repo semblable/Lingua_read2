@@ -848,7 +848,7 @@ describe('TextDisplay', () => {
       wordCharacters: String.raw`a-zA-ZÀ-ÖØ-öø-ɏḀ-ỿ\p{M}`,
       characterSubstitutions: "´='|`='|’='|‘='|...=…|..=‥"
     });
-    // The reader colours words from the language's whole vocabulary.
+    // The chapter vocabulary fills in the word status and definition.
     global.fetch = vi.fn(() =>
       Promise.resolve({
         ok: true,
@@ -876,6 +876,74 @@ describe('TextDisplay', () => {
     expect(screen.getByRole('heading', { name: 'reparava' })).toBeInTheDocument();
 
     delete global.fetch;
+  });
+
+  test.each(['scoped', 'legacy', 'older revision', 'offline', 'network unavailable'])('Portuguese chapter vocabulary keeps phrases available (%s)', async mode => {
+    getText.mockResolvedValue({
+      textId: 1, title: 'Capítulo', content: 'De repente choveu.',
+      languageId: 6, languageCode: 'PT_BR', studyRevision: 'CHAPTER_REVISION',
+      isAudioLesson: false,
+      words: [{ wordId: 1, term: 'choveu', status: 0 }],
+    });
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'PT_BR', name: 'Portuguese' });
+    const chapterVocabulary = [
+      { wordId: 1, term: 'choveu', status: 3 },
+      { wordId: 2, term: 'de repente', status: 5, translation: 'suddenly' },
+    ];
+    const scopePath = '/texts/1/reader-vocabulary?revision=CHAPTER_REVISION';
+    const legacyPath = '/words/language/6?skipSort=true';
+    const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(mode !== 'offline');
+    const fetchMock = vi.fn(async url => {
+      if (String(url).endsWith(scopePath)) {
+        if (mode === 'legacy') return { ok: false, status: 404 };
+        if (mode === 'older revision') return { ok: false, status: 409 };
+        if (mode === 'offline' || mode === 'network unavailable') throw new TypeError('no scoped cache entry');
+      }
+      return { ok: true, json: async () => chapterVocabulary };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      renderTextDisplay();
+      expect(await screen.findByText('De repente')).toHaveClass('word-status-5');
+      expect(screen.getByText('choveu')).toHaveClass('word-status-3');
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(mode === 'scoped'
+        ? [expect.stringContaining(scopePath)]
+        : [expect.stringContaining(scopePath), expect.stringContaining(legacyPath)]);
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
+  test('a batch save finishing after navigation does not reload the previous Portuguese chapter vocabulary', async () => {
+    const portuguese = { languageId: 6, languageCode: 'pt', isAudioLesson: false, words: [] };
+    getText.mockImplementation(async id => ({
+      ...portuguese, textId: Number(id), title: `Capítulo ${id}`, content: id === '1' ? 'Choveu.' : 'Nevou.',
+    }));
+    getLanguage.mockResolvedValue({ languageId: 6, code: 'pt', name: 'Portuguese' });
+    const fetchMock = vi.fn(async url => ({
+      ok: true, json: async () => String(url).includes('/texts/1/')
+        ? [{ wordId: 1, term: 'choveu', status: 0 }]
+        : [{ wordId: 2, term: 'nevou', status: 3 }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('alert', vi.fn());
+    let finishBatch;
+    addTermsBatch.mockImplementationOnce(() => new Promise(resolve => { finishBatch = resolve; }));
+    const router = createMemoryRouter([{ path: '/texts/:textId', element: <TextDisplay /> }], { initialEntries: ['/texts/1'] });
+    renderTextDisplayWithRouter(router);
+    await waitFor(() => expect(screen.getByText('Choveu')).toHaveClass('word-status-0'));
+    fireEvent.click(getAllKnownButton());
+    await waitFor(() => expect(addTermsBatch).toHaveBeenCalledTimes(1));
+
+    await act(async () => { await router.navigate('/texts/2'); });
+    await waitFor(() => expect(screen.getByText('Nevou')).toHaveClass('word-status-3'));
+    await act(async () => { finishBatch({ message: 'ok' }); });
+
+    expect(screen.getByText('Nevou')).toHaveClass('word-status-3');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('/texts/1/reader-vocabulary'),
+      expect.stringContaining('/texts/2/reader-vocabulary'),
+    ]);
   });
 
   test('deleting a tracked word from Word Info removes it locally', async () => {
@@ -3298,7 +3366,7 @@ describe('TextDisplay', () => {
       words: [],
       bookId: null
     });
-    global.fetch = vi.fn(() => new Promise(() => {})); // fetchAllLanguageWords hangs
+    global.fetch = vi.fn(() => new Promise(() => {})); // fetchReaderVocabulary hangs
 
     renderTextDisplay();
 

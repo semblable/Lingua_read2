@@ -58,17 +58,17 @@ const renderReader = (customSettings = settings) => render(
 
 const renderReaderStateHook = (overrides = {}) => {
   const onSentenceProgressApplied = vi.fn();
-  const fetchAllLanguageWords = vi.fn().mockResolvedValue(null);
+  const fetchReaderVocabulary = vi.fn().mockResolvedValue(null);
   return {
     onSentenceProgressApplied,
-    fetchAllLanguageWords,
+    fetchReaderVocabulary,
     ...renderHook(
       (props) => {
         const autoTranslateTriggeredRef = useRef(false);
         const autoTranslateTextIdRef = useRef(null);
-        const fetchAllLanguageWordsRef = useRef(fetchAllLanguageWords);
+        const fetchReaderVocabularyRef = useRef(fetchReaderVocabulary);
         return useReaderState({
-          fetchAllLanguageWordsRef,
+          fetchReaderVocabularyRef,
           autoTranslateTriggeredRef,
           autoTranslateTextIdRef,
           ...props

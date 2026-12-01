@@ -23,14 +23,14 @@ import type { SentenceSourceCoverage } from '../utils/sentenceProgress';
 export type ReaderText = TextDto & Record<string, unknown>;
 export type ReaderBook = BookDto & Record<string, unknown>;
 
-export type FetchAllLanguageWordsFn = (
-  languageId: number,
+export type FetchReaderVocabulary = (
+  text: ReaderText,
   isCurrentRequest: () => boolean
 ) => Promise<unknown>;
 
 export type UseReaderStateArgs = {
   textId: string | undefined;
-  fetchAllLanguageWordsRef: React.MutableRefObject<FetchAllLanguageWordsFn | null>;
+  fetchReaderVocabularyRef: React.MutableRefObject<FetchReaderVocabulary | null>;
   onSentenceProgressApplied: (
     initialSegmentIndex: number,
     creditedIndices: number[],
@@ -81,7 +81,7 @@ export type UseReaderStateResult = {
 
 export const useReaderState = ({
   textId,
-  fetchAllLanguageWordsRef,
+  fetchReaderVocabularyRef,
   onSentenceProgressApplied,
   autoTranslateTriggeredRef,
   autoTranslateTextIdRef
@@ -262,14 +262,14 @@ export const useReaderState = ({
           if (displayModeRef.current !== 'text') setDisplayMode('text');
         }
         setLoading(false);
-        if (data.languageId && fetchAllLanguageWordsRef.current) {
-          void fetchAllLanguageWordsRef.current(data.languageId, isCurrentRequest).catch(reason => {
-            if (isCurrentRequest()) console.error('Failed to fetch language words:', reason);
+        if (data.languageId && fetchReaderVocabularyRef.current) {
+          void fetchReaderVocabularyRef.current(data, isCurrentRequest).catch(reason => {
+            if (isCurrentRequest()) console.error('Failed to load reader vocabulary:', reason);
           });
         } else if (!data.languageId) setLanguageWordsLoaded(true);
 
         // Book navigation only needs the part list, so apply it as soon as it arrives rather than
-        // after the whole batch: the language vocabulary above can be hundreds of KB, and until
+        // after the whole batch: the vocabulary above loads independently, and until
         // this runs the reader can't tell whether a next part exists.
         const applyBook = async () => {
           if (!data.bookId || data.textId == null) {

@@ -1,3 +1,5 @@
+using System.Data;
+using System.Data.Common;
 using System.Security.Claims;
 using System.Text.Json;
 using LinguaReadApi.Controllers;
@@ -9,6 +11,7 @@ using LinguaReadApi.Utilities;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
@@ -39,6 +42,226 @@ public class PostgresStudyActivityTests
     private static readonly Guid UserId = Guid.Parse("deadbeef-0000-0000-0000-000000000044");
     private static ControllerContext Identity => new() { HttpContext = new DefaultHttpContext {
         User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, UserId.ToString())], "test")) } };
+
+    [PostgresStudyFact]
+    public async Task GetText_ReadsChapterBodyOnce_AndSkipsWordsAndAccessWriteFor304And404()
+    {
+        await using var db = await Database.Create();
+        await using var setup = db.Context();
+        var terms = Enumerable.Range(2, 500).Select(id => new Word
+        {
+            WordId = id, UserId = UserId, LanguageId = 1, Term = $"word{id}", Status = 3
+        }).ToArray();
+        var chapter = (await setup.Texts.FindAsync(1))!;
+        chapter.Content = string.Join(' ', terms.Select(word => word.Term));
+        chapter.StructuredContent = JsonSerializer.Serialize(new[] { new ReaderContentBlock { Text = chapter.Content } });
+        chapter.SrtContent = "1\n00:00:00,000 --> 00:00:03,000\none\n";
+        chapter.StatsUpdatedAt = new DateTime(2026, 11, 12, 10, 0, 0, DateTimeKind.Utc).AddMilliseconds(123);
+        setup.Words.AddRange(terms);
+        setup.TextWords.AddRange(terms.Select(word => new TextWord { TextWordId = word.WordId, TextId = 1, WordId = word.WordId }));
+        setup.WordTranslations.Add(new WordTranslation { WordId = terms[0].WordId, Translation = "first definition" });
+        await setup.SaveChangesAsync();
+
+        var commands = new TextDetailCommandCapture();
+        await using var reader = db.Context(commands);
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+        var controller = Texts(reader, provider);
+        var dto = Assert.IsType<TextDetailDto>((await controller.GetText(1)).Value);
+        Assert.Equal(chapter.Content, dto.Content);
+        Assert.Equal(chapter.Content, Assert.Single(dto.StructuredContent).Text);
+        Assert.True(dto.HasSrtContent);
+        Assert.Null(dto.SrtContent);
+        Assert.Equal(terms.Select(word => word.Term), dto.Words.Select(word => word.Term));
+        Assert.Equal("first definition", dto.Words[0].Translation);
+        Assert.Null(dto.Words[1].Translation);
+        Assert.All(dto.Words, word => Assert.Equal(3, word.Status));
+        Assert.Equal("Thu, 12 Nov 2026 10:00:00 GMT", controller.Response.Headers.LastModified.ToString());
+        var etag = controller.Response.Headers.ETag.ToString();
+
+        Assert.Equal(3, commands.Items.Count);
+        var (body, words, access) = (commands.Items[0], commands.Items[1], commands.Items[2]);
+        Assert.Contains("\"Content\"", body.Sql);
+        Assert.Contains("\"StructuredContent\"", body.Sql);
+        Assert.DoesNotContain("\"TextWords\"", body.Sql);
+        Assert.Contains("FROM \"TextWords\"", words.Sql);
+        Assert.DoesNotContain("\"Content\"", words.Sql);
+        Assert.DoesNotContain("\"StructuredContent\"", words.Sql);
+        Assert.NotNull(body.TransactionId);
+        Assert.Equal(body.TransactionId, words.TransactionId);
+        Assert.Equal(IsolationLevel.RepeatableRead, body.Isolation);
+        Assert.StartsWith("UPDATE \"Texts\"", access.Sql);
+        Assert.Contains("\"LastAccessedAt\"", access.Sql);
+        Assert.NotEqual(body.TransactionId, access.TransactionId);
+        Assert.NotNull(await setup.Texts.Where(text => text.TextId == 1).Select(text => text.LastAccessedAt).SingleAsync());
+
+        commands.Items.Clear();
+        controller = Texts(reader, provider);
+        controller.Request.Headers.IfNoneMatch = etag;
+        var cached = Assert.IsType<StatusCodeResult>((await controller.GetText(1)).Result);
+        Assert.Equal(304, cached.StatusCode);
+        Assert.Equal(etag, controller.Response.Headers.ETag.ToString());
+        Assert.Equal(body.Sql, Assert.Single(commands.Items).Sql);
+
+        commands.Items.Clear();
+        controller = Texts(reader, provider);
+        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test"));
+        controller.Request.Headers.IfNoneMatch = etag;
+        Assert.IsType<NotFoundResult>((await controller.GetText(1)).Result);
+        Assert.Equal(body.Sql, Assert.Single(commands.Items).Sql);
+        Assert.False(controller.Response.Headers.ContainsKey("ETag"));
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_ReadsWordLinksFromTheSameSnapshotDuringAnEdit()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        writer.TextWords.Add(new TextWord { TextId = 1, WordId = 1 });
+        await writer.SaveChangesAsync();
+
+        var commands = new TextDetailCommandCapture(async cancellationToken =>
+        {
+            var chapter = await writer.Texts.SingleAsync(text => text.TextId == 1, cancellationToken);
+            chapter.Content = "changed";
+            writer.TextWords.Remove(await writer.TextWords.SingleAsync(link => link.TextId == 1, cancellationToken));
+            writer.TextWords.Add(new TextWord
+            {
+                TextId = 1,
+                Word = new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "changed", Status = 2 }
+            });
+            await writer.SaveChangesAsync(cancellationToken);
+        });
+        await using var reader = db.Context(commands);
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var controller = Texts(reader, provider);
+        controller.HttpContext.RequestAborted = timeout.Token;
+
+        var original = Assert.IsType<TextDetailDto>((await controller.GetText(1)).Value);
+        Assert.Equal("one two. one!", original.Content);
+        Assert.Equal("one", Assert.Single(original.Words).Term);
+        Assert.Equal(Revision, original.StudyRevision);
+
+        var next = Texts(reader, provider);
+        next.Request.Headers.IfNoneMatch = controller.Response.Headers.ETag;
+        var updated = Assert.IsType<TextDetailDto>((await next.GetText(1)).Value);
+        Assert.Equal("changed", updated.Content);
+        Assert.Equal("changed", Assert.Single(updated.Words).Term);
+        Assert.NotEqual(original.StudyRevision, updated.StudyRevision);
+        Assert.NotEqual(controller.Response.Headers.ETag, next.Response.Headers.ETag);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_RetriesBothReadsAfterATransientWordQueryFailure()
+    {
+        await using var db = await Database.Create();
+        var commands = new TextDetailCommandCapture(_ => throw new PostgresException(
+            "Synthetic transient failure", "ERROR", "ERROR", PostgresErrorCodes.SerializationFailure));
+        await using var reader = db.Context(commands);
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+        var controller = Texts(reader, provider);
+
+        var dto = Assert.IsType<TextDetailDto>((await controller.GetText(1)).Value);
+        Assert.Equal("one two. one!", dto.Content);
+        Assert.Empty(dto.Words);
+        Assert.Equal(5, commands.Items.Count);
+        Assert.Equal(commands.Items[0].Sql, commands.Items[2].Sql);
+        Assert.Equal(commands.Items[1].Sql, commands.Items[3].Sql);
+        Assert.Equal(commands.Items[0].TransactionId, commands.Items[1].TransactionId);
+        Assert.Equal(commands.Items[2].TransactionId, commands.Items[3].TransactionId);
+        Assert.NotEqual(commands.Items[0].TransactionId, commands.Items[2].TransactionId);
+        Assert.StartsWith("UPDATE \"Texts\"", commands.Items[4].Sql);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetText_CancelsTheReadSnapshotWithoutWritingAccessTime()
+    {
+        await using var db = await Database.Create();
+        using var request = new CancellationTokenSource();
+        var commands = new TextDetailCommandCapture(cancellationToken =>
+        {
+            request.Cancel();
+            return Task.FromCanceled(cancellationToken);
+        });
+        await using var reader = db.Context(commands);
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+        var controller = Texts(reader, provider);
+        controller.HttpContext.RequestAborted = request.Token;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.GetText(1));
+        Assert.Null(reader.Database.CurrentTransaction);
+        Assert.False(controller.Response.Headers.ContainsKey("ETag"));
+        Assert.Equal(2, commands.Items.Count);
+        Assert.Contains("FROM \"TextWords\"", commands.Items[1].Sql);
+        Assert.Null(await reader.Texts.Where(text => text.TextId == 1).Select(text => text.LastAccessedAt).SingleAsync());
+    }
+
+    [PostgresStudyFact]
+    public async Task PortugueseReaderVocabulary_ReturnsRelevantWordsAndPhrasesOnly()
+    {
+        await using var db = await Database.Create();
+        await using var c = db.Context();
+        var otherUserId = Guid.NewGuid();
+        c.Users.Add(new User { Id = otherUserId, UserName = "another learner" });
+        c.Languages.Add(new Language { LanguageId = 2, Code = "pt-BR", Name = "Portuguese",
+            CharacterSubstitutions = "´='|a juízo=ajuízo" });
+        var chapter = new Text { TextId = 3, UserId = UserId, LanguageId = 2,
+            Content = "De repente, ela contá-las-á. Pão fresco para elas. D´água. Guarda-sol-vermelho. Foi a\njuízo e voltou.",
+            StructuredContent = """[null,{"type":"paragraph","text":"Num primeiro\n momento."}]""",
+            SrtContent = "1\n00:00:00,000 --> 00:00:02,000\nVoz tranquila.\n",
+            IsAudioLesson = true };
+        c.Texts.Add(chapter);
+        c.Words.AddRange(
+            new Word { WordId = 2, UserId = UserId, LanguageId = 2, Term = "de repente", Status = 4 },
+            new Word { WordId = 3, UserId = UserId, LanguageId = 2, Term = "contá‑las‑á" },
+            new Word { WordId = 4, UserId = UserId, LanguageId = 2, Term = "pa\u0303o" },
+            new Word { WordId = 5, UserId = UserId, LanguageId = 2, Term = "FRESCO" },
+            new Word { WordId = 6, UserId = UserId, LanguageId = 2, Term = "num primeiro momento" },
+            new Word { WordId = 7, UserId = UserId, LanguageId = 2, Term = "voz tranquila" },
+            new Word { WordId = 8, UserId = UserId, LanguageId = 2, Term = "para ela" },
+            new Word { WordId = 9, UserId = UserId, LanguageId = 2, Term = "s" },
+            new Word { WordId = 10, UserId = UserId, LanguageId = 2, Term = "ligação legada" },
+            new Word { WordId = 11, UserId = UserId, LanguageId = 2, Term = "d’água" },
+            new Word { WordId = 12, UserId = UserId, LanguageId = 2, Term = "ausente desta lição" },
+            new Word { WordId = 13, UserId = otherUserId, LanguageId = 2, Term = "de repente" },
+            new Word { WordId = 14, UserId = UserId, LanguageId = 1, Term = "de repente" },
+            new Word { WordId = 15, UserId = UserId, LanguageId = 2, Term = "fresco" },
+            new Word { WordId = 16, UserId = UserId, LanguageId = 2, Term = "guarda", Status = 5 },
+            new Word { WordId = 17, UserId = UserId, LanguageId = 2, Term = "sol", Status = 4 },
+            new Word { WordId = 18, UserId = UserId, LanguageId = 2, Term = "ajuízo", Status = 4 });
+        c.TextWords.Add(new TextWord { TextId = 3, WordId = 10 });
+        c.WordTranslations.Add(new WordTranslation { WordId = 2, Translation = "suddenly" });
+        await c.SaveChangesAsync();
+        await c.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "Words" ("WordId", "UserId", "LanguageId", "Term", "Status", "CreatedAt")
+            SELECT 1000 + i, "UserId", 2, 'irrelevante' || i, 0, now()
+            FROM "Texts" CROSS JOIN generate_series(1, 2000) AS i WHERE "TextId" = 3
+            """);
+
+        var commands = new TextDetailCommandCapture();
+        await using var reader = db.Context(commands);
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+        var controller = Texts(reader, provider);
+        var revision = LessonStudyActivity.Revision(chapter.Content, chapter.LanguageId, chapter.AudioFilePath);
+        var words = Assert.IsType<List<WordDto>>((await controller.GetReaderVocabulary(3, revision)).Value);
+        Assert.Equal(new[] { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18 }, words.Select(word => word.WordId).Order());
+        var phrase = Assert.Single(words, word => word.WordId == 2);
+        Assert.Equal(("de repente", 4, "suddenly"), (phrase.Term, phrase.Status, phrase.Translation));
+        Assert.Collection(commands.Items,
+            chapterQuery => Assert.DoesNotContain("FROM \"Words\"", chapterQuery.Sql),
+            vocabularyQuery =>
+            {
+                Assert.Contains("FROM \"Words\"", vocabularyQuery.Sql);
+                Assert.Contains("ANY", vocabularyQuery.Sql);
+                Assert.Contains(" ~ ", vocabularyQuery.Sql);
+            });
+        Assert.IsType<ConflictResult>((await controller.GetReaderVocabulary(3, "old revision")).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetReaderVocabulary(1)).Result);
+        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, otherUserId.ToString())], "test"));
+        Assert.IsType<NotFoundResult>((await controller.GetReaderVocabulary(3)).Result);
+    }
 
     [PostgresStudyFact]
     public async Task LibraryContents_ProjectsFractionalPracticeCounts_AndScopesFolderAndOwner()
@@ -829,9 +1052,41 @@ public class PostgresStudyActivityTests
             INSERT INTO "SrsCardReviews" SELECT * FROM jsonb_populate_record(NULL::"SrsCardReviews", CAST({json} AS jsonb))
             """);
     }
+    private sealed record TextDetailCommand(string Sql, Guid? TransactionId, IsolationLevel? Isolation);
+
+    private sealed class TextDetailCommandCapture(Func<CancellationToken, Task>? beforeFirstWordQuery = null) : DbCommandInterceptor
+    {
+        public List<TextDetailCommand> Items { get; } = new();
+        private bool _wordQuerySeen;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Capture(command, eventData);
+            if (beforeFirstWordQuery != null && !_wordQuerySeen && command.CommandText.Contains("FROM \"TextWords\"", StringComparison.Ordinal))
+            {
+                _wordQuerySeen = true;
+                await beforeFirstWordQuery(cancellationToken);
+            }
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Capture(command, eventData);
+            return ValueTask.FromResult(result);
+        }
+
+        private void Capture(DbCommand command, CommandEventData eventData) => Items.Add(new(
+            command.CommandText, eventData.Context?.Database.CurrentTransaction?.TransactionId, command.Transaction?.IsolationLevel));
+    }
+
     private sealed class Database(string schema, DbContextOptions<AppDbContext> options) : IAsyncDisposable
     {
         public AppDbContext Context() => new(options);
+        public AppDbContext Context(IInterceptor interceptor) => new(new DbContextOptionsBuilder<AppDbContext>(options)
+            .AddInterceptors(interceptor).Options);
         public static async Task<Database> Create(bool createTables = true)
         {
             var schema = "study_probe_" + Guid.NewGuid().ToString("N");

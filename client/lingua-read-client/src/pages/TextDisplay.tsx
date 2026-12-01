@@ -25,7 +25,7 @@ import { useSyncedWordIdentities } from '../hooks/useSyncedWordIdentities';
 import { useWordStatusMutations, type WordStatusTarget } from '../hooks/useWordStatusMutations';
 import { useWordTranslation } from '../hooks/useWordTranslation';
 import { useReaderAudioSync } from '../hooks/useReaderAudioSync';
-import { useReaderState, type FetchAllLanguageWordsFn } from '../hooks/useReaderState';
+import { useReaderState, type FetchReaderVocabulary, type ReaderText } from '../hooks/useReaderState';
 import { useSettingsSaver } from '../hooks/useSettingsSaver';
 import { extractTranslatedTextFromPairedTags } from '../utils/translationTags';
 import { cancelSpeech, isSpeechSynthesisSupported, speakText } from '../utils/browserTts';
@@ -191,7 +191,7 @@ const TextDisplay = () => {
   const suppressWordClickUntilRef = useRef(0);
   const selectableWordTouchStartRef = useRef(0);
   const currentTextIdForSummaryRef = useRef<number | null>(null);
-  const fetchAllLanguageWordsRef = useRef<FetchAllLanguageWordsFn | null>(null);
+  const fetchReaderVocabularyRef = useRef<FetchReaderVocabulary | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -309,7 +309,7 @@ const TextDisplay = () => {
     sentenceProgressLoaded
   } = useReaderState({
     textId,
-    fetchAllLanguageWordsRef,
+    fetchReaderVocabularyRef,
     onSentenceProgressApplied: handleSentenceProgressApplied,
     autoTranslateTriggeredRef,
     autoTranslateTextIdRef
@@ -715,47 +715,66 @@ const TextDisplay = () => {
   });
   const wordStatusReconciliationRef = useRef({ reconcileWords, version: wordStatusVersion });
   wordStatusReconciliationRef.current = { reconcileWords, version: wordStatusVersion };
+  const activeVocabularyChapter = useRef<ReaderText | null>(null);
+  useEffect(() => {
+    activeVocabularyChapter.current = text;
+    return () => { activeVocabularyChapter.current = null; };
+  }, [text]);
 
-  const fetchAllLanguageWords = useCallback(async (
-    languageId: number | string | null | undefined,
+  const fetchReaderVocabulary = useCallback(async (
+    chapter: ReaderText,
     shouldApply: () => boolean = () => true
   ) => {
-    if (!languageId) return; // Guard against missing languageId
+    if (!chapter.languageId) return;
     const readOwner = wordStatusReconciliationRef.current;
     const readVersion = readOwner.version();
+    const request = (path: string) => fetch(API_URL + path, {
+      credentials: 'include',
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+    });
     try {
-      const response = await fetch(`${API_URL}/words/language/${languageId}?skipSort=true`, {
-        credentials: 'include',
-        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
-      });
-      if (!response.ok) throw new Error('Failed to fetch language words');
-      const allLanguageWords = await response.json();
+      const languageUrl = `/words/language/${chapter.languageId}?skipSort=true`;
+      const baseCode = chapter.languageCode?.trim().toLowerCase().split(/[-_]/, 1)[0];
+      let response: Response | undefined;
+      if (baseCode === 'pt' && chapter.textId != null && !chapter.segmentationProfile) {
+        const revision = chapter.studyRevision ? `?revision=${encodeURIComponent(chapter.studyRevision)}` : '';
+        try {
+          response = await request(`/texts/${chapter.textId}/reader-vocabulary${revision}`);
+        } catch { /* The legacy URL may still be cached when this request cannot reach the server. */ }
+        // Fall back for a pre-upgrade API, a cached revision that differs from the
+        // server, or an offline chapter with only the old language cache available.
+        if (response?.status === 404 || response?.status === 409
+          || (!response?.ok && navigator.onLine === false)) response = undefined;
+      }
+      if (!shouldApply()) return;
+      response ??= await request(languageUrl);
+      if (!response.ok) throw new Error('Failed to fetch reader vocabulary');
+      const vocabulary: Word[] = await response.json();
       if (!shouldApply()) return;
       setWords(current => {
         const latest = wordStatusReconciliationRef.current;
-        return latest.reconcileWords(allLanguageWords, current, latest.version === readOwner.version ? readVersion : 0);
+        return latest.reconcileWords(vocabulary, current, latest.version === readOwner.version ? readVersion : 0);
       });
-      setLanguageWordsLoaded(true);
     } catch (error) {
-      console.error('Error fetching language words:', error);
+      if (shouldApply()) console.error('Error fetching reader vocabulary:', error);
+    } finally {
       if (shouldApply()) setLanguageWordsLoaded(true);
     }
   }, [setWords, setLanguageWordsLoaded]);
-  fetchAllLanguageWordsRef.current = fetchAllLanguageWords as FetchAllLanguageWordsFn;
+  fetchReaderVocabularyRef.current = fetchReaderVocabulary;
   // After a batch save the response carries the saved rows, so only those change in the word
   // list; reloading the whole language (tens of thousands of words) took seconds. An API that
-  // doesn't send them yet (mid-deploy) gets the full reload as before.
-  const applySavedWords = useCallback(async (
-    saved: AddTermsBatchResult | null | undefined,
-    languageId: number | string | null | undefined
-  ) => {
+  // doesn't send them yet (mid-deploy) reloads the reader's vocabulary.
+  const applySavedWords = useCallback(async (saved: AddTermsBatchResult | null | undefined) => {
+    const isCurrentChapter = () => text !== null && activeVocabularyChapter.current === text;
+    if (!isCurrentChapter()) return;
     const savedWords = saved?.words;
     if (Array.isArray(savedWords)) {
       setWords(prev => reconcileWords(mergeSavedWords(prev, savedWords, languageConfig?.code || languageConfig?.languageCode || text?.languageCode), prev, wordStatusVersion()));
-    } else {
-      await fetchAllLanguageWords(languageId);
+    } else if (text) {
+      await fetchReaderVocabulary(text, isCurrentChapter);
     }
-  }, [setWords, fetchAllLanguageWords, languageConfig?.code, languageConfig?.languageCode, text?.languageCode, reconcileWords, wordStatusVersion]);
+  }, [setWords, fetchReaderVocabulary, languageConfig?.code, languageConfig?.languageCode, text, reconcileWords, wordStatusVersion]);
 
   // --- Optimized Data Structures ---
   useSyncedWordIdentities(text?.textId, words, lookupTerm, setWords, setDisplayedWord, {
@@ -2458,7 +2477,7 @@ const TextDisplay = () => {
       }
       // Bail out if user navigated away before refreshing word list
       if (silent && autoTranslateTextIdRef.current !== callingTextId) { setTranslatingUnknown(false); return; }
-      await applySavedWords(saved, text.languageId);
+      await applySavedWords(saved);
       if (!silent) alert(`Successfully translated and updated ${termsToAdd.length} words.`);
     } catch (err: unknown) { console.error("Error translating unknown words:", err); setTranslateUnknownError(`Failed: ${(err as Error)?.message}`); if (!silent) alert(`Error: ${(err as Error)?.message}`); }
     finally { setTranslatingUnknown(false); }
@@ -2488,7 +2507,7 @@ const TextDisplay = () => {
       const termsToMark = unknownCandidates.map(({ key, saved }) => ({
         term: (koreanWordLookup || isFrenchLookupLanguage ? saved?.term : null) || originalCaseMap.get(key) || key, translation: '', status: 5
       }));
-      await applySavedWords(await addTermsBatch(text.languageId, termsToMark), text.languageId);
+      await applySavedWords(await addTermsBatch(text.languageId, termsToMark));
       alert(`Attempted to mark ${unknownCandidates.length} words as Known.`);
     } catch (err: unknown) { console.error("Error marking all unknown as known:", err); setError(`Failed: ${(err as Error)?.message}`); alert(`Error: ${(err as Error)?.message}`); }
     finally { setIsMarkingAll(false); }

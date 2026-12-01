@@ -1,5 +1,5 @@
 /// <reference types="vitest/config" />
-import { readerTextUrlPattern, readerLanguageUrlPattern } from './src/utils/readerOfflineRoutes.mjs';
+import { readerTextUrlPattern, readerVocabularyUrlPattern, readerLanguageUrlPattern } from './src/utils/readerOfflineRoutes.mjs';
 import { defineConfig, transformWithOxc, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -100,6 +100,16 @@ export default defineConfig({
               networkTimeoutSeconds: 4,
               expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 7 },
               cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+          {
+            urlPattern: readerVocabularyUrlPattern,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'lr-reader-vocabulary',
+              networkTimeoutSeconds: 4,
+              expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 7 },
+              cacheableResponse: { statuses: [200] },
             },
           },
           {

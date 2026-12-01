@@ -17,17 +17,17 @@ import { useReaderState } from '../hooks/useReaderState';
 
 const renderReaderStateHook = (overrides = {}) => {
   const onSentenceProgressApplied = vi.fn();
-  let fetchAllLanguageWords = vi.fn().mockResolvedValue(null);
+  let fetchReaderVocabulary = vi.fn().mockResolvedValue(null);
   return {
     onSentenceProgressApplied,
-    fetchAllLanguageWords,
+    fetchReaderVocabulary,
     ...renderHook(
       (props) => {
         const autoTranslateTriggeredRef = useRef(false);
         const autoTranslateTextIdRef = useRef(null);
-        const fetchAllLanguageWordsRef = useRef(fetchAllLanguageWords);
+        const fetchReaderVocabularyRef = useRef(fetchReaderVocabulary);
         return useReaderState({
-          fetchAllLanguageWordsRef,
+          fetchReaderVocabularyRef,
           autoTranslateTriggeredRef,
           autoTranslateTextIdRef,
           ...props
@@ -196,7 +196,7 @@ describe('useReaderState', () => {
       let resolveBook;
       getBook.mockReturnValue(new Promise(resolve => { resolveBook = resolve; }));
 
-      const { result } = renderReaderStateHook({ textId: '20', fetchAllLanguageWordsRef: pendingVocabulary() });
+      const { result } = renderReaderStateHook({ textId: '20', fetchReaderVocabularyRef: pendingVocabulary() });
 
       await waitFor(() => expect(result.current.text?.textId).toBe(20));
       await waitFor(() => expect(getBook).toHaveBeenCalledWith(3));
@@ -216,7 +216,7 @@ describe('useReaderState', () => {
       getText.mockResolvedValue(bookText);
       getBook.mockResolvedValue(bookWithParts(18, 19, 20));
 
-      const { result } = renderReaderStateHook({ textId: '20', fetchAllLanguageWordsRef: pendingVocabulary() });
+      const { result } = renderReaderStateHook({ textId: '20', fetchReaderVocabularyRef: pendingVocabulary() });
 
       await waitFor(() => expect(result.current.isLastBookPart).toBe(true));
       expect(result.current.previousTextId).toBe(19);

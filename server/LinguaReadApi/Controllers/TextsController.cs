@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using LinguaReadApi.Data;
 using LinguaReadApi.Authorization;
@@ -16,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using LinguaReadApi.Services;
 using LinguaReadApi.Services.Tokenization;
 namespace LinguaReadApi.Controllers
@@ -30,6 +32,10 @@ namespace LinguaReadApi.Controllers
         private readonly IUserActivityService _userActivityService; // Inject activity service
         private readonly WordLinkingChannel _wordLinkingChannel;
         private const int MaxRecentTexts = 5;
+        // Most Portuguese headwords already match the reader's lookup key verbatim. Probe
+        // other spellings too: this includes phrases, capitals and legacy Unicode forms.
+        private const string PortugueseNonCanonicalTerm = "[^a-zàáâãçéêíóôõúü0-9'-]";
+        private const int MaxStoredTermLength = 100;
         private static readonly JsonSerializerOptions StructuredContentJsonOptions = new(JsonSerializerDefaults.Web)
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase
@@ -112,102 +118,23 @@ namespace LinguaReadApi.Controllers
         public async Task<ActionResult<TextDetailDto>> GetText(int id)
         {
             var userId = GetUserId();
-
-            // --- Step 1: Fetch data without tracking ---
-            var textDto = await _context.Texts
-                .AsNoTracking() // Fetch without tracking to avoid change detection issues
-                .Where(t => t.TextId == id && t.UserId == userId)
-                .Include(t => t.Language)
-                .Include(t => t.Book)
-                .Select(text => new TextDetailDto // Project directly to DTO
-                {
-                     TextId = text.TextId,
-                     Title = text.Title,
-                     Content = text.Content,
-                     SegmentationProfile = text.SegmentationProfile,
-                     LanguageId = text.LanguageId,
-                     LanguageCode = text.Language.Code,
-                     LanguageName = text.Language.Name,
-                     BookId = text.BookId,
-                     FolderId = text.FolderId,
-                     BookTitle = text.Book != null ? text.Book.Title : null,
-                     IsAudioLesson = text.IsAudioLesson,
-                     AudioFilePath = text.AudioFilePath,
-                     Tag = text.Tag,
-                     SrtContent = null, // Loaded lazily via /api/texts/{id}/srt
-                     HasSrtContent = text.SrtContent != null,
-                     WordLinkingStatus = text.WordLinkingStatus,
-                     StructuredContentRaw = text.StructuredContent,
-                     CreatedAt = text.CreatedAt,
-                     TotalWords = text.TotalWords,
-                     KnownWords = text.KnownWords,
-                     StatsUpdatedAt = text.StatsUpdatedAt,
-                     // Optimized: TextWords now contains unique links, so we can project directly
-                     Words = text.TextWords
-                         .Select(tw => new WordDto
-                         {
-                             WordId = tw.Word.WordId,
-                             Term = tw.Word.Term,
-                             Status = tw.Word.Status,
-                             Translation = tw.Word.Translation != null ? tw.Word.Translation.Translation : null
-                         }).ToList()
-                })
-                .FirstOrDefaultAsync();
+            var ifNoneMatch = Request.Headers.IfNoneMatch.ToString();
+            var (textDto, etag, lastModified, notModified) = await _context.Database.CreateExecutionStrategy()
+                .ExecuteAsync(ct => ReadTextDetailAsync(id, userId, ifNoneMatch, ct), HttpContext.RequestAborted);
 
             if (textDto == null)
-            {
                 return NotFound();
-            }
-
-            // ETag + Last-Modified support so the PWA service worker cache can
-            // revalidate cheaply (HEAD response with no body) when the text
-            // content hasn't changed since the last successful fetch.
-            // Include the source revision and response version: edits do not
-            // necessarily bump StatsUpdatedAt, and an old cached DTO has no
-            // study revision. Neither may be revalidated as the new response.
-            var lastModified = (textDto.StatsUpdatedAt ?? textDto.CreatedAt).ToUniversalTime();
-            // Trim sub-second precision so the value round-trips cleanly through HTTP date format.
-            var lastModifiedHttp = new DateTimeOffset(
-                lastModified.Year, lastModified.Month, lastModified.Day,
-                lastModified.Hour, lastModified.Minute, lastModified.Second,
-                TimeSpan.Zero);
-            var etag = $"\"text-v2-{textDto.TextId}-{lastModifiedHttp.ToUnixTimeSeconds()}-{textDto.StudyRevision}-{textDto.SegmentationProfile ?? "legacy"}\"";
-
-            var ifNoneMatch = Request.Headers.IfNoneMatch.ToString();
-            if (!string.IsNullOrEmpty(ifNoneMatch) && ifNoneMatch.Contains(etag))
-            {
-                Response.Headers.ETag = etag;
-                Response.Headers.LastModified = lastModifiedHttp.ToString("R");
-                return StatusCode(304);
-            }
 
             Response.Headers.ETag = etag;
-            Response.Headers.LastModified = lastModifiedHttp.ToString("R");
+            Response.Headers.LastModified = lastModified.ToString("R");
+            if (notModified)
+                return StatusCode(304);
 
-            if (!string.IsNullOrWhiteSpace(textDto.StructuredContentRaw))
-            {
-                try
-                {
-                    textDto.StructuredContent = JsonSerializer.Deserialize<List<ReaderContentBlock>>(textDto.StructuredContentRaw, StructuredContentJsonOptions) ?? new List<ReaderContentBlock>();
-                }
-                catch (JsonException ex)
-                {
-                    _logger.LogWarning(ex, "Failed to deserialize structured content for TextId {TextId}", id);
-                    textDto.StructuredContent = new List<ReaderContentBlock>();
-                }
-            }
+            textDto.StructuredContent = ReadStructuredContent(textDto.StructuredContentRaw, id);
 
-            // --- Step 2: Bump LastAccessedAt (non-critical) ---
-            // Attach a stub and mark the one property modified: a single UPDATE on the request's
-            // own context/connection. This used to be a fire-and-forget Task.Run with a fresh DI
-            // scope per text open — unbounded thread-pool work and a second pooled connection for
-            // every read. (Stub-attach rather than ExecuteUpdateAsync so the InMemory test
-            // provider keeps working; ownership was already verified by the query above.)
+            // Record the open after the read transaction, without loading or rewriting the text body.
             try
             {
-                // Reuse an already-tracked instance if one exists (test contexts seed and keep
-                // entities tracked); production requests read with AsNoTracking, so this attaches
-                // a stub and sends only the one column.
                 var textToUpdate = _context.Texts.Local.FirstOrDefault(t => t.TextId == id)
                     ?? _context.Texts.Attach(new Text { TextId = id, UserId = userId }).Entity;
                 textToUpdate.LastAccessedAt = DateTime.UtcNow;
@@ -218,14 +145,176 @@ namespace LinguaReadApi.Controllers
             {
                 _logger.LogWarning(ex, "Update of LastAccessedAt failed for TextId {TextId}", id);
             }
-            // --- End Update ---
 
-            // --- Step 3: Return the DTO ---
-            // Mapping is already done via .Select()
-            var textDetail = textDto; // Assign the created DTO
-
-            // Removed legacy mapping code. Use the projected DTO directly.
             return textDto;
+        }
+
+        private async Task<(TextDetailDto? Text, string? ETag, DateTimeOffset LastModified, bool NotModified)> ReadTextDetailAsync(
+            int id, Guid userId, string ifNoneMatch, CancellationToken cancellationToken)
+        {
+            // Both reads need the same snapshot if an edit can replace the source and its word links.
+            await using var transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync(
+                    _context.Database.IsNpgsql() ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable,
+                    cancellationToken)
+                : null;
+
+            // Fetch the body once, independent of how many words the chapter links to.
+            var textDto = await _context.Texts
+                .AsNoTracking()
+                .Where(t => t.TextId == id && t.UserId == userId)
+                .Select(text => new TextDetailDto
+                {
+                    TextId = text.TextId,
+                    Title = text.Title,
+                    Content = text.Content,
+                    SegmentationProfile = text.SegmentationProfile,
+                    LanguageId = text.LanguageId,
+                    LanguageCode = text.Language.Code,
+                    LanguageName = text.Language.Name,
+                    BookId = text.BookId,
+                    FolderId = text.FolderId,
+                    BookTitle = text.Book != null ? text.Book.Title : null,
+                    IsAudioLesson = text.IsAudioLesson,
+                    AudioFilePath = text.AudioFilePath,
+                    Tag = text.Tag,
+                    HasSrtContent = text.SrtContent != null,
+                    WordLinkingStatus = text.WordLinkingStatus,
+                    StructuredContentRaw = text.StructuredContent,
+                    CreatedAt = text.CreatedAt,
+                    TotalWords = text.TotalWords,
+                    KnownWords = text.KnownWords,
+                    StatsUpdatedAt = text.StatsUpdatedAt
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (textDto == null)
+                return default;
+
+            // A source edit can change the study revision without bumping StatsUpdatedAt.
+            var modified = (textDto.StatsUpdatedAt ?? textDto.CreatedAt).ToUniversalTime();
+            // Trim sub-second precision so the value round-trips cleanly through HTTP date format.
+            var lastModified = DateTimeOffset.FromUnixTimeSeconds(new DateTimeOffset(modified).ToUnixTimeSeconds());
+            var etag = $"\"text-v2-{textDto.TextId}-{lastModified.ToUnixTimeSeconds()}-{textDto.StudyRevision}-{textDto.SegmentationProfile ?? "legacy"}\"";
+            var notModified = ifNoneMatch.Contains(etag, StringComparison.Ordinal);
+            if (!notModified)
+            {
+                textDto.Words = await _context.TextWords
+                    .AsNoTracking()
+                    .Where(link => link.TextId == id)
+                    .OrderBy(link => link.TextWordId)
+                    .Select(link => new WordDto
+                    {
+                        WordId = link.Word.WordId,
+                        Term = link.Word.Term,
+                        Status = link.Word.Status,
+                        Translation = link.Word.Translation != null ? link.Word.Translation.Translation : null
+                    })
+                    .ToListAsync(cancellationToken);
+            }
+
+            if (transaction != null)
+                await transaction.CommitAsync(cancellationToken);
+
+            return (textDto, etag, lastModified, notModified);
+        }
+
+        [HttpGet("{id}/reader-vocabulary")]
+        public async Task<ActionResult<List<WordDto>>> GetReaderVocabulary(int id, [FromQuery] string? revision = null,
+            CancellationToken cancellationToken = default)
+        {
+            var userId = GetUserId();
+            var source = await _context.Texts.AsNoTracking()
+                .Where(text => text.TextId == id && text.UserId == userId)
+                .Select(text => new { text.Language, text.Content, text.StructuredContent, text.SrtContent,
+                    text.AudioFilePath, text.LanguageId, text.SegmentationProfile })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (source == null || source.SegmentationProfile != null
+                || !source.Language.Code.Trim().Replace('_', '-').Split('-', 2)[0].Equals("pt", StringComparison.OrdinalIgnoreCase))
+                return NotFound();
+            if (revision != null && revision != LessonStudyActivity.Revision(source.Content, source.LanguageId, source.AudioFilePath))
+                return Conflict();
+
+            var content = new List<string> { source.Content };
+            foreach (var block in ReadStructuredContent(source.StructuredContent, id))
+                if (!string.IsNullOrWhiteSpace(block?.Text)) content.Add(block.Text);
+            if (!string.IsNullOrWhiteSpace(source.SrtContent))
+                content.Add(ParseSrt(source.SrtContent));
+
+            var language = Tokenizer.ForTextProfile(source.Language, source.SegmentationProfile);
+            // Sentence mode collapses whitespace before it applies substitutions.
+            if (Tokenizer.ParseCharacterSubstitutions(language?.CharacterSubstitutions)
+                .Any(pair => pair.Old.Any(char.IsWhiteSpace)))
+            {
+                var sentenceForms = content.Select(part => Regex.Replace(part, @"\s+", " "))
+                    .Except(content, StringComparer.Ordinal).ToArray();
+                content.AddRange(sentenceForms);
+            }
+
+            // Language substitutions apply to displayed text, while stored-word lookups
+            // apply the built-ins only. Use both stages, as the reader does.
+            var lookupLanguage = new Language { Code = source.Language.Code };
+            var sourceKeys = content.Select(part => Tokenizer.NormalizeKey(
+                Tokenizer.NormalizeText(part, language), lookupLanguage)).ToArray();
+            var selectionKey = Regex.Replace(string.Join(' ', sourceKeys), @"\s+", " ");
+            var terms = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var part in content)
+            {
+                foreach (var token in Tokenizer.Tokenize(part, language).Tokens)
+                {
+                    if (!token.IsWord) continue;
+                    var key = Tokenizer.NormalizeKey(token.Text, lookupLanguage);
+                    // Bulk translation and grading also check every component of a compound.
+                    if (key.Contains('-'))
+                    {
+                        foreach (var component in key.Split('-', StringSplitOptions.RemoveEmptyEntries))
+                            terms.Add(Tokenizer.NormalizeKey(component, lookupLanguage));
+                    }
+                    // A saved phrase may end partway through a word. The reader resumes
+                    // tokenization at that point and still needs the remaining word's row.
+                    for (int start = Math.Max(0, key.Length - MaxStoredTermLength); start < key.Length; start++)
+                    {
+                        if (!char.IsLowSurrogate(key[start])) terms.Add(key[start..]);
+                    }
+                }
+            }
+
+            var candidateTerms = terms.ToArray();
+            var links = _context.TextWords.Where(link => link.TextId == id).Select(link => link.WordId);
+            var candidates = await _context.Words.AsNoTracking()
+                .Where(word => word.UserId == userId && word.LanguageId == source.LanguageId)
+                .Where(word => candidateTerms.Contains(word.Term) || links.Contains(word.WordId)
+                    || Regex.IsMatch(word.Term, PortugueseNonCanonicalTerm))
+                .Select(word => new
+                {
+                    Linked = links.Contains(word.WordId),
+                    Word = new WordDto { WordId = word.WordId, Term = word.Term, Status = word.Status,
+                        Translation = word.Translation != null ? word.Translation.Translation : null }
+                }).ToListAsync(cancellationToken);
+
+            return candidates.Where(candidate =>
+            {
+                if (candidate.Linked || terms.Contains(candidate.Word.Term)) return true;
+                var key = Tokenizer.NormalizeKey(candidate.Word.Term, lookupLanguage);
+                return key.Length != 0 && (terms.Contains(key) || selectionKey.Contains(key, StringComparison.Ordinal)
+                    || sourceKeys.Any(part => part.Contains(key, StringComparison.Ordinal)));
+            }).Select(candidate => candidate.Word).ToList();
+        }
+
+        private List<ReaderContentBlock> ReadStructuredContent(string? raw, int textId)
+        {
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<List<ReaderContentBlock>>(raw, StructuredContentJsonOptions) ?? new();
+                }
+                catch (JsonException ex)
+                {
+                    _logger.LogWarning(ex, "Failed to deserialize structured content for TextId {TextId}", textId);
+                }
+            }
+            return new();
         }
 
         // GET: api/texts/{id}/srt - Lazy-load SRT content separately from main text payload

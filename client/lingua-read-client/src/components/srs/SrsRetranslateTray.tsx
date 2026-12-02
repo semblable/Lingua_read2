@@ -42,9 +42,38 @@ const isEnglishCode = (code: string): boolean =>
 const messageFrom = (err: unknown, fallback: string): string =>
   err instanceof Error && err.message.trim() ? err.message : fallback;
 
+function splitTranslationParts(text: string, stripQualifiers = false): string[] {
+  const parts: string[] = [];
+  let part = '';
+  let segmentStart = 0;
+  let qualifierStart = 0;
+  let depth = 0;
+
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
+    if (character === '(') {
+      if (depth === 0) qualifierStart = index;
+      depth++;
+    } else if (character === ')' && depth > 0) {
+      depth--;
+      if (stripQualifiers && depth === 0) {
+        part += `${text.slice(segmentStart, qualifierStart)} `;
+        segmentStart = index + 1;
+      }
+    } else if (depth === 0 && (character === ',' || character === ';')) {
+      parts.push((part + text.slice(segmentStart, index)).trim());
+      part = '';
+      segmentStart = index + 1;
+    }
+  }
+
+  parts.push((part + text.slice(segmentStart)).trim());
+  return parts;
+}
+
 /**
- * Appends `candidate` to comma/semicolon-separated `existing` unless already
- * present (case-insensitive). Returns null when nothing would change.
+ * Appends `candidate` unless it already appears in the translation list.
+ * Separators inside parentheticals belong to the same sense.
  */
 export function appendTranslation(existing: string, candidate: string): string | null {
   const cleanedExisting = existing.trim().replace(/[,;\s]+$/g, '');
@@ -52,34 +81,16 @@ export function appendTranslation(existing: string, candidate: string): string |
   if (!trimmedCandidate) return null;
   if (!cleanedExisting) return trimmedCandidate;
 
-  const parts = cleanedExisting.toLowerCase().split(/\s*[,;]\s*/);
-  const candidateParts = trimmedCandidate.toLowerCase().split(/\s*[,;]\s*/);
+  const parts = splitTranslationParts(cleanedExisting.toLowerCase());
+  const candidateParts = splitTranslationParts(trimmedCandidate.toLowerCase());
   if (parts.some((_, index) => candidateParts.every((part, offset) => parts[index + offset] === part))) return null;
 
   return `${cleanedExisting}, ${trimmedCandidate}`;
 }
 
 function comparisonGlosses(text: string): string[] {
-  let stripped = '';
-  let segmentStart = 0;
-  let qualifierStart = 0;
-  let depth = 0;
-
-  for (let index = 0; index < text.length; index++) {
-    if (text[index] === '(') {
-      if (depth === 0) qualifierStart = index;
-      depth++;
-    } else if (text[index] === ')' && depth > 0) {
-      depth--;
-      if (depth === 0) {
-        stripped += `${text.slice(segmentStart, qualifierStart)} `;
-        segmentStart = index + 1;
-      }
-    }
-  }
-
-  return (stripped + text.slice(segmentStart)).toLowerCase().split(/[;,]/)
-    .map(gloss => gloss.replace(/\s+/g, ' ').trim())
+  return splitTranslationParts(text.toLowerCase(), true)
+    .map(gloss => gloss.replace(/\s+/g, ' '))
     .filter(Boolean);
 }
 
@@ -179,7 +190,7 @@ export default function SrsRetranslateTray({
     const isWiktionary = normalizedProvider === 'wiktionary';
     const isEnglishTarget = isEnglishCode(targetLanguageCode);
     const trimmedContext = sentenceContext?.trim() || undefined;
-    const label = providerLabel(wordTranslationProvider);
+    const label = isWiktionary && !isEnglishTarget ? 'Wiktionary (English)' : providerLabel(wordTranslationProvider);
 
     const run = async () => {
       aiAbortRef.current?.abort();

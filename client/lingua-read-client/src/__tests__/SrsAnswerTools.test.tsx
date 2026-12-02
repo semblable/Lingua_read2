@@ -141,7 +141,8 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    const trigger = screen.getByRole('button', { name: /Re-translate/i });
+    fireEvent.click(trigger);
 
     await waitFor(() => expect(mockedTranslateText).toHaveBeenCalledWith(
       'velas',
@@ -169,6 +170,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
 
     // Click + Add on "sails"
     const addButtons = screen.getAllByRole('button', { name: '+ Add' });
+    addButtons[0].focus();
     fireEvent.click(addButtons[0]);
 
     await waitFor(() => expect(mockedSaveSrsCardContent).toHaveBeenCalledWith(2783, {
@@ -176,6 +178,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
       expectedTranslation: 'candles'
     }));
     expect(onTranslationSaved).toHaveBeenCalled();
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
 
   it('disables Ask AI while initial lookup is pending and handles AI errors cleanly', async () => {
@@ -253,6 +256,26 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
     expect(await screen.findByText('świeczki')).toBeInTheDocument();
     expect(mockedGetWordDefinition).toHaveBeenCalledTimes(1);
+  });
+
+  it('identifies English Wiktionary output when the configured target is another language', async () => {
+    mockedTranslateText.mockResolvedValueOnce({ translatedText: 'candle; sail' });
+    render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="vela"
+        currentTranslation="świeca"
+        sourceLanguageCode="pt"
+        targetLanguageCode="PL"
+        wordTranslationProvider="wiktionary"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(await screen.findByText('candle; sail')).toBeInTheDocument();
+    expect(screen.getByText('Wiktionary (English)')).toBeInTheDocument();
+    expect(mockedGetWordDefinition).not.toHaveBeenCalled();
   });
 
   it('refreshes translation on 409 Conflict instead of stranding the user', async () => {
@@ -344,6 +367,9 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     expect(appendTranslation('candles, ', 'sails')).toBe('candles, sails');
     expect(appendTranslation('', 'sails')).toBe('sails');
     expect(appendTranslation('candles; small, thin sails', 'Small, thin sails')).toBeNull();
+    const annotated = 'chain (rings (wood, metal), links, or stores); prison';
+    expect(appendTranslation(annotated, 'links')).toBe(`${annotated}, links`);
+    expect(appendTranslation(annotated, 'Chain (rings (wood, metal), links, or stores)')).toBeNull();
 
     const links = buildTermDictionaryLinks([
       { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'javascript:alert(1)//###', sortOrder: 1 },

@@ -44,6 +44,7 @@ export default function SrsAnswerTools({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const retranslateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusAfterSaveRef = useRef(false);
   const mountedRef = useRef(true);
   const refreshAbortRef = useRef<AbortController | null>(null);
   const onTrayOpenChangeRef = useRef(onTrayOpenChange);
@@ -56,6 +57,12 @@ export default function SrsAnswerTools({
   useEffect(() => {
     onSavingChangeRef.current = onSavingChange;
   }, [onSavingChange]);
+
+  useEffect(() => {
+    if (!restoreFocusAfterSaveRef.current || trayOpen || saving || disabled) return;
+    restoreFocusAfterSaveRef.current = false;
+    if (document.activeElement === document.body) retranslateTriggerRef.current?.focus();
+  }, [trayOpen, saving, disabled]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -114,6 +121,7 @@ export default function SrsAnswerTools({
         expectedTranslation: currentTranslation,
       });
       if (!mountedRef.current) return;
+      restoreFocusAfterSaveRef.current = true;
       updateTrayOpen(false);
       onTranslationSaved(content);
     } catch (err) {

@@ -9,7 +9,10 @@ on:
     branches: [ dev, main ]
 
 concurrency:
-  group: pr-${{ github.ref }}
+  # Non-base `edited` events (e.g. Dependabot updating a PR description right after
+  # a rebase) skip the `ci` job below. Give them an isolated per-run group so they
+  # never enter `pr-${{ github.ref }}` and cancel an in-progress validation run.
+  group: ${{ (github.event.action != 'edited' || github.event.changes.base != null) && format('pr-{0}', github.ref) || format('pr-noop-{0}', github.run_id) }}
   cancel-in-progress: true
 
 permissions:

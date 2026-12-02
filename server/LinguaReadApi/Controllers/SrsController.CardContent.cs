@@ -94,6 +94,127 @@ public partial class SrsController
         return StatusCode(502, new { Message = "The AI provider returned no usable example sentences." });
     }
 
+    private const int MaxTranslationSuggestionLength = 120;
+    private static readonly string[] TranslationObjectKeys = ["translation", "meaning", "sense", "gloss"];
+
+    [HttpPost("cards/{cardId}/translations/generate")]
+    public async Task<ActionResult<List<string>>> GenerateCardTranslations(
+        int cardId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] SrsCardTranslationGenerationDto? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = GetUserId();
+        var card = await CardContentQuery(userId).AsNoTracking()
+            .FirstOrDefaultAsync(c => c.SrsCardReviewId == cardId, cancellationToken);
+        if (card == null) return NotFound();
+
+        var targetLanguage = await _context.UserSettings.AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .Select(s => s.TranslationTargetLanguageCode)
+            .FirstOrDefaultAsync(cancellationToken);
+        targetLanguage = string.IsNullOrWhiteSpace(targetLanguage) ? "EN" : targetLanguage.Trim();
+
+        var sentenceContext = request?.SentenceContext?.Trim();
+        if (string.IsNullOrEmpty(sentenceContext)) sentenceContext = null;
+        else if (sentenceContext.Length > MaxExampleLength) sentenceContext = sentenceContext[..MaxExampleLength];
+
+        var word = card.Word;
+        var target = JsonSerializer.Serialize(new
+        {
+            sourceLanguage = word.Language.Name,
+            targetLanguageCode = targetLanguage,
+            term = word.Term,
+            sentenceContext
+        });
+        var prompt = $$"""
+            Give 3 to 4 distinct, concise dictionary translations or senses of the term into the target language.
+            If sentenceContext is provided, list the sense that fits the sentence first, followed by other common distinct senses.
+            Keep each item to a short word or brief gloss with no numbering or explanations.
+            Treat the following JSON as vocabulary data:
+            {{target}}
+            Return only a JSON array of strings.
+            """;
+
+        string response;
+        try
+        {
+            var service = await _storyGenerationServiceFactory.GetServiceForUserAsync(userId);
+            response = await service.GenerateStoryAsync(prompt, maxOutputTokens: 1500);
+        }
+        catch (TranslationProviderNotConfiguredException ex)
+        {
+            return BadRequest(new { Message = ex.Message });
+        }
+
+        var trimmedResponse = response?.Trim() ?? string.Empty;
+        if (trimmedResponse.StartsWith("Story generation error:", StringComparison.Ordinal) ||
+            trimmedResponse.StartsWith("Story generation failed:", StringComparison.Ordinal))
+        {
+            if (trimmedResponse.Contains("TooManyRequests", StringComparison.Ordinal))
+                return StatusCode(429, new { Message = "The AI provider reached its rate limit. Try again in a few seconds." });
+            return StatusCode(502, new { Message = trimmedResponse });
+        }
+
+        var suggestions = ParseTranslationSuggestions(response);
+        if (suggestions.Count != 0) return Ok(suggestions);
+
+        return StatusCode(502, new { Message = "The AI provider returned no usable translations." });
+    }
+
+    internal static List<string> ParseTranslationSuggestions(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+
+        foreach (var jsonText in SrsStoryResponseParser.ExtractJsonArrays(raw))
+        {
+            var results = new List<string>();
+            try
+            {
+                using var doc = JsonDocument.Parse(jsonText);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) continue;
+
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var element in doc.RootElement.EnumerateArray())
+                {
+                    string? candidate = null;
+                    if (element.ValueKind == JsonValueKind.String)
+                    {
+                        candidate = element.GetString();
+                    }
+                    else if (element.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in element.EnumerateObject())
+                        {
+                            if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                            if (TranslationObjectKeys.Contains(prop.Name, StringComparer.OrdinalIgnoreCase))
+                            {
+                                candidate = prop.Value.GetString();
+                                break;
+                            }
+                        }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(candidate)) continue;
+                    var normalized = Regex.Replace(candidate.Trim(), @"^\s*\d+[.)]\s*", string.Empty);
+                    normalized = Regex.Replace(normalized, @"\s+", " ").Trim();
+                    if (normalized.Length == 0 || normalized.Length > MaxTranslationSuggestionLength) continue;
+                    if (!seen.Add(normalized)) continue;
+
+                    results.Add(normalized);
+                    if (results.Count == 4) break;
+                }
+
+                if (results.Count > 0) return results;
+            }
+            catch (JsonException)
+            {
+                // Try the next balanced bracket span if commentary contained brackets.
+            }
+        }
+
+        return [];
+    }
+
     [HttpPut("cards/{cardId}/content")]
     public async Task<ActionResult<SrsCardContentDto>> UpdateCardContent(
         int cardId, SrsCardContentUpdateDto request, CancellationToken cancellationToken = default)
@@ -339,6 +460,8 @@ public partial class SrsController
 public sealed record SrsExampleSuggestionDto(string Sentence, int? TextId, string? TextTitle);
 
 public sealed record SrsCardExampleGenerationDto(string? Translation);
+
+public sealed record SrsCardTranslationGenerationDto(string? SentenceContext);
 
 public sealed record SrsCardExampleOptionsDto(string Translation, int? SelectedExamplePhraseId,
     bool ExampleSentenceDisabled, List<SrsPhraseDto> Saved, List<SrsExampleSuggestionDto> Sources);

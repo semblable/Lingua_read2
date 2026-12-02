@@ -18,6 +18,17 @@ export const generateSrsCardExamples = (
     body: JSON.stringify(request),
   });
 
+export const generateSrsCardTranslations = (
+  cardId: number,
+  request: RequestBodyOf<'/api/Srs/cards/{cardId}/translations/generate', 'post'> = {},
+  signal?: AbortSignal
+) =>
+  fetchApi<string[]>(`/srs/cards/${cardId}/translations/generate`, {
+    method: 'POST',
+    body: JSON.stringify(request),
+    signal,
+  });
+
 export const saveSrsCardContent = async (cardId: number, update: SrsCardContentUpdate) => {
   const result = await fetchApi<SrsCardContent>(`/srs/cards/${cardId}/content`, {
     method: 'PUT',

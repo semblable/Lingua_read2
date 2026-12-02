@@ -24,7 +24,8 @@ import {
   getSrsCardInfoByWord
 } from '../utils/api';
 import { SettingsContext } from '../contexts/SettingsContext';
-import { generateSrsCardExamples, getSrsCardExamples, saveSrsCardContent } from '../utils/api/srsCardContent';
+import { generateSrsCardExamples, generateSrsCardTranslations, getSrsCardExamples, saveSrsCardContent } from '../utils/api/srsCardContent';
+import { getWordDefinition, translateText } from '../utils/api/translation';
 import '@testing-library/jest-dom';
 
 const { mockGetSrsCardInfo, mockGetSrsCardInfoByWord } = vi.hoisted(() => ({
@@ -40,8 +41,14 @@ vi.mock('../utils/api/srs', async (importOriginal) => ({
 
 vi.mock('../utils/api/srsCardContent', () => ({
   generateSrsCardExamples: vi.fn(),
+  generateSrsCardTranslations: vi.fn(),
   getSrsCardExamples: vi.fn(),
   saveSrsCardContent: vi.fn(),
+}));
+
+vi.mock('../utils/api/translation', () => ({
+  translateText: vi.fn(),
+  getWordDefinition: vi.fn(),
 }));
 
 vi.mock('../utils/api', () => ({
@@ -1474,6 +1481,348 @@ describe('SrsReview', () => {
       expect(screen.getByTestId('cloze-hint-counter')).toHaveTextContent('Alt+H for hint');
       const letterSlots = screen.getAllByTestId('cloze-letter-slot');
       expect(letterSlots.every((slot) => slot.getAttribute('data-revealed') === 'false')).toBe(true);
+    });
+
+    it('suspending a new card sends replaceNew with session exclusions and displays replacement in place', async () => {
+      const replacement = {
+        srsCardReviewId: 103,
+        wordId: 3,
+        term: 'casa',
+        translation: 'house',
+        wordStatus: 2,
+        phrases: [{ srsPhraseId: 3, sentence: 'La casa es grande.' }],
+        repetitions: 0,
+        interval: 0,
+        isLearning: false,
+        hasEverGraduated: false,
+        nextIntervals: [60, 330, 600, 86400]
+      };
+      suspendSrsCard.mockResolvedValue({ message: 'Card suspended.', replacementCard: replacement });
+
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      // Flip first card so we also verify the replacement resets to unflipped
+      fireEvent.click(screen.getByText(/Click or press/));
+      expect(await screen.findByRole('button', { name: /^Good/ })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Suspend card and replace' }));
+
+      await waitFor(() => expect(suspendSrsCard).toHaveBeenCalledWith(101, {
+        replaceNew: true,
+        status: [1, 2, 3, 4, 5],
+        onlyOneTarget: false,
+        excludeCardIds: [102]
+      }));
+
+      expect(await screen.findByText(/La/)).toBeInTheDocument();
+      expect(screen.getByText(/es grande\./)).toBeInTheDocument();
+      expect(screen.getByText(/0\/2/)).toBeInTheDocument();
+      expect(screen.getByText(/Click or press/)).toBeInTheDocument();
+      expect(screen.getByTestId('srs-status-notice')).toHaveTextContent('Suspended "gato" — replaced with "casa".');
+
+      // Advancing past replacement should still reach queued card 102 (perro)
+      fireEvent.click(screen.getByText(/Click or press/));
+      fireEvent.click(await screen.findByRole('button', { name: /^Good/ }));
+      await screen.findByText(/corre/);
+    });
+
+    it('suspending a new card with no replacement advances and shows no-more-new-cards notice', async () => {
+      suspendSrsCard.mockResolvedValue({ message: 'Card suspended.', replacementCard: null });
+
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Suspend card and replace' }));
+
+      await waitFor(() => expect(suspendSrsCard).toHaveBeenCalledWith(101, {
+        replaceNew: true,
+        status: [1, 2, 3, 4, 5],
+        onlyOneTarget: false,
+        excludeCardIds: [102]
+      }));
+
+      expect(await screen.findByText(/corre/)).toBeInTheDocument();
+      expect(screen.getByTestId('srs-status-notice')).toHaveTextContent('Suspended "gato" — no more new cards available.');
+    });
+
+    it('suspending a review card does not request replacement and advances to next card', async () => {
+      getSrsDueCards.mockResolvedValue([
+        { ...mockCards[0], hasEverGraduated: true, repetitions: 2, interval: 4 },
+        mockCards[1]
+      ]);
+      suspendSrsCard.mockResolvedValue({ message: 'Card suspended.', replacementCard: null });
+
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Suspend card' }));
+
+      await waitFor(() => expect(suspendSrsCard).toHaveBeenCalledWith(101));
+      expect(await screen.findByText(/corre/)).toBeInTheDocument();
+    });
+
+    it('shows back-of-card re-translate and dictionary tools only after flip and updates translation in place', async () => {
+      getAllLanguages.mockResolvedValue([
+        {
+          languageId: 1,
+          name: 'Spanish',
+          code: 'es',
+          dictionaries: [
+            { dictionaryId: 1, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://www.wordreference.com/es/en/translation.asp?spen=###', isActive: true, sortOrder: 1 }
+          ]
+        }
+      ]);
+      translateText.mockResolvedValue({ translatedText: 'feline' });
+      getWordDefinition.mockResolvedValue({ term: 'gato', sourceLanguageCode: 'es', entries: [] });
+      generateSrsCardTranslations.mockResolvedValue(['tomcat']);
+      saveSrsCardContent.mockResolvedValue({
+        translation: 'feline',
+        selectedExamplePhraseId: null,
+        primaryExamplePhraseId: 1,
+        phrases: mockCards[0].phrases,
+        unknownWordsInPhrase: 1,
+        clozeSentence: null
+      });
+
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      // Hidden on front face before flip
+      expect(screen.queryByRole('button', { name: /Re-translate/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Wordreference/i })).not.toBeInTheDocument();
+
+      // Flip the card
+      fireEvent.click(screen.getByText(/Click or press/));
+      expect(await screen.findByRole('button', { name: /Re-translate/i })).toBeInTheDocument();
+      const dictLink = screen.getByRole('link', { name: /Wordreference/i });
+      expect(dictLink).toHaveAttribute('href', 'https://www.wordreference.com/es/en/translation.asp?spen=gato');
+
+      fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+      expect(await screen.findByText('feline')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+
+      await waitFor(() => expect(saveSrsCardContent).toHaveBeenCalledWith(101, {
+        translation: 'feline',
+        expectedTranslation: 'cat'
+      }));
+      expect(await screen.findByText('feline')).toBeInTheDocument();
+      expect(screen.queryByTestId('srs-retranslate-tray')).not.toBeInTheDocument();
+      expect(screen.getByTestId('srs-status-notice')).toHaveTextContent('Updated translation for "gato".');
+    });
+
+    it('ignores grade and edit shortcuts while the Re-translate tray is open and works in Cloze mode', async () => {
+      getAllLanguages.mockResolvedValue([
+        {
+          languageId: 1,
+          name: 'Spanish',
+          code: 'es',
+          dictionaries: [
+            { dictionaryId: 1, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://www.wordreference.com/es/en/translation.asp?spen=###', isActive: true, sortOrder: 1 }
+          ]
+        }
+      ]);
+      getSrsDueCards.mockResolvedValue([
+        { ...mockCards[0], clozeSentence: 'El ___ duerme.' },
+        mockCards[1]
+      ]);
+      translateText.mockResolvedValue({ translatedText: 'kitty' });
+      getWordDefinition.mockResolvedValue({ term: 'gato', sourceLanguageCode: 'es', entries: [] });
+
+      render(
+        <SettingsContext.Provider
+          value={{
+            settings: { ...mockSettings, srsCardType: 'cloze' },
+            updateSetting: vi.fn(),
+            loadingSettings: false
+          }}
+        >
+          <BrowserRouter>
+            <SrsReview />
+          </BrowserRouter>
+        </SettingsContext.Provider>
+      );
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      expect(await screen.findByTestId('cloze-review-card')).toBeInTheDocument();
+
+      fireEvent.keyDown(screen.getByTestId('cloze-input'), { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('button', { name: /Re-translate/i }));
+      expect(await screen.findByText('kitty')).toBeInTheDocument();
+
+      // Shortcuts 1-4 and E should be ignored while the tray is open
+      fireEvent.keyDown(window, { key: '3' });
+      fireEvent.keyDown(window, { key: 'e' });
+      expect(submitSrsReview).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('disables End, Bury, Edit, and Card info while suspend is in flight and applies replacement on resolve', async () => {
+      let resolveSuspend;
+      suspendSrsCard.mockImplementationOnce(() => new Promise(resolve => { resolveSuspend = resolve; }));
+
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Suspend card and replace' }));
+      expect(screen.getByRole('button', { name: 'End' })).toBeDisabled();
+      expect(screen.getByTitle('Bury until tomorrow')).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Edit card' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Card info' })).toBeDisabled();
+
+      resolveSuspend({
+        message: 'Card suspended.',
+        replacementCard: { ...mockCards[0], srsCardReviewId: 999, term: 'late', translation: 'late' }
+      });
+
+      expect(await screen.findByText('late')).toBeInTheDocument();
+    });
+
+    it('ignores late suspend replacement after unmount without throwing', async () => {
+      let resolveSuspend;
+      suspendSrsCard.mockImplementationOnce(() => new Promise(resolve => { resolveSuspend = resolve; }));
+
+      const { unmount } = renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Suspend card and replace' }));
+      expect(screen.getByRole('button', { name: 'End' })).toBeDisabled();
+
+      unmount();
+      resolveSuspend({
+        message: 'Card suspended.',
+        replacementCard: { ...mockCards[0], srsCardReviewId: 999, term: 'late', translation: 'late' }
+      });
+      await Promise.resolve();
+    });
+
+    it('shows suspend status notice on Session Complete when the last new card has no replacement', async () => {
+      getSrsDueCards.mockResolvedValue([mockCards[0]]);
+      suspendSrsCard.mockResolvedValue({ message: 'Card suspended.', replacementCard: null });
+
+      renderComponent();
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Suspend card and replace' }));
+
+      expect(await screen.findByText('Session Complete')).toBeInTheDocument();
+      expect(screen.getByTestId('srs-status-notice')).toHaveTextContent('Suspended "gato" — no more new cards available.');
+    });
+
+    it('resets Re-translate tray and re-enables shortcuts after Undo on an immediately-requeued learning card', async () => {
+      getAllLanguages.mockResolvedValue([
+        { languageId: 1, name: 'Spanish', code: 'es', dictionaries: [] }
+      ]);
+      getSrsDueCards.mockResolvedValue([mockCards[0]]);
+      submitSrsReview.mockResolvedValueOnce({
+        queued: false,
+        clientEventId: 'evt-learn-1',
+        result: {
+          srsReviewLogId: 77,
+          isLearning: true,
+          isSuspended: false,
+          nextReviewAt: new Date(Date.now() + 1000).toISOString(),
+          interval: 0,
+        }
+      });
+      translateText.mockResolvedValue({ translatedText: 'feline' });
+      getWordDefinition.mockResolvedValue({ term: 'gato', sourceLanguageCode: 'es', entries: [] });
+
+      render(
+        <SettingsContext.Provider
+          value={{ settings: { ...mockSettings }, updateSetting: vi.fn(), loadingSettings: false }}
+        >
+          <BrowserRouter>
+            <SrsReview />
+          </BrowserRouter>
+        </SettingsContext.Provider>
+      );
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      // Grade Again -> card 101 immediately returns as current learning card
+      fireEvent.click(screen.getByText(/Click or press/));
+      fireEvent.click(await screen.findByRole('button', { name: /^Again/ }));
+      expect(await screen.findByRole('button', { name: /Undo/i })).toBeInTheDocument();
+
+      // Flip the requeued card (same cardId 101) and open Re-translate
+      fireEvent.click(screen.getByText(/Click or press/));
+      fireEvent.click(await screen.findByRole('button', { name: /Re-translate/i }));
+      expect(await screen.findByTestId('srs-retranslate-tray')).toBeInTheDocument();
+
+      // Click Undo while tray is open -> key includes presentationId so tray remounts closed
+      fireEvent.click(screen.getByRole('button', { name: /Undo/i }));
+      await waitFor(() => expect(screen.queryByTestId('srs-retranslate-tray')).not.toBeInTheDocument());
+
+      // Keyboard shortcut '3' (Good) works again now that tray is genuinely closed
+      fireEvent.keyDown(window, { key: '3' });
+      await waitFor(() => expect(submitSrsReview).toHaveBeenCalledTimes(2));
+    });
+
+    it('clears Undo after suspend-and-replace and resets Cloze typed input on replacement', async () => {
+      getSrsDueCards.mockResolvedValue([
+        mockCards[0],
+        { ...mockCards[1], clozeSentence: 'El ___ corre.' },
+      ]);
+      suspendSrsCard.mockResolvedValueOnce({
+        message: 'Card suspended.',
+        replacementCard: {
+          ...mockCards[0],
+          srsCardReviewId: 103,
+          wordId: 3,
+          term: 'casa',
+          translation: 'house',
+          phrases: [{ srsPhraseId: 3, sentence: 'La casa es grande.' }],
+          clozeSentence: 'La ___ es grande.',
+          repetitions: 0,
+          isLearning: false,
+          hasEverGraduated: false,
+        }
+      });
+
+      render(
+        <SettingsContext.Provider
+          value={{ settings: { ...mockSettings, srsCardType: 'cloze' }, updateSetting: vi.fn(), loadingSettings: false }}
+        >
+          <BrowserRouter>
+            <SrsReview />
+          </BrowserRouter>
+        </SettingsContext.Provider>
+      );
+      await selectSpanish();
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText(/duerme/);
+
+      // Grade first card so Undo button becomes visible on card 102 (Cloze)
+      fireEvent.click(screen.getByText(/Click or press/));
+      fireEvent.click(await screen.findByRole('button', { name: /^Good/ }));
+      expect(await screen.findByRole('button', { name: /Undo/i })).toBeInTheDocument();
+
+      // Type partial answer into Cloze input on card 102
+      const clozeInput = await screen.findByTestId('cloze-input');
+      fireEvent.change(clozeInput, { target: { value: 'per' } });
+      expect(clozeInput).toHaveValue('per');
+
+      // Suspend & replace -> Undo is cleared and new Cloze input is empty
+      fireEvent.click(screen.getByRole('button', { name: 'Suspend card and replace' }));
+      expect(await screen.findByText(/grande\./)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Undo/i })).not.toBeInTheDocument();
+      expect(screen.getByTestId('cloze-input')).toHaveValue('');
     });
   });
 });

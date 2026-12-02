@@ -15,6 +15,8 @@ export interface ClozeReviewCardProps {
   answerExample?: React.ReactNode;
   /** Optional extra mined sentences shown on the back face. */
   otherPhrases?: ReadonlyArray<{ srsPhraseId?: number; sentence?: string | null }>;
+  /** Optional inline actions shown beneath the translation on the back face. */
+  answerActions?: React.ReactNode;
   /** Optional callback reporting hint usage when card is flipped or hint is taken. */
   onHintUsed?: (revealedLetters: number, totalLetters: number) => void;
 }
@@ -39,6 +41,7 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
   onReveal,
   answerExample,
   otherPhrases = [],
+  answerActions,
   onHintUsed,
 }) => {
   const characters = useMemo(() => splitGraphemes(term), [term]);
@@ -307,6 +310,8 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
           <p className="srs-translation mb-2">
             {translation || <em className="text-muted">No translation</em>}
           </p>
+
+          {answerActions}
 
           {answerExample && <p className="srs-sentence mb-2">{answerExample}</p>}
 

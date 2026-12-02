@@ -16,6 +16,9 @@ export type SrsStories = ResponseOf<'/api/Srs/stories', 'get'>;
 export type SrsPhrases = ResponseOf<'/api/Srs/phrases/{wordId}', 'get'>;
 export type SrsStoryGenerationResult = ResponseOf<'/api/Srs/story-generate', 'post'>;
 export type SrsReviewResult = ResponseOf<'/api/Srs/review', 'post'>;
+export type SrsSuspendResult = Omit<ResponseOf<'/api/Srs/suspend/{cardId}', 'post'>, 'replacementCard'> & {
+  replacementCard?: SrsDueCards[number] | null;
+};
 export type SrsSuspendedCards = ResponseOf<'/api/Srs/suspended', 'get'>;
 export type SrsDeckSettings = ResponseOf<'/api/Srs/decks/{languageId}/settings', 'get'>;
 export type SrsDeckSettingsUpdate = Omit<
@@ -168,8 +171,29 @@ export const getSrsForecast = async (
   return await fetchApi<SrsForecast>(srsUrl('forecast', params));
 };
 
-export const suspendSrsCard = async (cardId: number | string): Promise<unknown> => {
-  return await fetchApi(`/srs/suspend/${cardId}`, { method: 'POST' });
+export type SuspendSrsCardOptions = {
+  replaceNew?: boolean;
+  status?: Array<number | string>;
+  onlyOneTarget?: boolean;
+  excludeCardIds?: number[];
+};
+
+export const suspendSrsCard = async (
+  cardId: number | string,
+  options?: SuspendSrsCardOptions
+): Promise<SrsSuspendResult> => {
+  if (!options?.replaceNew) {
+    return await fetchApi<SrsSuspendResult>(`/srs/suspend/${cardId}`, { method: 'POST' });
+  }
+  return await fetchApi<SrsSuspendResult>(srsUrl(`suspend/${cardId}`), {
+    method: 'POST',
+    body: JSON.stringify({
+      replaceNew: true,
+      status: options.status?.length ? options.status.join(',') : undefined,
+      onlyOneTarget: options.onlyOneTarget ?? false,
+      excludeCardIds: options.excludeCardIds ?? [],
+    }),
+  });
 };
 
 export const unsuspendSrsCard = async (cardId: number | string): Promise<unknown> => {

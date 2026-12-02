@@ -1709,13 +1709,15 @@ namespace LinguaReadApi.Controllers
         private async Task<DueCardMetadata> HydrateDueCardMetadataAsync(
             Guid userId,
             List<SrsCardReview> cards,
-            bool emitClozeSentence)
+            bool emitClozeSentence,
+            CancellationToken cancellationToken = default,
+            SrsUnknownWordCounter? wordCounter = null)
         {
             var cardWordIds = cards.Select(c => c.WordId).Distinct().ToList();
             var phrases = await _context.SrsPhrases
                 .AsNoTracking()
                 .Where(sp => sp.UserId == userId && cardWordIds.Contains(sp.WordId))
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
             var phrasesByWordId = phrases
                 .GroupBy(p => p.WordId)
                 .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.SrsPhraseId).ToList());
@@ -1725,12 +1727,12 @@ namespace LinguaReadApi.Controllers
             var cardLanguageIds = cards.Select(c => c.Word.LanguageId).Distinct().ToList();
             var cardLanguages = await _context.Languages.AsNoTracking()
                 .Where(l => cardLanguageIds.Contains(l.LanguageId))
-                .ToDictionaryAsync(l => l.LanguageId);
+                .ToDictionaryAsync(l => l.LanguageId, cancellationToken);
             var sourceIds = phrases.Where(p => p.TextId.HasValue).Select(p => p.TextId.GetValueOrDefault()).Distinct().ToList();
             var sources = await _context.Texts.AsNoTracking()
                 .Where(t => t.UserId == userId && sourceIds.Contains(t.TextId))
                 .Select(t => new { t.TextId, t.LanguageId, t.SegmentationProfile })
-                .ToDictionaryAsync(t => t.TextId);
+                .ToDictionaryAsync(t => t.TextId, cancellationToken);
 
             Language? MinedSourceLanguage(SrsPhrase phrase, int languageId)
             {
@@ -1753,7 +1755,8 @@ namespace LinguaReadApi.Controllers
                 examples.Add(new SrsUnknownWordCounter.Sentence(card.SrsCardReviewId, card.WordId, languageIdForCard,
                     primary.Sentence, MinedSourceLanguage(primary, languageIdForCard)));
             }
-            var unknownCounts = await SrsUnknownWordCounter.CountAsync(_context, userId, examples, cardLanguages);
+            wordCounter ??= new SrsUnknownWordCounter(_context, userId);
+            var unknownCounts = await wordCounter.CountAsync(examples, cardLanguages, cancellationToken);
 
             return new DueCardMetadata(phrasesByWordId, prompts, unknownCounts);
         }
@@ -1810,26 +1813,38 @@ namespace LinguaReadApi.Controllers
             if (excludedIds.Count > 0)
                 replacementQuery = replacementQuery.Where(scr => !excludedIds.Contains(scr.SrsCardReviewId));
             replacementQuery = ApplyStatusFilter(replacementQuery, request.Status);
-            if (request.OnlyOneTarget)
-                replacementQuery = replacementQuery.Where(scr => !scr.ExampleSentenceDisabled &&
-                    _context.SrsPhrases.Any(sp => sp.UserId == userId && sp.WordId == scr.WordId));
-
             string newCardOrder = SrsQueuePolicy.NormalizeNewCardOrder(settings?.SrsNewCardOrder);
-            int take = request.OnlyOneTarget ? 200 : 1;
-            var candidates = await SelectNewCardsAsync(replacementQuery, userId, newCardOrder, now, take);
-            if (candidates.Count == 0)
-                return null;
-
             string cardType = NormalizeCardType(settings?.SrsCardType);
             bool emitClozeSentence = ClozeReviewEnabled && (cardType is "cloze" or "mixed");
-            var metadata = await HydrateDueCardMetadataAsync(userId, candidates, emitClozeSentence);
-            var selected = candidates.FirstOrDefault(card =>
-                !request.OnlyOneTarget || metadata.UnknownCounts.GetValueOrDefault(card.SrsCardReviewId) == 1);
-            if (selected == null)
-                return null;
-
             var scheduler = new SrsScheduler(day.Options);
-            return MapDueCard(selected, metadata, scheduler, now, budget.ExampleSentenceDisplay);
+
+            if (!request.OnlyOneTarget)
+            {
+                var candidates = await SelectNewCardsAsync(replacementQuery, userId, newCardOrder, now, 1,
+                    cancellationToken: cancellationToken);
+                if (candidates.Count == 0) return null;
+                var metadata = await HydrateDueCardMetadataAsync(userId, candidates, emitClozeSentence, cancellationToken);
+                return MapDueCard(candidates[0], metadata, scheduler, now, budget.ExampleSentenceDisplay);
+            }
+
+            var newWithExamples = replacementQuery.Where(scr => !scr.IsLearning && scr.LastReviewedAt == null &&
+                !scr.ExampleSentenceDisabled && _context.SrsPhrases.Any(sp => sp.UserId == userId && sp.WordId == scr.WordId));
+
+            // Rank once, then hydrate in batches. The first eligible example may be deep in the deck.
+            var rankedIds = await RankNewCardIdsAsync(newWithExamples, userId, newCardOrder, now, int.MaxValue,
+                cancellationToken: cancellationToken);
+            var wordCounter = new SrsUnknownWordCounter(_context, userId);
+            foreach (var batch in rankedIds.Chunk(200))
+            {
+                var candidates = await LoadRankedNewCardsAsync(newWithExamples, batch, cancellationToken);
+                if (candidates.Count == 0) continue;
+                var metadata = await HydrateDueCardMetadataAsync(userId, candidates, emitClozeSentence, cancellationToken, wordCounter);
+                var selected = candidates.FirstOrDefault(card => metadata.UnknownCounts.GetValueOrDefault(card.SrsCardReviewId) == 1);
+                if (selected != null)
+                    return MapDueCard(selected, metadata, scheduler, now, budget.ExampleSentenceDisplay);
+            }
+
+            return null;
         }
 
         private static Task<List<SrsCardReview>> SelectLearningCardsAsync(IQueryable<SrsCardReview> query, int take) =>
@@ -1870,7 +1885,8 @@ namespace LinguaReadApi.Controllers
             string newCardOrder,
             DateTime now,
             int take,
-            IReadOnlyDictionary<int, int>? deckLimits = null)
+            IReadOnlyDictionary<int, int>? deckLimits = null,
+            CancellationToken cancellationToken = default)
         {
             if (take <= 0 || deckLimits is { Count: 0 }) return [];
 
@@ -1896,7 +1912,21 @@ namespace LinguaReadApi.Controllers
                     .Take(take)
                     .Include(scr => scr.Word)
                         .ThenInclude(w => w.Translation)
-                    .ToListAsync();
+                    .ToListAsync(cancellationToken);
+            }
+
+            var rankedIds = await RankNewCardIdsAsync(newOnly, userId, normalizedOrder, now, take, deckLimits, cancellationToken);
+            return await LoadRankedNewCardsAsync(newOnly, rankedIds, cancellationToken);
+        }
+
+        private async Task<List<int>> RankNewCardIdsAsync(
+            IQueryable<SrsCardReview> newOnly, Guid userId, string normalizedOrder, DateTime now, int take,
+            IReadOnlyDictionary<int, int>? deckLimits = null, CancellationToken cancellationToken = default)
+        {
+            if (normalizedOrder == SrsQueuePolicy.NewCardOrder.Oldest && deckLimits == null)
+            {
+                return await newOnly.OrderBy(card => card.CreatedAt).ThenBy(card => card.SrsCardReviewId)
+                    .Select(card => card.SrsCardReviewId).Take(take).ToListAsync(cancellationToken);
             }
 
             var rawCandidates = await newOnly
@@ -1908,9 +1938,9 @@ namespace LinguaReadApi.Controllers
                     scr.Word.LanguageId,
                     WordLastManualStatusAt = scr.Word.LastManualStatusAt
                 })
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
 
-            if (rawCandidates.Count == 0) return new List<SrsCardReview>();
+            if (rawCandidates.Count == 0) return [];
 
             // Aggregate running-token occurrences and most recent reading access across the
             // user's real texts (excluding AI-generated srs-story practice texts and unread
@@ -1939,7 +1969,7 @@ namespace LinguaReadApi.Controllers
                         Occurrences = g.Sum(tw => tw.OccurrenceCount),
                         LastAccessedAt = g.Max(tw => tw.Text.LastAccessedAt)
                     })
-                    .ToListAsync();
+                    .ToListAsync(cancellationToken);
 
                 foreach (var row in batchStats)
                     textStats[row.WordId] = (row.Occurrences, row.LastAccessedAt);
@@ -1964,14 +1994,19 @@ namespace LinguaReadApi.Controllers
                 var languageByCard = rawCandidates.ToDictionary(card => card.SrsCardReviewId, card => card.LanguageId);
                 selectedIds = TakeWithinDeckLimits(selectedIds, id => languageByCard[id], deckLimits).Take(take).ToList();
             }
-            if (selectedIds.Count == 0) return new List<SrsCardReview>();
+            return selectedIds;
+        }
 
+        private static async Task<List<SrsCardReview>> LoadRankedNewCardsAsync(
+            IQueryable<SrsCardReview> newOnly, IReadOnlyList<int> selectedIds, CancellationToken cancellationToken)
+        {
+            if (selectedIds.Count == 0) return [];
             // A card may have changed while its occurrence counts were being gathered.
             var selectedCards = await newOnly
                 .Where(scr => selectedIds.Contains(scr.SrsCardReviewId))
                 .Include(scr => scr.Word)
                     .ThenInclude(w => w.Translation)
-                .ToDictionaryAsync(scr => scr.SrsCardReviewId);
+                .ToDictionaryAsync(scr => scr.SrsCardReviewId, cancellationToken);
 
             var ordered = new List<SrsCardReview>(selectedIds.Count);
             foreach (var id in selectedIds)

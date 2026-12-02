@@ -640,6 +640,32 @@ public class SrsFsrsControllerTests
     }
 
     [Fact]
+    public async Task Suspend_OnlyOneTargetSearchContinuesPastTheFirstBatch()
+    {
+        using var context = CreateContext();
+        const int replacementWordId = 202;
+        var words = Enumerable.Range(1, 200).Select(id => (id, $"palabra{id}", 1))
+            .Concat([(201, "gato", 1), (replacementWordId, "perro", 1), (203, "duerme", 5)]).ToArray();
+        var userId = SeedUser(context, words);
+        context.UserSettings.Single().SrsNewCardOrder = SrsQueuePolicy.NewCardOrder.Oldest;
+        var now = DateTime.UtcNow;
+        var cards = Enumerable.Range(1, replacementWordId).Select(id => NewCard(userId, id)).ToList();
+        cards.ForEach(card => card.CreatedAt = now.AddDays(card.WordId - 300));
+        context.SrsCardReviews.AddRange(cards);
+        context.SrsPhrases.AddRange(Enumerable.Range(1, 200).Select(id => new SrsPhrase
+        {
+            UserId = userId, WordId = id, Sentence = $"palabra{id} corre", CreatedAt = now
+        }));
+        context.SrsPhrases.Add(new SrsPhrase { UserId = userId, WordId = replacementWordId, Sentence = "perro duerme", CreatedAt = now });
+        context.SaveChanges();
+
+        var result = Unwrap(await CreateController(context, userId).SuspendCard(cards[200].SrsCardReviewId,
+            new SrsSuspendRequestDto { ReplaceNew = true, OnlyOneTarget = true }));
+
+        Assert.Equal(cards[201].SrsCardReviewId, result.ReplacementCard?.SrsCardReviewId);
+    }
+
+    [Fact]
     public async Task Suspend_ReviewOrLearningCardWithReplaceNew_DoesNotReplace()
     {
         using var context = CreateContext();

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
 import SrsReview from '../pages/SrsReview';
 import {
@@ -309,6 +309,27 @@ describe('SrsReview', () => {
 
     const startBtn = screen.getByRole('button', { name: /Start Review/i });
     expect(startBtn).toBeDisabled();
+  });
+
+  it('keeps the active deck when a previous deck finishes loading its session', async () => {
+    let resolveSpanishCards;
+    getSrsDueCards.mockImplementationOnce(() => new Promise(resolve => { resolveSpanishCards = resolve; }));
+    getSrsDueCards.mockResolvedValueOnce([{ ...mockCards[0], srsCardReviewId: 201, term: 'chat' }]);
+
+    renderComponent();
+    const language = await selectSpanish();
+    const start = () => screen.getByRole('button', { name: /Start Review/i });
+    await waitFor(() => expect(start()).toBeEnabled());
+    fireEvent.click(start());
+
+    fireEvent.change(language, { target: { value: '2' } });
+    await waitFor(() => expect(start()).toBeEnabled());
+    fireEvent.click(start());
+    expect(await screen.findByText('chat')).toBeInTheDocument();
+
+    await act(async () => { resolveSpanishCards(mockCards); });
+    expect(screen.getByTestId('translation-review-card')).toHaveTextContent('chat');
+    expect(screen.queryByText('gato')).not.toBeInTheDocument();
   });
 
   it.each([

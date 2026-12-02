@@ -59,24 +59,19 @@ export function appendTranslation(existing: string, candidate: string): string |
   if (!trimmedCandidate) return null;
   if (!cleanedExisting) return trimmedCandidate;
 
-  const needle = trimmedCandidate.toLowerCase();
-  if (cleanedExisting.toLowerCase() === needle) return null;
-  const parts = cleanedExisting.split(/\s*[,;]\s*/).map(part => part.toLowerCase());
-  if (parts.includes(needle)) return null;
+  const parts = cleanedExisting.toLowerCase().split(/\s*[,;]\s*/);
+  const candidateParts = trimmedCandidate.toLowerCase().split(/\s*[,;]\s*/);
+  if (parts.some((_, index) => candidateParts.every((part, offset) => parts[index + offset] === part))) return null;
 
   return `${cleanedExisting}, ${trimmedCandidate}`;
 }
 
-function mergeCandidates(
-  existing: RetranslateCandidate[],
-  additions: RetranslateCandidate[],
-  maxLength: number = MAX_CANDIDATE_LENGTH
-): RetranslateCandidate[] {
+function mergeCandidates(existing: RetranslateCandidate[], additions: RetranslateCandidate[]): RetranslateCandidate[] {
   const seen = new Set(existing.map(item => item.text.trim().toLowerCase()));
   const next = [...existing];
   for (const item of additions) {
     const raw = item.text.trim();
-    if (!raw || raw.length > maxLength) continue;
+    if (!raw) continue;
     const key = raw.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -118,22 +113,11 @@ export default function SrsRetranslateTray({
     const trimmedContext = sentenceContext?.trim() || undefined;
     const label = providerLabel(wordTranslationProvider);
 
-    const extractWiktionary = (entries: Array<{ senses?: string[] }> | undefined): {
-      candidates: RetranslateCandidate[];
-      rawCount: number;
-    } => {
-      const rawSenses = (entries ?? [])
+    const extractWiktionary = (entries: Array<{ senses?: string[] }> | undefined): RetranslateCandidate[] => {
+      const senses = (entries ?? [])
         .flatMap(entry => entry.senses ?? [])
-        .map(sense => sense.trim())
-        .filter(Boolean);
-      const formatted = rawSenses.map(sense => ({
-        text: truncateCandidate(sense, MAX_CANDIDATE_LENGTH),
-        source: 'Wiktionary',
-      }));
-      return {
-        candidates: mergeCandidates([], formatted).slice(0, MAX_WIKTIONARY_SENSES),
-        rawCount: rawSenses.length,
-      };
+        .map(text => ({ text, source: 'Wiktionary' }));
+      return mergeCandidates([], senses).slice(0, MAX_WIKTIONARY_SENSES);
     };
 
     const run = async () => {
@@ -154,13 +138,13 @@ export default function SrsRetranslateTray({
           try {
             const def = await getWordDefinition(term, sourceLanguageCode, { signal });
             if (!active || signal.aborted) return;
-            list = extractWiktionary(def?.entries).candidates;
+            list = extractWiktionary(def?.entries);
           } catch (err) {
             if (!active || signal.aborted) return;
             firstError = err;
           }
 
-          setCandidates(prev => mergeCandidates(list, prev, MAX_PRIMARY_CANDIDATE_LENGTH));
+          setCandidates(list);
           if (list.length === 0 && firstError) {
             setLookupError(messageFrom(firstError, 'Could not fetch translations.'));
           }
@@ -177,36 +161,25 @@ export default function SrsRetranslateTray({
           ? getWordDefinition(term, sourceLanguageCode, { signal })
           : null;
 
-        const [translateRes, defineRes] = await Promise.all([
-          Promise.allSettled([translatePromise]).then(r => r[0]),
-          definePromise ? Promise.allSettled([definePromise]).then(r => r[0]) : Promise.resolve(null),
-        ]);
+        const [translateRes, defineRes] = await Promise.allSettled([translatePromise, definePromise]);
         if (!active || signal.aborted) return;
 
         let next: RetranslateCandidate[] = [];
         if (translateRes.status === 'fulfilled') {
           const text = translateRes.value?.translatedText?.trim();
           if (text) {
-            next = mergeCandidates(
-              next,
-              [{ text: truncateCandidate(text, MAX_PRIMARY_CANDIDATE_LENGTH), source: label }],
-              MAX_PRIMARY_CANDIDATE_LENGTH
-            );
+            next.push({ text, source: label });
           }
         }
-        if (defineRes && defineRes.status === 'fulfilled') {
-          next = mergeCandidates(
-            next,
-            extractWiktionary(defineRes.value?.entries).candidates,
-            MAX_PRIMARY_CANDIDATE_LENGTH
-          );
+        if (defineRes.status === 'fulfilled') {
+          next = mergeCandidates(next, extractWiktionary(defineRes.value?.entries));
         }
 
-        setCandidates(prev => mergeCandidates(next, prev, MAX_PRIMARY_CANDIDATE_LENGTH));
+        setCandidates(next);
         if (next.length === 0) {
           const failure = translateRes.status === 'rejected'
             ? translateRes.reason
-            : defineRes?.status === 'rejected'
+            : defineRes.status === 'rejected'
               ? defineRes.reason
               : null;
           if (failure) {
@@ -245,7 +218,7 @@ export default function SrsRetranslateTray({
       );
       if (controller.signal.aborted) return;
       const aiCandidates = (suggestions ?? []).map(text => ({ text, source: 'AI' }));
-      setCandidates(prev => mergeCandidates(prev, aiCandidates, MAX_PRIMARY_CANDIDATE_LENGTH));
+      setCandidates(prev => mergeCandidates(prev, aiCandidates));
       setAiLoaded(true);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
@@ -283,6 +256,8 @@ export default function SrsRetranslateTray({
           {candidates.length > 0 ? (
             <div className="d-flex flex-column gap-1">
               {candidates.map(candidate => {
+                const displayText = truncateCandidate(candidate.text, candidate.source === 'Wiktionary'
+                  ? MAX_CANDIDATE_LENGTH : MAX_PRIMARY_CANDIDATE_LENGTH);
                 const isCurrent = trimmedCurrent.length > 0
                   && candidate.text.toLowerCase() === trimmedCurrent.toLowerCase();
                 const combined = trimmedCurrent.length > 0
@@ -291,7 +266,7 @@ export default function SrsRetranslateTray({
                 return (
                   <div key={candidate.text.toLowerCase()} className="srs-retranslate-row">
                     <div className="srs-retranslate-text">
-                      <span dir="auto">{candidate.text}</span>
+                      <span dir="auto" title={displayText === candidate.text ? undefined : candidate.text}>{displayText}</span>
                       <span className="srs-retranslate-source ms-2">{candidate.source}</span>
                     </div>
                     <div className="d-flex align-items-center gap-1 flex-shrink-0">

@@ -405,11 +405,12 @@ const SrsReview = () => {
     setPresentationId(id => id + 1);
     if (!next) setSessionComplete(true);
     return next;
-  }, [setQueue, setCurrentCard, setIsFlipped, setSessionComplete]);
+  }, [setQueue, setCurrentCard, setIsFlipped, setRetranslateTrayOpen, setSavingAnswerTranslation, setSessionComplete]);
 
   // Start review session
   const startSession = async () => {
     if (!selectedLanguage || loading) return;
+    const activeSessionId = ++sessionIdRef.current;
     setLoading(true);
     setError(null);
 
@@ -419,7 +420,7 @@ const SrsReview = () => {
         onlyOneTarget,
         limit: sessionLimit
       });
-      sessionIdRef.current++;
+      if (sessionIdRef.current !== activeSessionId) return;
       gradedCardIdsRef.current.clear();
       setStatusNotice(null);
       if (sessionComplete) setMixedModeSessionSeed(nextMixedModeSeed());
@@ -437,9 +438,13 @@ const SrsReview = () => {
         loadStats();
       }
     } catch (err: unknown) {
-      setError(`Failed to load cards: ${(err as Error)?.message}`);
+      if (sessionIdRef.current === activeSessionId) {
+        setError(`Failed to load cards: ${(err as Error)?.message}`);
+      }
     } finally {
-      setLoading(false);
+      if (sessionIdRef.current === activeSessionId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -557,7 +562,7 @@ const SrsReview = () => {
         setSubmitting(false);
       }
     }
-  }, [currentCard, queue, cardActionBusy, loadStats, advance, readDurationMs]);
+  }, [currentCard, queue, cardActionBusy, loadStats, advance, readDurationMs, setStatusNotice, setError]);
 
   const handleUndo = async () => {
     if (cardActionBusy || !lastGrade) return;
@@ -682,6 +687,7 @@ const SrsReview = () => {
     gradedCardIdsRef.current.clear();
     setStatusNotice(null);
     setSelectedLanguage(langId);
+    setLoading(false);
     safeLocalStorageSetItem('srsSelectedLanguage', langId);
     setStats(null);
     setStatsLoading(false);
@@ -1329,6 +1335,7 @@ const SrsReview = () => {
                     label={<Badge bg={STATUS_VARIANTS[s]}>{STATUS_LABELS[s]}</Badge>}
                     value={s}
                     checked={statusFilter.includes(s)}
+                    disabled={loading}
                     onChange={handleStatusFilterChange}
                   />
                 ))}
@@ -1341,6 +1348,7 @@ const SrsReview = () => {
                 id="oneTargetSwitch"
                 label={<><strong>1T Only</strong> <small className="text-muted">— Show only sentences with exactly 1 unknown word</small></>}
                 checked={onlyOneTarget}
+                disabled={loading}
                 onChange={(e) => setOnlyOneTarget(e.target.checked)}
               />
             </Form.Group>

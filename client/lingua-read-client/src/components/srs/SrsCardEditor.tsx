@@ -120,16 +120,14 @@ export default function SrsCardEditor({
   const savedExampleId = options?.selectedExamplePhraseId ?? currentExampleId;
   const currentChoice = options?.exampleSentenceDisabled || savedExampleId == null
     ? 'none' : `saved-${savedExampleId}`;
-  const selectedSavedPhraseId = choice?.value === 'none'
-    ? null
-    : choice?.example.phraseId ?? (choice == null && !options?.exampleSentenceDisabled ? savedExampleId : null);
-  const activeSentenceContext = choice?.value === 'none'
+  const selectedSavedPhraseId = choice ? choice.example.phraseId : savedExampleId;
+  const activeSentenceContext = (choice?.value ?? currentChoice) === 'none'
     ? undefined
     : choice?.value === 'manual'
-      ? (retranslateManualContext ?? sentenceContext)
+      ? retranslateManualContext
       : choice?.example.sentence
         ?? options?.saved?.find(phrase => phrase.srsPhraseId === selectedSavedPhraseId)?.sentence
-        ?? sentenceContext;
+        ?? (selectedSavedPhraseId === currentExampleId ? sentenceContext : undefined);
   const translationChanged = options != null && translation !== (options.translation ?? '');
   const canSave = !saving && options != null && (translationChanged || choice != null)
     && (choice?.value !== 'manual' || manualSentence.trim().length > 0);
@@ -288,6 +286,7 @@ export default function SrsCardEditor({
                     maxLength={maxSentenceLength}
                     value={manualSentence}
                     onChange={event => setManualSentence(event.target.value)}
+                    onBlur={event => setRetranslateManualContext(event.target.value.trim() || undefined)}
                   />
                 )}
 

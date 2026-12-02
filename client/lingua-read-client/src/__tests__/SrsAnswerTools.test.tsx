@@ -206,7 +206,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Configure an AI provider in Settings.');
   });
 
-  it('truncates long Wiktionary senses without double-hitting Wikimedia and skips /define for non-EN targets', async () => {
+  it('shortens long Wiktionary labels, saves the full sense, and skips /define for non-EN targets', async () => {
     const longSense = 'a'.repeat(140);
     mockedGetWordDefinition.mockResolvedValueOnce({
       term: 'velas',
@@ -229,6 +229,11 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
     expect(await screen.findByText(`${'a'.repeat(119)}…`)).toBeInTheDocument();
     expect(mockedTranslateText).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+    await waitFor(() => expect(mockedSaveSrsCardContent).toHaveBeenCalledWith(2783, {
+      translation: longSense,
+      expectedTranslation: 'candles',
+    }));
 
     // Non-English target skips /define
     mockedTranslateText.mockResolvedValue({ translatedText: 'świeczki' });
@@ -337,6 +342,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     expect(appendTranslation('candles; sails', 'candles')).toBeNull();
     expect(appendTranslation('candles, ', 'sails')).toBe('candles, sails');
     expect(appendTranslation('', 'sails')).toBe('sails');
+    expect(appendTranslation('candles; small, thin sails', 'Small, thin sails')).toBeNull();
 
     const links = buildTermDictionaryLinks([
       { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'javascript:alert(1)//###', sortOrder: 1 },
@@ -361,6 +367,24 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
       { label: 'Dict', href: 'https://m.dict.co.uk/%24%26' },
       { label: 'Dict', href: 'https://www.dict.org.uk/%24%26' },
     ]);
+  });
+
+  it('omits stale review context when the loaded card has disabled its example', async () => {
+    mockedGetSrsCardExamples.mockResolvedValueOnce({ exampleSentenceDisabled: true, translation: 'candles', saved: [] });
+    render(
+      <SrsCardEditor
+        cardId={2783}
+        term="velas"
+        currentExampleId={19}
+        sentenceContext="Acendi as velas."
+        sourceLanguageCode="pt"
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Re-translate/i }));
+    expect(mockedTranslateText).toHaveBeenCalledWith('velas', 'pt', 'EN', { signal: expect.any(AbortSignal) });
   });
 
   it('does not call translateText when Wiktionary lookup is empty or fails with 429', async () => {

@@ -63,6 +63,14 @@ public class SrsStoryGenerationTests
     }
 
     [Fact]
+    public void ParseMicroContexts_SkipsMalformedPropertyNameAndReadsValidFields()
+    {
+        var raw = """[{"term":"gato", "context":"El gato duerme.", "\uD800":"noise"}]""";
+
+        Assert.Equal("gato", Assert.Single(SrsStoryResponseParser.ParseMicroContexts(raw)).Term);
+    }
+
+    [Fact]
     public void ParseMicroContexts_EmptyTermOrContext_FiltersEntry()
     {
         var raw = @"[

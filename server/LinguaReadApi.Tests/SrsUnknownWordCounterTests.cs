@@ -1,7 +1,9 @@
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services.Srs;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace LinguaReadApi.Tests;
@@ -51,6 +53,39 @@ public class SrsUnknownWordCounterTests
             new[] { new SrsUnknownWordCounter.Sentence(1, 1, 1, "chat l'eau") });
 
         Assert.Equal(2, counts[1]);
+    }
+
+    [Fact]
+    public async Task ReusesFullVocabularyAcrossBatchesForFallbackLanguage()
+    {
+        int vocabularyQueries = 0;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .LogTo(message =>
+            {
+                if (message.Contains("FROM \"Words\"")) vocabularyQueries++;
+            }, [RelationalEventId.CommandExecuted])
+            .Options);
+        await db.Database.EnsureCreatedAsync();
+        var user = Guid.NewGuid();
+        var language = new Language { LanguageId = 1, Code = "fr", Name = "French" };
+        db.Users.Add(new User { Id = user, UserName = "reader" });
+        db.Languages.Add(language);
+        db.Words.AddRange(
+            new Word { WordId = 1, UserId = user, LanguageId = 1, Term = "chat", Status = 1 },
+            new Word { WordId = 2, UserId = user, LanguageId = 1, Term = "eau", Status = 5 },
+            new Word { WordId = 3, UserId = user, LanguageId = 1, Term = "chien", Status = 1 });
+        await db.SaveChangesAsync();
+
+        var counter = new SrsUnknownWordCounter(db, user);
+        var first = await counter.CountAsync([new(1, 1, 1, "chat l'eau")]);
+        var second = await counter.CountAsync([new(2, 3, 1, "chien l'eau")]);
+
+        Assert.Equal(1, first[1]);
+        Assert.Equal(1, second[2]);
+        Assert.Equal(1, vocabularyQueries);
     }
 
     private static AppDbContext CreateContext() => new(new DbContextOptionsBuilder<AppDbContext>()

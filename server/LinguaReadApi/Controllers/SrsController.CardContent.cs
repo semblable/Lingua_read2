@@ -179,17 +179,18 @@ public partial class SrsController
                     string? candidate = null;
                     if (element.ValueKind == JsonValueKind.String)
                     {
-                        candidate = element.GetString();
+                        candidate = SrsStoryResponseParser.ReadString(element);
                     }
                     else if (element.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var prop in element.EnumerateObject())
                         {
                             if (prop.Value.ValueKind != JsonValueKind.String) continue;
-                            if (TranslationObjectKeys.Contains(prop.Name, StringComparer.OrdinalIgnoreCase))
+                            var name = SrsStoryResponseParser.ReadPropertyName(prop);
+                            if (name != null && TranslationObjectKeys.Contains(name, StringComparer.OrdinalIgnoreCase))
                             {
-                                candidate = prop.Value.GetString();
-                                break;
+                                candidate = SrsStoryResponseParser.ReadString(prop.Value);
+                                if (!string.IsNullOrWhiteSpace(candidate)) break;
                             }
                         }
                     }

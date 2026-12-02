@@ -16,9 +16,26 @@ namespace LinguaReadApi.Services.Srs
     /// reader's <see cref="Tokenizer"/> and looks every sentence up in one vocabulary
     /// query per language, instead of one query per card.
     /// </summary>
-    public static class SrsUnknownWordCounter
+    public sealed class SrsUnknownWordCounter
     {
         public sealed record Sentence(int Key, int TargetWordId, int LanguageId, string Text, Language? SourceLanguage = null);
+
+        private readonly AppDbContext _db;
+        private readonly Guid _userId;
+        private readonly Dictionary<int, VocabularyLookup> _fullVocabularyByLanguage = new();
+
+        private readonly record struct VocabularyEntry(int WordId, string Term, int Status);
+
+        private sealed record VocabularyLookup(
+            ILookup<string, VocabularyEntry> ByKey,
+            ILookup<string, VocabularyEntry> ByFoldedKey);
+
+        // Keep one counter per request when counting multiple batches for the same user.
+        internal SrsUnknownWordCounter(AppDbContext db, Guid userId)
+        {
+            _db = db;
+            _userId = userId;
+        }
 
         /// <summary>
         /// Returns unknown-word counts by <see cref="Sentence.Key"/>. A word counts as
@@ -29,9 +46,15 @@ namespace LinguaReadApi.Services.Srs
         /// </summary>
         /// <param name="languages">The sentences' languages by id when the caller has
         /// already loaded them; looked up otherwise.</param>
-        public static async Task<Dictionary<int, int>> CountAsync(
+        public static Task<Dictionary<int, int>> CountAsync(
             AppDbContext db,
             Guid userId,
+            IReadOnlyCollection<Sentence> sentences,
+            IReadOnlyDictionary<int, Language>? languages = null,
+            CancellationToken cancellationToken = default) =>
+            new SrsUnknownWordCounter(db, userId).CountAsync(sentences, languages, cancellationToken);
+
+        internal async Task<Dictionary<int, int>> CountAsync(
             IReadOnlyCollection<Sentence> sentences,
             IReadOnlyDictionary<int, Language>? languages = null,
             CancellationToken cancellationToken = default)
@@ -42,7 +65,7 @@ namespace LinguaReadApi.Services.Srs
             if (languages == null)
             {
                 var languageIds = sentences.Select(s => s.LanguageId).Distinct().ToList();
-                languages = await db.Languages.AsNoTracking()
+                languages = await _db.Languages.AsNoTracking()
                     .Where(l => languageIds.Contains(l.LanguageId))
                     .ToDictionaryAsync(l => l.LanguageId, cancellationToken);
             }
@@ -61,22 +84,29 @@ namespace LinguaReadApi.Services.Srs
                     continue;
                 }
 
-                var query = db.Words.AsNoTracking()
-                    .Where(w => w.UserId == userId && w.LanguageId == group.Key);
+                cancellationToken.ThrowIfCancellationRequested();
                 // Scoped normalization and fallback headwords cannot be found with
                 // lower(Term) alone. Keep the indexed path for other languages.
-                if (!Tokenizer.RequiresNormalizedVocabularyLookup(language?.Code)
-                    && !Tokenizer.RequiresLookupFallback(language?.Code)
-                    && !allKeys.Any(key => key.StartsWith("'", StringComparison.Ordinal)))
-                    query = query.Where(w => allKeys.Contains(w.Term.ToLower()));
-                var vocab = await query
-                    .Select(w => new { w.WordId, w.Term, w.Status })
-                    .ToListAsync(cancellationToken);
+                var requiresFullVocabulary = Tokenizer.RequiresNormalizedVocabularyLookup(language?.Code)
+                    || Tokenizer.RequiresLookupFallback(language?.Code)
+                    || allKeys.Any(key => key.StartsWith("'", StringComparison.Ordinal));
+                var vocabulary = requiresFullVocabulary ? _fullVocabularyByLanguage.GetValueOrDefault(group.Key) : null;
+                if (vocabulary == null)
+                {
+                    var languageId = group.Key;
+                    var query = _db.Words.AsNoTracking().Where(w => w.UserId == _userId && w.LanguageId == languageId);
+                    if (!requiresFullVocabulary)
+                        query = query.Where(w => allKeys.Contains(w.Term.ToLower()));
+                    var rows = await query.Select(w => new VocabularyEntry(w.WordId, w.Term, w.Status))
+                        .ToListAsync(cancellationToken);
 
-                // A lookup, not a dictionary: vocab can hold duplicate rows for one term
-                // (see GetDueCards_DoesNotCrash_WhenVocabHasDuplicateTermRows).
-                var byKey = vocab.ToLookup(w => Tokenizer.NormalizeKey(w.Term, language));
-                var byFoldedKey = vocab.ToLookup(w => Tokenizer.FoldLookupKey(w.Term, language));
+                    // A lookup allows duplicate vocabulary rows for the same term.
+                    vocabulary = new VocabularyLookup(
+                        rows.ToLookup(w => Tokenizer.NormalizeKey(w.Term, language)),
+                        rows.ToLookup(w => Tokenizer.FoldLookupKey(w.Term, language)));
+                    if (requiresFullVocabulary)
+                        _fullVocabularyByLanguage.Add(languageId, vocabulary);
+                }
 
                 foreach (var sentence in group)
                 {
@@ -84,13 +114,13 @@ namespace LinguaReadApi.Services.Srs
                     int unknown = 0;
                     foreach (var key in keysBySentence[sentence.Key])
                     {
-                        var matches = byKey[key].ToList();
+                        var matches = vocabulary.ByKey[key].ToList();
                         if (matches.Count == 0)
                         {
                             foreach (var candidate in Tokenizer.GetLookupCandidates(key, language))
                             {
-                                matches = byKey[candidate].ToList();
-                                if (matches.Count == 0) matches = byFoldedKey[candidate].ToList();
+                                matches = vocabulary.ByKey[candidate].ToList();
+                                if (matches.Count == 0) matches = vocabulary.ByFoldedKey[candidate].ToList();
                                 if (matches.Count > 0) break;
                             }
                         }

@@ -28,28 +28,22 @@ namespace LinguaReadApi.Controllers
                     foreach (var element in doc.RootElement.EnumerateArray())
                     {
                         if (element.ValueKind != JsonValueKind.Object) continue;
-                        if (!element.TryGetProperty("term", out var termProp)) continue;
-                        if (!element.TryGetProperty("context", out var contextProp)) continue;
-                        if (termProp.ValueKind != JsonValueKind.String) continue;
-                        if (contextProp.ValueKind != JsonValueKind.String) continue;
-
-                        var term = termProp.GetString()?.Trim() ?? "";
-                        var context = contextProp.GetString()?.Trim() ?? "";
-                        if (term.Length == 0 || context.Length == 0) continue;
-
-                        // usedForm is optional; default to the term when absent or empty.
-                        var usedForm = term;
-                        if (element.TryGetProperty("usedForm", out var usedFormProp)
-                            && usedFormProp.ValueKind == JsonValueKind.String)
+                        string? term = null;
+                        string? context = null;
+                        string? usedForm = null;
+                        foreach (var property in element.EnumerateObject())
                         {
-                            var raw = usedFormProp.GetString()?.Trim() ?? "";
-                            if (raw.Length > 0) usedForm = raw;
+                            switch (ReadPropertyName(property))
+                            {
+                                case "term": term = ReadString(property.Value)?.Trim(); break;
+                                case "context": context = ReadString(property.Value)?.Trim(); break;
+                                case "usedForm": usedForm = ReadString(property.Value)?.Trim(); break;
+                            }
                         }
+                        if (string.IsNullOrEmpty(term) || string.IsNullOrEmpty(context)) continue;
 
-                        // Validate: usedForm must be a substring of context (case-insensitive).
-                        // If the model lied or hallucinated, drop back to the term and let the
-                        // frontend's substring search degrade gracefully.
-                        if (context.IndexOf(usedForm, StringComparison.OrdinalIgnoreCase) < 0)
+                        // Use the term when the optional used form is absent or not in the context.
+                        if (string.IsNullOrEmpty(usedForm) || context.IndexOf(usedForm, StringComparison.OrdinalIgnoreCase) < 0)
                         {
                             usedForm = term;
                         }
@@ -68,27 +62,37 @@ namespace LinguaReadApi.Controllers
             return new List<MicroContext>();
         }
 
-        internal static string? ExtractJsonArray(string raw)
+        internal static string? ReadString(JsonElement element)
         {
-            foreach (var candidate in ExtractJsonArrays(raw))
-                return candidate;
-            return null;
+            if (element.ValueKind != JsonValueKind.String) return null;
+            try
+            {
+                return element.GetString();
+            }
+            catch (InvalidOperationException)
+            {
+                // JSON can parse successfully while a string contains a lone surrogate escape.
+                return null;
+            }
+        }
+
+        internal static string? ReadPropertyName(JsonProperty property)
+        {
+            try
+            {
+                return property.Name;
+            }
+            catch (InvalidOperationException)
+            {
+                // Skip a property whose name contains a lone surrogate escape.
+                return null;
+            }
         }
 
         internal static IEnumerable<string> ExtractJsonArrays(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) yield break;
             var trimmed = raw.Trim();
-
-            // Strip ```json … ``` or ``` … ``` fence
-            if (trimmed.StartsWith("```"))
-            {
-                var firstNewline = trimmed.IndexOf('\n');
-                trimmed = firstNewline >= 0 ? trimmed[(firstNewline + 1)..] : trimmed[3..];
-                var fenceEnd = trimmed.LastIndexOf("```", StringComparison.Ordinal);
-                if (fenceEnd >= 0) trimmed = trimmed[..fenceEnd];
-                trimmed = trimmed.Trim();
-            }
 
             for (var start = 0; start < trimmed.Length; start++)
             {

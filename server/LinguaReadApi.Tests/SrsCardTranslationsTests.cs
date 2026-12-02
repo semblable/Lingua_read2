@@ -218,7 +218,7 @@ public class SrsCardTranslationsTests
         service.SetupSequence(s => s.GenerateStoryAsync(It.IsAny<string>(), It.IsAny<int>()))
             .ReturnsAsync("Here are translations for 5\" pipe:\n[\"pipe\", \"tube\"]")
             .ReturnsAsync("[Note: Portuguese\n[\"candles\", \"sails\"]")
-            .ReturnsAsync($"```[\"{tooLong}\", \"candles\", \"wax\"]");
+            .ReturnsAsync($"```[\"{tooLong}\", \"candles\", \"wax\"]```\nThose are the most common senses.");
 
         var factory = new Mock<IStoryGenerationServiceFactory>();
         factory.Setup(f => f.GetServiceForUserAsync(userId)).ReturnsAsync(service.Object);
@@ -233,5 +233,14 @@ public class SrsCardTranslationsTests
 
         var singleLineFence = Assert.IsType<OkObjectResult>((await controller.GenerateCardTranslations(cardId)).Result);
         Assert.Equal(new[] { "candles", "wax" }, Assert.IsType<List<string>>(singleLineFence.Value));
+    }
+
+    [Fact]
+    public void ParseTranslationSuggestions_SkipsInvalidUnicodeWithoutDroppingUsableSuggestions()
+    {
+        var result = SrsController.ParseTranslationSuggestions(
+            """["\uD800", {"translation":"\uD800", "\uD800":"noise", "gloss":"sails"}, "wax"]""");
+
+        Assert.Equal(new[] { "sails", "wax" }, result);
     }
 }

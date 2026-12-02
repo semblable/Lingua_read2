@@ -292,10 +292,12 @@ export default function SrsCardEditor({
 
                 <div className="d-flex flex-wrap align-items-center gap-2 my-3">
                   <Button type="button" variant="outline-secondary" size="sm"
+                    className="srs-card-editor-action-btn"
                     onClick={searchTexts} disabled={lookingUp != null || texts != null}>
                     {lookingUp === 'texts' ? 'Searching texts…' : 'Find in my texts'}
                   </Button>
                   <Button type="button" variant="outline-secondary" size="sm"
+                    className="srs-card-editor-action-btn"
                     onClick={generateExamples} disabled={lookingUp != null}>
                     {lookingUp === 'ai' ? 'Generating examples…' : 'Generate with AI'}
                   </Button>

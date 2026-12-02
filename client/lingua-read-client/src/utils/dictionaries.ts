@@ -25,6 +25,9 @@ const SKIPPED_SUBDOMAINS = new Set([
   'dictionnaire',
   'app',
   'search',
+  'context',
+  'translate',
+  'conjugator',
 ]);
 
 const SECOND_LEVEL_TLDS = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'ne', 'or']);

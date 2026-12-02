@@ -66,6 +66,88 @@ export function appendTranslation(existing: string, candidate: string): string |
   return `${cleanedExisting}, ${trimmedCandidate}`;
 }
 
+/**
+ * Extracts the lowercase leading gloss from a Wiktionary sense or translation
+ * string after stripping parenthetical qualifiers, for grouping duplicate meanings.
+ */
+export function leadingGloss(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  let stripped = trimmed;
+  for (let pass = 0; pass < 5; pass++) {
+    const next = stripped.replace(/\([^()]*\)/g, ' ');
+    if (next === stripped) break;
+    stripped = next;
+  }
+  const head = stripped.replace(/\s+/g, ' ').trim().split(/[;,]/)[0]?.trim() ?? '';
+  return (head || trimmed).toLowerCase();
+}
+
+/**
+ * Picks up to `limit` Wiktionary senses while preserving full explanation text,
+ * prioritizing meanings whose leading gloss is not already shown or repeated.
+ */
+export function selectWiktionaryCandidates(
+  entries: Array<{ senses?: string[] }> | undefined,
+  existingFullTexts: string[],
+  deprioritizedTexts: string[] = [],
+  limit = MAX_WIKTIONARY_SENSES
+): RetranslateCandidate[] {
+  const seenFull = new Set(existingFullTexts.map(text => text.trim().toLowerCase()).filter(Boolean));
+  const uniqueSenses: RetranslateCandidate[] = [];
+
+  for (const entry of entries ?? []) {
+    for (const raw of entry.senses ?? []) {
+      const text = raw.trim();
+      if (!text) continue;
+      const key = text.toLowerCase();
+      if (seenFull.has(key)) continue;
+      seenFull.add(key);
+      uniqueSenses.push({ text, source: 'Wiktionary' });
+    }
+  }
+
+  const deprioritizedHeads = new Set<string>();
+  for (const text of deprioritizedTexts) {
+    for (const part of text.split(/[;,]/)) {
+      const head = leadingGloss(part);
+      if (head) deprioritizedHeads.add(head);
+    }
+  }
+
+  const picked: RetranslateCandidate[] = [];
+  const pickedSet = new Set<RetranslateCandidate>();
+  const usedHeads = new Set<string>();
+
+  for (const item of uniqueSenses) {
+    if (picked.length >= limit) break;
+    const head = leadingGloss(item.text);
+    if (usedHeads.has(head) || deprioritizedHeads.has(head)) continue;
+    picked.push(item);
+    pickedSet.add(item);
+    usedHeads.add(head);
+  }
+
+  for (const item of uniqueSenses) {
+    if (picked.length >= limit) break;
+    if (pickedSet.has(item)) continue;
+    const head = leadingGloss(item.text);
+    if (usedHeads.has(head)) continue;
+    picked.push(item);
+    pickedSet.add(item);
+    usedHeads.add(head);
+  }
+
+  for (const item of uniqueSenses) {
+    if (picked.length >= limit) break;
+    if (pickedSet.has(item)) continue;
+    picked.push(item);
+    pickedSet.add(item);
+  }
+
+  return picked;
+}
+
 function mergeCandidates(existing: RetranslateCandidate[], additions: RetranslateCandidate[]): RetranslateCandidate[] {
   const seen = new Set(existing.map(item => item.text.trim().toLowerCase()));
   const next = [...existing];
@@ -101,6 +183,11 @@ export default function SrsRetranslateTray({
   const [aiLoaded, setAiLoaded] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
+  const currentTranslationRef = useRef(currentTranslation);
+
+  useEffect(() => {
+    currentTranslationRef.current = currentTranslation;
+  }, [currentTranslation]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -112,13 +199,6 @@ export default function SrsRetranslateTray({
     const isEnglishTarget = isEnglishCode(targetLanguageCode);
     const trimmedContext = sentenceContext?.trim() || undefined;
     const label = providerLabel(wordTranslationProvider);
-
-    const extractWiktionary = (entries: Array<{ senses?: string[] }> | undefined): RetranslateCandidate[] => {
-      const senses = (entries ?? [])
-        .flatMap(entry => entry.senses ?? [])
-        .map(text => ({ text, source: 'Wiktionary' }));
-      return mergeCandidates([], senses).slice(0, MAX_WIKTIONARY_SENSES);
-    };
 
     const run = async () => {
       aiAbortRef.current?.abort();
@@ -138,7 +218,7 @@ export default function SrsRetranslateTray({
           try {
             const def = await getWordDefinition(term, sourceLanguageCode, { signal });
             if (!active || signal.aborted) return;
-            list = extractWiktionary(def?.entries);
+            list = selectWiktionaryCandidates(def?.entries, [], [currentTranslationRef.current]);
           } catch (err) {
             if (!active || signal.aborted) return;
             firstError = err;
@@ -172,7 +252,12 @@ export default function SrsRetranslateTray({
           }
         }
         if (defineRes.status === 'fulfilled') {
-          next = mergeCandidates(next, extractWiktionary(defineRes.value?.entries));
+          const wiktCandidates = selectWiktionaryCandidates(
+            defineRes.value?.entries,
+            next.map(c => c.text),
+            [...next.map(c => c.text), currentTranslationRef.current]
+          );
+          next = mergeCandidates(next, wiktCandidates);
         }
 
         setCandidates(next);

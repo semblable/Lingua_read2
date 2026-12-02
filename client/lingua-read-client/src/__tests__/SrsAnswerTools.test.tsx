@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom';
 import SrsAnswerTools from '../components/srs/SrsAnswerTools';
 import SrsCardEditor from '../components/srs/SrsCardEditor';
-import { appendTranslation } from '../components/srs/SrsRetranslateTray';
+import { appendTranslation, leadingGloss, selectWiktionaryCandidates } from '../components/srs/SrsRetranslateTray';
 import { ApiError } from '../utils/api/client';
 import { buildTermDictionaryLinks } from '../utils/dictionaries';
 import { getWordDefinition, translateText } from '../utils/api/translation';
@@ -478,5 +478,61 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(trigger).toHaveFocus();
+  });
+
+  it('leadingGloss strips parentheticals and takes the first gloss, with fallback when parenthetical-only', () => {
+    expect(leadingGloss('prison (place of confinement)')).toBe('prison');
+    expect(leadingGloss('(figurative) chain (series of (nested) links); network')).toBe('chain');
+    expect(leadingGloss('(archaic)')).toBe('(archaic)');
+    expect(leadingGloss('   ')).toBe('');
+  });
+
+  it('prioritizes distinct Wiktionary meanings while keeping full explanations and falling back when needed', () => {
+    const entries = [
+      {
+        senses: [
+          'prison (place of long-term confinement for those convicted of serious crimes)',
+          'chain (series of interconnected rings or links made of metal)',
+          'chain (series of interconnected things)',
+          'chain (series of stores or businesses with the same brand name)',
+          'mountain range (chain of mountains)',
+          'network (group of shops under one brand)',
+        ],
+      },
+    ];
+
+    const distinct = selectWiktionaryCandidates(entries, ['chain'], ['chain']);
+    expect(distinct.map(item => item.text)).toEqual([
+      'prison (place of long-term confinement for those convicted of serious crimes)',
+      'mountain range (chain of mountains)',
+      'network (group of shops under one brand)',
+      'chain (series of interconnected rings or links made of metal)',
+    ]);
+
+    const fallbackOnly = selectWiktionaryCandidates([
+      {
+        senses: [
+          'chain (series of interconnected rings or links made of metal)',
+          'chain (series of interconnected things)',
+          'chain (series of stores or businesses with the same brand name)',
+        ],
+      },
+    ], ['chain'], ['chain']);
+    expect(fallbackOnly.map(item => item.text)).toEqual([
+      'chain (series of interconnected rings or links made of metal)',
+      'chain (series of interconnected things)',
+      'chain (series of stores or businesses with the same brand name)',
+    ]);
+  });
+
+  it('labels context.reverso.net, conjugator.reverso.net, and translate.google.com cleanly', () => {
+    const links = buildTermDictionaryLinks([
+      { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://context.reverso.net/translation/portuguese-english/###', sortOrder: 1 },
+      { dictionaryId: 2, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://conjugator.reverso.net/conjugation-portuguese-verb-###.html', sortOrder: 2 },
+      { dictionaryId: 3, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://translate.google.com/?text=###', sortOrder: 3 },
+      { dictionaryId: 4, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://context.com/###', sortOrder: 4 },
+    ], 'cadeia');
+
+    expect(links.map(l => l.label)).toEqual(['Reverso', 'Reverso', 'Google', 'Context']);
   });
 });

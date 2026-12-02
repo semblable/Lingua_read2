@@ -25,15 +25,22 @@ const SKIPPED_SUBDOMAINS = new Set([
   'dictionnaire',
   'app',
   'search',
-  'context',
-  'translate',
-  'conjugator',
+]);
+
+const HOST_LABELS = new Map([
+  ['context.reverso.net', 'Reverso Context'],
+  ['conjugator.reverso.net', 'Reverso Conjugator'],
+  ['translate.google.com', 'Google'],
 ]);
 
 const SECOND_LEVEL_TLDS = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'ne', 'or']);
 
 function labelFromHostname(hostname: string): string {
-  const parts = hostname.toLowerCase().split('.').filter(Boolean);
+  const normalizedHostname = hostname.toLowerCase().replace(/\.$/, '');
+  const knownLabel = HOST_LABELS.get(normalizedHostname);
+  if (knownLabel) return knownLabel;
+
+  const parts = normalizedHostname.split('.').filter(Boolean);
   while (
     parts.length > 2
     && !(parts.length === 3 && SECOND_LEVEL_TLDS.has(parts[1]) && parts[2].length === 2)

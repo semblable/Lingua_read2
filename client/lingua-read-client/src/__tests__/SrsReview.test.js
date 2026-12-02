@@ -1629,7 +1629,7 @@ describe('SrsReview', () => {
 
       fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
       expect(await screen.findByText('feline')).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
 
       await waitFor(() => expect(saveSrsCardContent).toHaveBeenCalledWith(101, {
         translation: 'feline',

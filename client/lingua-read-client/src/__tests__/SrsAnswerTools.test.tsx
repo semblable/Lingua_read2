@@ -126,7 +126,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     expect(screen.getByRole('link', { name: /Wiktionary/i })).toHaveAttribute('href', 'https://en.wiktionary.org/wiki/velas');
   });
 
-  it('deduplicates word translator + Wiktionary senses, supports Use and + Add, and loads AI options on demand', async () => {
+  it('deduplicates word translator + Wiktionary senses, supports Replace and + Add, and loads AI options on demand', async () => {
     const onTranslationSaved = vi.fn();
     render(
       <SrsAnswerTools
@@ -151,7 +151,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     ));
     expect(mockedGetWordDefinition).toHaveBeenCalledWith('velas', 'pt', expect.any(Object));
 
-    // "candles" appears once (marked current), "sails" and "vigil" have Use and + Add
+    // "candles" appears once (marked current), "sails" and "vigil" have Replace and + Add
     expect(await screen.findByText('(current)')).toBeInTheDocument();
     expect(screen.getAllByText('candles')).toHaveLength(1);
     expect(screen.getByText('sails')).toBeInTheDocument();
@@ -206,7 +206,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Configure an AI provider in Settings.');
   });
 
-  it('shortens long Wiktionary labels, saves the full sense, and skips /define for non-EN targets', async () => {
+  it('shows and saves the full Wiktionary sense and skips /define for non-English targets', async () => {
     const longSense = 'a'.repeat(140);
     mockedGetWordDefinition.mockResolvedValueOnce({
       term: 'velas',
@@ -227,9 +227,10 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
-    expect(await screen.findByText(`${'a'.repeat(119)}…`)).toBeInTheDocument();
+    expect(await screen.findByText(longSense)).toBeInTheDocument();
+    expect(screen.getByText(/immediately updates the term’s saved translation/)).toBeInTheDocument();
     expect(mockedTranslateText).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
     await waitFor(() => expect(mockedSaveSrsCardContent).toHaveBeenCalledWith(2783, {
       translation: longSense,
       expectedTranslation: 'candles',
@@ -279,7 +280,7 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
     await screen.findByText('sails');
-    fireEvent.click(screen.getAllByRole('button', { name: 'Use' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Replace' })[0]);
 
     await waitFor(() => expect(mockedGetSrsCardExamples).toHaveBeenCalledWith(2783, false, expect.any(AbortSignal)));
     expect(onRefreshTranslation).toHaveBeenCalledWith('candles, sails');
@@ -444,8 +445,8 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
     await screen.findByText('sails');
-    const useBtn = screen.getAllByRole('button', { name: 'Use' })[0];
-    fireEvent.click(useBtn);
+    const replaceButton = screen.getAllByRole('button', { name: 'Replace' })[0];
+    fireEvent.click(replaceButton);
 
     const tray = screen.getByTestId('srs-retranslate-tray');
     fireEvent.keyDown(tray, { key: 'Escape' });
@@ -525,14 +526,22 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     ]);
   });
 
-  it('labels context.reverso.net, conjugator.reverso.net, and translate.google.com cleanly', () => {
+  it('ignores separators inside nested qualifiers when ranking Wiktionary senses', () => {
+    const candidates = selectWiktionaryCandidates([
+      { senses: ['chain (series of links)', 'network (connected group)', 'prison', 'mountain range'] },
+    ], [], ['Chain (links (wood, metal), prison, stores); Network'], 2);
+
+    expect(candidates.map(item => item.text)).toEqual(['prison', 'mountain range']);
+  });
+
+  it('distinguishes Reverso lookups and retains labels for unrelated hosts', () => {
     const links = buildTermDictionaryLinks([
       { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://context.reverso.net/translation/portuguese-english/###', sortOrder: 1 },
       { dictionaryId: 2, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://conjugator.reverso.net/conjugation-portuguese-verb-###.html', sortOrder: 2 },
       { dictionaryId: 3, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://translate.google.com/?text=###', sortOrder: 3 },
-      { dictionaryId: 4, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://context.com/###', sortOrder: 4 },
+      { dictionaryId: 4, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://context.other.example/###', sortOrder: 4 },
     ], 'cadeia');
 
-    expect(links.map(l => l.label)).toEqual(['Reverso', 'Reverso', 'Google', 'Context']);
+    expect(links.map(l => l.label)).toEqual(['Reverso Context', 'Reverso Conjugator', 'Google', 'Context']);
   });
 });

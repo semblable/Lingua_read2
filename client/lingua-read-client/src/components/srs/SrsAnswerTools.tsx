@@ -225,6 +225,7 @@ export default function SrsAnswerTools({
           targetLanguageCode={targetLanguageCode}
           wordTranslationProvider={wordTranslationProvider}
           sentenceContext={sentenceContext}
+          savesImmediately
           busy={disabled || saving}
           error={saveError}
           onReplace={handleApply}

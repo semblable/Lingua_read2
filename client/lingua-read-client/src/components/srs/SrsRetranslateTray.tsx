@@ -16,6 +16,7 @@ export type SrsRetranslateTrayProps = {
   targetLanguageCode: string;
   wordTranslationProvider?: string;
   sentenceContext?: string;
+  savesImmediately?: boolean;
   busy?: boolean;
   error?: string | null;
   onReplace: (nextTranslation: string) => void;
@@ -23,8 +24,6 @@ export type SrsRetranslateTrayProps = {
   onClose: () => void;
 };
 
-const MAX_CANDIDATE_LENGTH = 120;
-const MAX_PRIMARY_CANDIDATE_LENGTH = 200;
 const MAX_WIKTIONARY_SENSES = 4;
 
 const providerLabel = (provider?: string): string => {
@@ -43,12 +42,6 @@ const isEnglishCode = (code: string): boolean =>
 const messageFrom = (err: unknown, fallback: string): string =>
   err instanceof Error && err.message.trim() ? err.message : fallback;
 
-const truncateCandidate = (text: string, maxLength: number): string => {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLength) return trimmed;
-  return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`;
-};
-
 /**
  * Appends `candidate` to comma/semicolon-separated `existing` unless already
  * present (case-insensitive). Returns null when nothing would change.
@@ -66,21 +59,33 @@ export function appendTranslation(existing: string, candidate: string): string |
   return `${cleanedExisting}, ${trimmedCandidate}`;
 }
 
-/**
- * Extracts the lowercase leading gloss from a Wiktionary sense or translation
- * string after stripping parenthetical qualifiers, for grouping duplicate meanings.
- */
-export function leadingGloss(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return '';
-  let stripped = trimmed;
-  for (let pass = 0; pass < 5; pass++) {
-    const next = stripped.replace(/\([^()]*\)/g, ' ');
-    if (next === stripped) break;
-    stripped = next;
+function comparisonGlosses(text: string): string[] {
+  let stripped = '';
+  let segmentStart = 0;
+  let qualifierStart = 0;
+  let depth = 0;
+
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] === '(') {
+      if (depth === 0) qualifierStart = index;
+      depth++;
+    } else if (text[index] === ')' && depth > 0) {
+      depth--;
+      if (depth === 0) {
+        stripped += `${text.slice(segmentStart, qualifierStart)} `;
+        segmentStart = index + 1;
+      }
+    }
   }
-  const head = stripped.replace(/\s+/g, ' ').trim().split(/[;,]/)[0]?.trim() ?? '';
-  return (head || trimmed).toLowerCase();
+
+  return (stripped + text.slice(segmentStart)).toLowerCase().split(/[;,]/)
+    .map(gloss => gloss.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+/** Returns the first gloss used to group senses, keeping the display text intact. */
+export function leadingGloss(text: string): string {
+  return comparisonGlosses(text)[0] ?? text.trim().toLowerCase();
 }
 
 /**
@@ -94,7 +99,11 @@ export function selectWiktionaryCandidates(
   limit = MAX_WIKTIONARY_SENSES
 ): RetranslateCandidate[] {
   const seenFull = new Set(existingFullTexts.map(text => text.trim().toLowerCase()).filter(Boolean));
-  const uniqueSenses: RetranslateCandidate[] = [];
+  const knownGlosses = new Set(deprioritizedTexts.flatMap(comparisonGlosses));
+  const seenGlosses = new Set<string>();
+  const distinct: RetranslateCandidate[] = [];
+  const familiar: RetranslateCandidate[] = [];
+  const repeated: RetranslateCandidate[] = [];
 
   for (const entry of entries ?? []) {
     for (const raw of entry.senses ?? []) {
@@ -103,49 +112,20 @@ export function selectWiktionaryCandidates(
       const key = text.toLowerCase();
       if (seenFull.has(key)) continue;
       seenFull.add(key);
-      uniqueSenses.push({ text, source: 'Wiktionary' });
+      const gloss = leadingGloss(text);
+      const candidate = { text, source: 'Wiktionary' };
+      if (seenGlosses.has(gloss)) {
+        repeated.push(candidate);
+      } else if (knownGlosses.has(gloss)) {
+        familiar.push(candidate);
+      } else {
+        distinct.push(candidate);
+      }
+      seenGlosses.add(gloss);
     }
   }
 
-  const deprioritizedHeads = new Set<string>();
-  for (const text of deprioritizedTexts) {
-    for (const part of text.split(/[;,]/)) {
-      const head = leadingGloss(part);
-      if (head) deprioritizedHeads.add(head);
-    }
-  }
-
-  const picked: RetranslateCandidate[] = [];
-  const pickedSet = new Set<RetranslateCandidate>();
-  const usedHeads = new Set<string>();
-
-  for (const item of uniqueSenses) {
-    if (picked.length >= limit) break;
-    const head = leadingGloss(item.text);
-    if (usedHeads.has(head) || deprioritizedHeads.has(head)) continue;
-    picked.push(item);
-    pickedSet.add(item);
-    usedHeads.add(head);
-  }
-
-  for (const item of uniqueSenses) {
-    if (picked.length >= limit) break;
-    if (pickedSet.has(item)) continue;
-    const head = leadingGloss(item.text);
-    if (usedHeads.has(head)) continue;
-    picked.push(item);
-    pickedSet.add(item);
-    usedHeads.add(head);
-  }
-
-  for (const item of uniqueSenses) {
-    if (picked.length >= limit) break;
-    if (pickedSet.has(item)) continue;
-    picked.push(item);
-    pickedSet.add(item);
-  }
-
-  return picked;
+  return [...distinct, ...familiar, ...repeated].slice(0, Math.max(0, limit));
 }
 
 function mergeCandidates(existing: RetranslateCandidate[], additions: RetranslateCandidate[]): RetranslateCandidate[] {
@@ -170,6 +150,7 @@ export default function SrsRetranslateTray({
   targetLanguageCode,
   wordTranslationProvider,
   sentenceContext,
+  savesImmediately = false,
   busy = false,
   error = null,
   onReplace,
@@ -340,9 +321,10 @@ export default function SrsRetranslateTray({
         <>
           {candidates.length > 0 ? (
             <div className="d-flex flex-column gap-1">
+              {savesImmediately && (
+                <p className="small text-muted mb-1">Choosing a suggestion here immediately updates the term’s saved translation.</p>
+              )}
               {candidates.map(candidate => {
-                const displayText = truncateCandidate(candidate.text, candidate.source === 'Wiktionary'
-                  ? MAX_CANDIDATE_LENGTH : MAX_PRIMARY_CANDIDATE_LENGTH);
                 const isCurrent = trimmedCurrent.length > 0
                   && candidate.text.toLowerCase() === trimmedCurrent.toLowerCase();
                 const combined = trimmedCurrent.length > 0
@@ -351,7 +333,7 @@ export default function SrsRetranslateTray({
                 return (
                   <div key={candidate.text.toLowerCase()} className="srs-retranslate-row">
                     <div className="srs-retranslate-text">
-                      <span dir="auto" title={displayText === candidate.text ? undefined : candidate.text}>{displayText}</span>
+                      <span dir="auto">{candidate.text}</span>
                       <span className="srs-retranslate-source ms-2">{candidate.source}</span>
                     </div>
                     <div className="d-flex align-items-center gap-1 flex-shrink-0">
@@ -365,7 +347,7 @@ export default function SrsRetranslateTray({
                             disabled={busy}
                             onClick={() => onReplace(candidate.text)}
                           >
-                            Use
+                            {trimmedCurrent ? 'Replace' : 'Use'}
                           </button>
                           {combined && (
                             <button

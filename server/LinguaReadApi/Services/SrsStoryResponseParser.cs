@@ -15,77 +15,140 @@ namespace LinguaReadApi.Controllers
 
         public static List<MicroContext> ParseMicroContexts(string rawResponse)
         {
-            var result = new List<MicroContext>();
-            if (string.IsNullOrWhiteSpace(rawResponse)) return result;
+            if (string.IsNullOrWhiteSpace(rawResponse)) return new List<MicroContext>();
 
-            var jsonText = ExtractJsonArray(rawResponse);
-            if (jsonText is null) return result;
-
-            try
+            foreach (var jsonText in ExtractJsonArrays(rawResponse))
             {
-                using var doc = JsonDocument.Parse(jsonText);
-                if (doc.RootElement.ValueKind != JsonValueKind.Array) return result;
-
-                foreach (var element in doc.RootElement.EnumerateArray())
+                var result = new List<MicroContext>();
+                try
                 {
-                    if (element.ValueKind != JsonValueKind.Object) continue;
-                    if (!element.TryGetProperty("term", out var termProp)) continue;
-                    if (!element.TryGetProperty("context", out var contextProp)) continue;
-                    if (termProp.ValueKind != JsonValueKind.String) continue;
-                    if (contextProp.ValueKind != JsonValueKind.String) continue;
+                    using var doc = JsonDocument.Parse(jsonText);
+                    if (doc.RootElement.ValueKind != JsonValueKind.Array) continue;
 
-                    var term = termProp.GetString()?.Trim() ?? "";
-                    var context = contextProp.GetString()?.Trim() ?? "";
-                    if (term.Length == 0 || context.Length == 0) continue;
-
-                    // usedForm is optional; default to the term when absent or empty.
-                    var usedForm = term;
-                    if (element.TryGetProperty("usedForm", out var usedFormProp)
-                        && usedFormProp.ValueKind == JsonValueKind.String)
+                    foreach (var element in doc.RootElement.EnumerateArray())
                     {
-                        var raw = usedFormProp.GetString()?.Trim() ?? "";
-                        if (raw.Length > 0) usedForm = raw;
+                        if (element.ValueKind != JsonValueKind.Object) continue;
+                        string? term = null;
+                        string? context = null;
+                        string? usedForm = null;
+                        foreach (var property in element.EnumerateObject())
+                        {
+                            switch (ReadPropertyName(property))
+                            {
+                                case "term": term = ReadString(property.Value)?.Trim(); break;
+                                case "context": context = ReadString(property.Value)?.Trim(); break;
+                                case "usedForm": usedForm = ReadString(property.Value)?.Trim(); break;
+                            }
+                        }
+                        if (string.IsNullOrEmpty(term) || string.IsNullOrEmpty(context)) continue;
+
+                        // Use the term when the optional used form is absent or not in the context.
+                        if (string.IsNullOrEmpty(usedForm) || context.IndexOf(usedForm, StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            usedForm = term;
+                        }
+
+                        result.Add(new MicroContext(term, context, usedForm));
                     }
 
-                    // Validate: usedForm must be a substring of context (case-insensitive).
-                    // If the model lied or hallucinated, drop back to the term and let the
-                    // frontend's substring search degrade gracefully.
-                    if (context.IndexOf(usedForm, StringComparison.OrdinalIgnoreCase) < 0)
-                    {
-                        usedForm = term;
-                    }
-
-                    result.Add(new MicroContext(term, context, usedForm));
+                    if (result.Count > 0) return result;
+                }
+                catch (JsonException)
+                {
+                    // Try the next balanced bracket span if commentary contained brackets.
                 }
             }
-            catch (JsonException)
-            {
-                return new List<MicroContext>();
-            }
 
-            return result;
+            return new List<MicroContext>();
         }
 
-        private static string? ExtractJsonArray(string raw)
+        internal static string? ReadString(JsonElement element)
         {
+            if (element.ValueKind != JsonValueKind.String) return null;
+            try
+            {
+                return element.GetString();
+            }
+            catch (InvalidOperationException)
+            {
+                // JSON can parse successfully while a string contains a lone surrogate escape.
+                return null;
+            }
+        }
+
+        internal static string? ReadPropertyName(JsonProperty property)
+        {
+            try
+            {
+                return property.Name;
+            }
+            catch (InvalidOperationException)
+            {
+                // Skip a property whose name contains a lone surrogate escape.
+                return null;
+            }
+        }
+
+        internal static IEnumerable<string> ExtractJsonArrays(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) yield break;
             var trimmed = raw.Trim();
 
-            // Strip ```json … ``` or ``` … ``` fence
-            if (trimmed.StartsWith("```"))
+            for (var start = 0; start < trimmed.Length; start++)
             {
-                var firstNewline = trimmed.IndexOf('\n');
-                if (firstNewline > 0) trimmed = trimmed[(firstNewline + 1)..];
-                var fenceEnd = trimmed.LastIndexOf("```", StringComparison.Ordinal);
-                if (fenceEnd >= 0) trimmed = trimmed[..fenceEnd];
-                trimmed = trimmed.Trim();
+                if (trimmed[start] != '[') continue;
+
+                var depth = 0;
+                var inString = false;
+                var escaped = false;
+                var matchedEnd = -1;
+
+                for (var i = start; i < trimmed.Length; i++)
+                {
+                    var ch = trimmed[i];
+                    if (inString)
+                    {
+                        if (escaped)
+                        {
+                            escaped = false;
+                        }
+                        else if (ch == '\\')
+                        {
+                            escaped = true;
+                        }
+                        else if (ch == '"')
+                        {
+                            inString = false;
+                        }
+                        continue;
+                    }
+
+                    if (ch == '"')
+                    {
+                        inString = true;
+                        continue;
+                    }
+
+                    if (ch == '[')
+                    {
+                        depth++;
+                    }
+                    else if (ch == ']')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            matchedEnd = i;
+                            break;
+                        }
+                    }
+                }
+
+                if (matchedEnd > start)
+                {
+                    yield return trimmed[start..(matchedEnd + 1)];
+                }
             }
-
-            // Find the outermost [ … ]
-            var start = trimmed.IndexOf('[');
-            var end = trimmed.LastIndexOf(']');
-            if (start < 0 || end <= start) return null;
-
-            return trimmed.Substring(start, end - start + 1);
         }
     }
 }

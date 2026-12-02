@@ -1,5 +1,6 @@
 import { fetchApi } from './client';
 import type { RequestBodyOf, ResponseOf } from '../fetchApi';
+import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 
 export type SrsCardExampleOptions = ResponseOf<'/api/Srs/cards/{cardId}/examples', 'get'>;
 export type SrsExampleSuggestion = ResponseOf<'/api/Srs/cards/{cardId}/examples/generate', 'post'>[number];
@@ -17,8 +18,24 @@ export const generateSrsCardExamples = (
     body: JSON.stringify(request),
   });
 
-export const saveSrsCardContent = (cardId: number, update: SrsCardContentUpdate) =>
-  fetchApi<SrsCardContent>(`/srs/cards/${cardId}/content`, {
+export const generateSrsCardTranslations = (
+  cardId: number,
+  request: RequestBodyOf<'/api/Srs/cards/{cardId}/translations/generate', 'post'> = {},
+  signal?: AbortSignal
+) =>
+  fetchApi<string[]>(`/srs/cards/${cardId}/translations/generate`, {
+    method: 'POST',
+    body: JSON.stringify(request),
+    signal,
+  });
+
+export const saveSrsCardContent = async (cardId: number, update: SrsCardContentUpdate) => {
+  const result = await fetchApi<SrsCardContent>(`/srs/cards/${cardId}/content`, {
     method: 'PUT',
     body: JSON.stringify(update),
   });
+  if (update.translation !== undefined) {
+    clearLanguageVocabularyCache();
+  }
+  return result;
+};

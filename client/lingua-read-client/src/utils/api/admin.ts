@@ -1,4 +1,5 @@
 import { API_URL, fetchApiDownload, ApiError, handleUnauthorized } from './client';
+import { clearOfflineCaches } from '../offline/cleanup';
 
 // Backup Database — triggers a download in the browser
 export const backupDatabase = async (): Promise<{ message: string }> => {
@@ -64,6 +65,7 @@ export const restoreDatabase = async (
       throw new ApiError(errorMessage, response.status);
     }
 
+    await clearOfflineCaches();
     return responseData;
   } catch (error) {
     console.error('[API Error] Failed to restore database:', error);

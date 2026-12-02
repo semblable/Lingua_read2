@@ -1,4 +1,6 @@
 using System;
+using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -49,17 +51,28 @@ namespace LinguaReadApi.Utilities
 
         public static long UtcTicksOrZero(DateTime? dt) => dt.HasValue ? ToUtc(dt.Value).Ticks : 0L;
 
-        public static int CountLengthUnits(string? value, bool countUnicodeScalars)
+        public static (long High, long Low) ComputeWordDigest(
+            int wordId,
+            int status,
+            bool hasTranslation,
+            string? term,
+            string? translation,
+            int? textWordId = null)
         {
-            if (string.IsNullOrEmpty(value))
-                return 0;
-            if (!countUnicodeScalars)
-                return value.Length;
-
-            var count = 0;
-            foreach (var _ in value.EnumerateRunes())
-                count++;
-            return count;
+            var safeTerm = term ?? string.Empty;
+            var safeTranslation = translation ?? string.Empty;
+            var payload = textWordId.HasValue
+                ? string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{textWordId.Value}:{wordId}:{status}:{(hasTranslation ? '1' : '0')}:{Encoding.UTF8.GetByteCount(safeTerm)}:{safeTerm}:{safeTranslation}")
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{wordId}:{status}:{(hasTranslation ? '1' : '0')}:{Encoding.UTF8.GetByteCount(safeTerm)}:{safeTerm}:{safeTranslation}");
+            Span<byte> hash = stackalloc byte[16];
+            MD5.HashData(Encoding.UTF8.GetBytes(payload), hash);
+            return (
+                BinaryPrimitives.ReadInt64BigEndian(hash[..8]),
+                BinaryPrimitives.ReadInt64BigEndian(hash[8..16]));
         }
 
         public static string UserScopeFingerprint(Guid userId) =>

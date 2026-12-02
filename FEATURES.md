@@ -74,5 +74,4 @@ LinguaRead supports a wide range of languages, each with its own settings manage
 
 ## Integrations
 
-*   **Weekly Discord Reports** — have LinguaRead post a weekly summary of your vocabulary and listening stats to a Discord channel via a webhook, on a day and hour you choose. Configure in [SETTINGS.md → Weekly Discord Reports](SETTINGS.md#3-weekly-discord-reports).
 *   **Hardcover** — sync completed books, shelf progress, and reviews to your [Hardcover.app](https://hardcover.app) account. Configure in [SETTINGS.md → Hardcover Integration](SETTINGS.md#4-hardcover-integration).

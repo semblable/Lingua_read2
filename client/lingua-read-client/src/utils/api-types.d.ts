@@ -3693,6 +3693,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Srs/cards/{cardId}/translations/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    cardId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsCardTranslationGenerationDto"];
+                    "text/json": components["schemas"]["SrsCardTranslationGenerationDto"];
+                    "application/*+json": components["schemas"]["SrsCardTranslationGenerationDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": string[];
+                        "application/json": string[];
+                        "text/json": string[];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/Srs/cards/{cardId}/content": {
         parameters: {
             query?: never;
@@ -4183,21 +4228,33 @@ export interface paths {
         put?: never;
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    timezoneOffsetMinutes?: number;
+                };
                 header?: never;
                 path: {
                     cardId: number;
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsSuspendRequestDto"];
+                    "text/json": components["schemas"]["SrsSuspendRequestDto"];
+                    "application/*+json": components["schemas"]["SrsSuspendRequestDto"];
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "text/plain": components["schemas"]["SrsSuspendResultDto"];
+                        "application/json": components["schemas"]["SrsSuspendResultDto"];
+                        "text/json": components["schemas"]["SrsSuspendResultDto"];
+                    };
                 };
             };
         };
@@ -4959,6 +5016,47 @@ export interface paths {
                 };
             };
         };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Texts/{id}/reader-vocabulary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    revision?: string;
+                };
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["WordDto"][];
+                        "application/json": components["schemas"]["WordDto"][];
+                        "text/json": components["schemas"]["WordDto"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8172,6 +8270,9 @@ export interface components {
             /** Format: int32 */
             wordStatusAfter?: number | null;
         };
+        SrsCardTranslationGenerationDto: {
+            sentenceContext?: string | null;
+        };
         SrsDeckSettingsDto: {
             /** Format: date */
             studyDay?: string;
@@ -8688,6 +8789,16 @@ export interface components {
             /** Format: date-time */
             createdAt?: string;
             contentPreview?: string | null;
+        };
+        SrsSuspendRequestDto: {
+            replaceNew?: boolean;
+            status?: string | null;
+            onlyOneTarget?: boolean;
+            excludeCardIds?: number[] | null;
+        };
+        SrsSuspendResultDto: {
+            message?: string | null;
+            replacementCard?: components["schemas"]["SrsDueCardDto"];
         };
         SrsSuspendedCardDto: {
             /** Format: int32 */
@@ -9407,6 +9518,7 @@ export interface components {
             currentAudiobookTrackId?: number | null;
             /** Format: double */
             currentAudiobookPosition?: number | null;
+            discordReportsAvailable?: boolean;
             discordWeeklyReportEnabled?: boolean;
             hasDiscordWebhookUrl?: boolean;
             discordWeeklyReportDayOfWeek?: string | null;

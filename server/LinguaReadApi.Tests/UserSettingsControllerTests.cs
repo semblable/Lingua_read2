@@ -1,7 +1,9 @@
 using System.ComponentModel.DataAnnotations;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Security.Claims;
+using System.Text;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
@@ -1272,24 +1274,114 @@ public class UserSettingsControllerTests
         Assert.False(exhaustedAfterClear);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetUserSettings_ExposesDiscordReportsAvailableFlag(bool enabled)
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "u", Email = "u@test.com" });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId, discordReportsEnabled: enabled);
+
+        var result = await controller.GetUserSettings();
+
+        var dto = Assert.IsType<UserSettingsDto>(result.Value);
+        Assert.Equal(enabled, dto.DiscordReportsAvailable);
+    }
+
+    [Fact]
+    public async Task SendDiscordReport_WhenFeatureDisabled_ReturnsNotFound()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "u", Email = "u@test.com" });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId, discordReportsEnabled: false);
+
+        var result = await controller.SendDiscordReport();
+
+        Assert.IsType<NotFoundResult>(result);
+    }
+
+    [Fact]
+    public async Task SendDiscordReport_WhenFeatureEnabled_SendsReportAndReturnsOk()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "u", Email = "u@test.com" });
+        context.UserSettings.Add(new UserSettings
+        {
+            UserId = userId,
+            DiscordWebhookUrl = "https://discord.com/api/webhooks/123/abc"
+        });
+        await context.SaveChangesAsync();
+
+        var handler = new StubHttpMessageHandler();
+        var controller = CreateController(context, userId, discordReportsEnabled: true, httpHandler: handler);
+
+        var result = await controller.SendDiscordReport(period: "week");
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        var message = ok.Value?.GetType().GetProperty("message")?.GetValue(ok.Value) as string;
+        Assert.Equal("Report sent successfully.", message);
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Equal(HttpMethod.Post, handler.LastMethod);
+        Assert.Equal("https://discord.com/api/webhooks/123/abc", handler.LastRequestUri);
+        Assert.Equal("application/json", handler.LastMediaType);
+        Assert.False(string.IsNullOrWhiteSpace(handler.LastBody));
+    }
+
     private static UserSettingsController CreateController(
         AppDbContext context,
         Guid userId,
-        HardcoverRateLimiter? hardcoverRateLimiter = null)
+        HardcoverRateLimiter? hardcoverRateLimiter = null,
+        bool discordReportsEnabled = false,
+        HttpMessageHandler? httpHandler = null)
     {
         var discord = new DiscordReportService(
             context,
-            new MinimalHttpClientFactory(),
-            NullLogger<DiscordReportService>.Instance,
-            new StubDatabaseAdminService());
+            httpHandler != null ? new StubHttpClientFactory(httpHandler) : new MinimalHttpClientFactory(),
+            NullLogger<DiscordReportService>.Instance);
 
         return new UserSettingsController(
             context,
             discord,
-            hardcoverRateLimiter)
+            hardcoverRateLimiter,
+            Microsoft.Extensions.Options.Options.Create(new DiscordReportOptions { Enabled = discordReportsEnabled }))
         {
             ControllerContext = BuildControllerContext(userId)
         };
+    }
+
+    private sealed class StubHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+        public HttpMethod? LastMethod { get; private set; }
+        public string? LastRequestUri { get; private set; }
+        public string? LastMediaType { get; private set; }
+        public string? LastBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            LastMethod = request.Method;
+            LastRequestUri = request.RequestUri?.ToString();
+            LastMediaType = request.Content?.Headers.ContentType?.MediaType;
+            LastBody = request.Content != null ? await request.Content.ReadAsStringAsync(cancellationToken) : null;
+            return new HttpResponseMessage(HttpStatusCode.NoContent)
+            {
+                Content = new StringContent(string.Empty, Encoding.UTF8, "application/json")
+            };
+        }
     }
 
     private static ControllerContext BuildControllerContext(Guid userId)
@@ -1318,18 +1410,12 @@ public class UserSettingsControllerTests
     private sealed class MinimalHttpClientFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) =>
-            new HttpClient(new HttpClientHandler(), disposeHandler: true);
-    }
+            new(new ThrowingHttpMessageHandler(), disposeHandler: true);
 
-    private sealed class StubDatabaseAdminService : IDatabaseAdminService
-    {
-        public Task<string?> BackupDatabaseAsync()
+        private sealed class ThrowingHttpMessageHandler : HttpMessageHandler
         {
-            var tempFile = Path.GetTempFileName();
-            File.WriteAllText(tempFile, "test-backup");
-            return Task.FromResult<string?>(tempFile);
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+                throw new InvalidOperationException($"Unexpected outbound HTTP call in unit test to {request.RequestUri}.");
         }
-
-        public Task<bool> RestoreDatabaseAsync(Stream backupStream) => Task.FromResult(true);
     }
 }

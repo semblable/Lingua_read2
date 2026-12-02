@@ -4,23 +4,30 @@ import { ensureLoginSucceeded, type AuthUser } from './api/auth';
 import { clearOfflineState } from './offline/cleanup';
 import storage, { LAST_AUTH_USER_KEY } from './storage';
 
-function normalizeAuthUserId(value: unknown): string | null {
-  if (typeof value === 'string' && value.length > 0) return value;
+export function normalizeAuthUserId(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return null;
 }
 
-async function syncAuthenticatedUserScope(
+export async function syncAuthenticatedUserScope(
   nextUserId: unknown,
   currentUserId: unknown
-): Promise<void> {
+): Promise<boolean> {
   const normalizedNext = normalizeAuthUserId(nextUserId);
-  if (!normalizedNext) return;
-  const previousUserId = normalizeAuthUserId(currentUserId) ?? storage.getItem(LAST_AUTH_USER_KEY);
+  if (!normalizedNext) return false;
+  const previousUserId =
+    normalizeAuthUserId(currentUserId) ?? normalizeAuthUserId(storage.getItem(LAST_AUTH_USER_KEY));
+  let userChanged = false;
   if (previousUserId && previousUserId !== normalizedNext) {
     await clearOfflineState();
+    userChanged = true;
   }
   storage.setItem(LAST_AUTH_USER_KEY, normalizedNext);
+  return userChanged;
 }
 
 // --- Auth Store ---

@@ -523,4 +523,375 @@ public class SrsFsrsControllerTests
         Assert.IsType<BadRequestObjectResult>(await controller.UnsuspendCard(ignoredId));
         Assert.True(Reload(context, ignoredId).IsSuspended);
     }
+
+    [Fact]
+    public async Task Suspend_WithNoBody_SuspendsWithoutReplacement()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1));
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        AddCard(context, NewCard(userId, 2));
+        var controller = CreateController(context, userId);
+
+        var result = Unwrap(await controller.SuspendCard(card1Id));
+
+        Assert.True(Reload(context, card1Id).IsSuspended);
+        Assert.Equal(SrsSuspendReasons.Manual, Reload(context, card1Id).SuspendReason);
+        Assert.Null(result.ReplacementCard);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_ReturnsNextEligibleNewCardInSameLanguage()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1), (3, "casa", 1));
+        context.Languages.Add(new Language { LanguageId = 2, Name = "French", Code = "fr" });
+        context.Words.Add(new Word { WordId = 4, UserId = userId, LanguageId = 2, Term = "chat", Status = 1 });
+        var settings = context.UserSettings.Single(s => s.UserId == userId);
+        settings.SrsNewCardOrder = SrsQueuePolicy.NewCardOrder.Oldest;
+        context.SaveChanges();
+
+        var card1 = NewCard(userId, 1);
+        card1.CreatedAt = DateTime.UtcNow.AddDays(-5);
+        var card2 = NewCard(userId, 2);
+        card2.CreatedAt = DateTime.UtcNow.AddDays(-4);
+        var card3 = NewCard(userId, 3);
+        card3.CreatedAt = DateTime.UtcNow.AddDays(-3);
+        var frenchCard = NewCard(userId, 4);
+        frenchCard.CreatedAt = DateTime.UtcNow.AddDays(-10);
+
+        var card1Id = AddCard(context, card1);
+        var card2Id = AddCard(context, card2);
+        var card3Id = AddCard(context, card3);
+        AddCard(context, frenchCard);
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto
+        {
+            ReplaceNew = true,
+            ExcludeCardIds = new List<int> { card2Id }
+        }));
+
+        Assert.True(Reload(context, card1Id).IsSuspended);
+        Assert.NotNull(result.ReplacementCard);
+        Assert.Equal(card3Id, result.ReplacementCard!.SrsCardReviewId);
+        Assert.Equal("casa", result.ReplacementCard.Term);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_ReturnsNullWhenQueuedNewCardsFillBudget()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1), (3, "casa", 1));
+        var settings = context.UserSettings.Single(s => s.UserId == userId);
+        settings.SrsMaxNewCards = 1;
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        var card2Id = AddCard(context, NewCard(userId, 2));
+        AddCard(context, NewCard(userId, 3));
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto
+        {
+            ReplaceNew = true,
+            ExcludeCardIds = new List<int> { card2Id }
+        }));
+
+        Assert.True(Reload(context, card1Id).IsSuspended);
+        Assert.Null(result.ReplacementCard);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_RespectsStatusAndOnlyOneTargetFilters()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context,
+            (1, "gato", 1),
+            (2, "lobo", 4),
+            (3, "oso", 2),
+            (4, "perro", 2),
+            (5, "el", 5),
+            (6, "duerme", 5));
+        context.SrsPhrases.AddRange(
+            new SrsPhrase { WordId = 2, UserId = userId, Sentence = "El lobo duerme.", CreatedAt = DateTime.UtcNow },
+            new SrsPhrase { WordId = 3, UserId = userId, Sentence = "El oso corre.", CreatedAt = DateTime.UtcNow },
+            new SrsPhrase { WordId = 4, UserId = userId, Sentence = "El perro duerme.", CreatedAt = DateTime.UtcNow });
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        AddCard(context, NewCard(userId, 2)); // wrong status (4)
+        AddCard(context, NewCard(userId, 3)); // 2 unknown words ("oso" + "corre")
+        var card4Id = AddCard(context, NewCard(userId, 4)); // status 2 and 1T ("perro")
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto
+        {
+            ReplaceNew = true,
+            Status = "1,2",
+            OnlyOneTarget = true
+        }));
+
+        Assert.True(Reload(context, card1Id).IsSuspended);
+        Assert.NotNull(result.ReplacementCard);
+        Assert.Equal(card4Id, result.ReplacementCard!.SrsCardReviewId);
+        Assert.Equal("perro", result.ReplacementCard.Term);
+        Assert.Equal(1, result.ReplacementCard.UnknownWordsInPhrase);
+    }
+
+    [Fact]
+    public async Task Suspend_OnlyOneTargetSearchContinuesPastTheFirstBatch()
+    {
+        using var context = CreateContext();
+        const int replacementWordId = 202;
+        var words = Enumerable.Range(1, 200).Select(id => (id, $"palabra{id}", 1))
+            .Concat([(201, "gato", 1), (replacementWordId, "perro", 1), (203, "duerme", 5)]).ToArray();
+        var userId = SeedUser(context, words);
+        context.UserSettings.Single().SrsNewCardOrder = SrsQueuePolicy.NewCardOrder.Oldest;
+        var now = DateTime.UtcNow;
+        var cards = Enumerable.Range(1, replacementWordId).Select(id => NewCard(userId, id)).ToList();
+        cards.ForEach(card => card.CreatedAt = now.AddDays(card.WordId - 300));
+        context.SrsCardReviews.AddRange(cards);
+        context.SrsPhrases.AddRange(Enumerable.Range(1, 200).Select(id => new SrsPhrase
+        {
+            UserId = userId, WordId = id, Sentence = $"palabra{id} corre", CreatedAt = now
+        }));
+        context.SrsPhrases.Add(new SrsPhrase { UserId = userId, WordId = replacementWordId, Sentence = "perro duerme", CreatedAt = now });
+        context.SaveChanges();
+
+        var result = Unwrap(await CreateController(context, userId).SuspendCard(cards[200].SrsCardReviewId,
+            new SrsSuspendRequestDto { ReplaceNew = true, OnlyOneTarget = true }));
+
+        Assert.Equal(cards[201].SrsCardReviewId, result.ReplacementCard?.SrsCardReviewId);
+    }
+
+    [Fact]
+    public async Task Suspend_ReviewOrLearningCardWithReplaceNew_DoesNotReplace()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 2), (2, "perro", 2), (3, "casa", 1));
+        var reviewId = AddCard(context, ReviewCard(userId, 1));
+        var learningCard = NewCard(userId, 2);
+        learningCard.IsLearning = true;
+        learningCard.LastReviewedAt = DateTime.UtcNow.AddMinutes(-5);
+        var learningId = AddCard(context, learningCard);
+        AddCard(context, NewCard(userId, 3));
+
+        var controller = CreateController(context, userId);
+
+        var reviewResult = Unwrap(await controller.SuspendCard(reviewId, new SrsSuspendRequestDto { ReplaceNew = true }));
+        Assert.True(Reload(context, reviewId).IsSuspended);
+        Assert.Null(reviewResult.ReplacementCard);
+
+        var learningResult = Unwrap(await controller.SuspendCard(learningId, new SrsSuspendRequestDto { ReplaceNew = true }));
+        Assert.True(Reload(context, learningId).IsSuspended);
+        Assert.Null(learningResult.ReplacementCard);
+    }
+
+    [Fact]
+    public async Task Suspend_AlreadySuspendedNewCardWithReplaceNew_DoesNotReplace()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1));
+        var suspendedNew = NewCard(userId, 1);
+        suspendedNew.IsSuspended = true;
+        suspendedNew.SuspendReason = SrsSuspendReasons.Manual;
+        var card1Id = AddCard(context, suspendedNew);
+        AddCard(context, NewCard(userId, 2));
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto { ReplaceNew = true }));
+
+        Assert.True(Reload(context, card1Id).IsSuspended);
+        Assert.Null(result.ReplacementCard);
+    }
+
+    [Fact]
+    public async Task Suspend_AnotherUsersCard_ReturnsNotFound()
+    {
+        using var context = CreateContext();
+        var ownerId = SeedUser(context, (1, "gato", 1));
+        var cardId = AddCard(context, NewCard(ownerId, 1));
+        var otherUserId = Guid.NewGuid();
+
+        var controller = CreateController(context, otherUserId);
+        var actionResult = await controller.SuspendCard(cardId, new SrsSuspendRequestDto { ReplaceNew = true });
+
+        Assert.IsType<NotFoundResult>(actionResult.Result);
+        Assert.False(Reload(context, cardId).IsSuspended);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_UsesRecentFrequentTextWordsOrder()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "raro", 1), (3, "frecuente", 1));
+        var text = new Text
+        {
+            TextId = 1,
+            UserId = userId,
+            LanguageId = 1,
+            Title = "Story",
+            Content = "frecuente",
+            LastAccessedAt = DateTime.UtcNow.AddDays(-1),
+            CreatedAt = DateTime.UtcNow.AddDays(-2)
+        };
+        context.Texts.Add(text);
+        context.TextWords.AddRange(
+            new TextWord { TextId = 1, WordId = 2, OccurrenceCount = 1 },
+            new TextWord { TextId = 1, WordId = 3, OccurrenceCount = 12 });
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        AddCard(context, NewCard(userId, 2));
+        var frequentCardId = AddCard(context, NewCard(userId, 3));
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto { ReplaceNew = true }));
+
+        Assert.NotNull(result.ReplacementCard);
+        Assert.Equal(frequentCardId, result.ReplacementCard!.SrsCardReviewId);
+        Assert.Equal("frecuente", result.ReplacementCard.Term);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_FindsOneTargetPast40NonOneTargetCandidates()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "el", 5), (3, "duerme", 5));
+        var settings = context.UserSettings.Single(s => s.UserId == userId);
+        settings.SrsNewCardOrder = SrsQueuePolicy.NewCardOrder.Oldest;
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+
+        // 45 non-1T new cards ordered before the 1T match
+        for (int i = 0; i < 45; i++)
+        {
+            int wordId = 100 + i;
+            string term = $"multi{i}";
+            context.Words.Add(new Word { WordId = wordId, UserId = userId, LanguageId = 1, Term = term, Status = 1 });
+            context.SrsPhrases.Add(new SrsPhrase { WordId = wordId, UserId = userId, Sentence = $"El {term} desconocido.", CreatedAt = DateTime.UtcNow });
+            var c = NewCard(userId, wordId);
+            c.CreatedAt = DateTime.UtcNow.AddDays(-100 + i);
+            context.SrsCardReviews.Add(c);
+        }
+
+        const int targetWordId = 200;
+        context.Words.Add(new Word { WordId = targetWordId, UserId = userId, LanguageId = 1, Term = "perro", Status = 1 });
+        context.SrsPhrases.Add(new SrsPhrase { WordId = targetWordId, UserId = userId, Sentence = "El perro duerme.", CreatedAt = DateTime.UtcNow });
+        var targetCard = NewCard(userId, targetWordId);
+        targetCard.CreatedAt = DateTime.UtcNow.AddDays(-10);
+        context.SrsCardReviews.Add(targetCard);
+        context.SaveChanges();
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto
+        {
+            ReplaceNew = true,
+            OnlyOneTarget = true
+        }));
+
+        Assert.NotNull(result.ReplacementCard);
+        Assert.Equal("perro", result.ReplacementCard!.Term);
+        Assert.Equal(1, result.ReplacementCard.UnknownWordsInPhrase);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_ReturnsNullWhenMaxNewIsZero()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1));
+        var settings = context.UserSettings.Single(s => s.UserId == userId);
+        settings.SrsMaxNewCards = 0;
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        AddCard(context, NewCard(userId, 2));
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto { ReplaceNew = true }));
+
+        Assert.True(Reload(context, card1Id).IsSuspended);
+        Assert.Null(result.ReplacementCard);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_ReturnsNullWhenReviewLimitPausesNewCards()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1), (3, "casa", 2));
+        var settings = context.UserSettings.Single(s => s.UserId == userId);
+        settings.SrsMaxNewCards = 10;
+        settings.SrsMaxReviews = 1;
+        settings.SrsNewCardsIgnoreReviewLimit = false;
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        AddCard(context, NewCard(userId, 2));
+        AddCard(context, ReviewCard(userId, 3));
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto { ReplaceNew = true }));
+
+        Assert.True(Reload(context, card1Id).IsSuspended);
+        Assert.Null(result.ReplacementCard);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_PopulatesClozeSentenceWhenClozeEnabled()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1));
+        var settings = context.UserSettings.Single(s => s.UserId == userId);
+        settings.SrsCardType = "cloze";
+        context.SrsPhrases.Add(new SrsPhrase
+        {
+            WordId = 2,
+            UserId = userId,
+            Sentence = "El perro corre.",
+            CreatedAt = DateTime.UtcNow
+        });
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        var card2Id = AddCard(context, NewCard(userId, 2));
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto { ReplaceNew = true }));
+
+        Assert.NotNull(result.ReplacementCard);
+        Assert.Equal(card2Id, result.ReplacementCard!.SrsCardReviewId);
+        Assert.Equal("El ___ corre.", result.ReplacementCard.ClozeSentence);
+    }
+
+    [Fact]
+    public async Task Suspend_NewCardWithReplaceNew_IgnoresDuplicateNonNewAndOtherUserExcludesAndDedupesStatus()
+    {
+        using var context = CreateContext();
+        var userId = SeedUser(context, (1, "gato", 1), (2, "perro", 1), (3, "casa", 2));
+        var otherUserId = Guid.NewGuid();
+        context.Words.Add(new Word { WordId = 99, UserId = otherUserId, LanguageId = 1, Term = "libro", Status = 1 });
+        context.UserSettings.Add(new UserSettings { UserId = otherUserId });
+        context.SaveChanges();
+
+        var card1Id = AddCard(context, NewCard(userId, 1));
+        var targetCardId = AddCard(context, NewCard(userId, 2));
+        var learningCard = NewCard(userId, 3);
+        learningCard.IsLearning = true;
+        var learningCardId = AddCard(context, learningCard);
+        var otherUserCardId = AddCard(context, NewCard(otherUserId, 99));
+
+        var controller = CreateController(context, userId);
+        var result = Unwrap(await controller.SuspendCard(card1Id, new SrsSuspendRequestDto
+        {
+            ReplaceNew = true,
+            Status = "1,1,1",
+            ExcludeCardIds = new List<int> { card1Id, learningCardId, learningCardId, otherUserCardId }
+        }));
+
+        Assert.NotNull(result.ReplacementCard);
+        Assert.Equal(targetCardId, result.ReplacementCard!.SrsCardReviewId);
+        Assert.Equal("perro", result.ReplacementCard.Term);
+    }
 }

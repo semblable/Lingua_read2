@@ -63,6 +63,7 @@ export type Settings = {
   showDesktopLessonControls: boolean;
   lineSpacing: number;
   paragraphSpacing: number;
+  discordReportsAvailable: boolean;
   discordWeeklyReportEnabled: boolean;
   // Write-only secret: server returns only whether a webhook is configured, never the URL.
   hasDiscordWebhookUrl: boolean;
@@ -160,6 +161,7 @@ const defaultSettings: Settings = {
   autoMoveFinishedLessons: false,
   showProgressStats: true,
   showDesktopLessonControls: true,
+  discordReportsAvailable: false,
   discordWeeklyReportEnabled: false,
   hasDiscordWebhookUrl: false,
   discordWeeklyReportDayOfWeek: 'Monday',
@@ -283,6 +285,8 @@ export const mergeSettings = (
       d.showDesktopLessonControls ?? base.showDesktopLessonControls,
     lineSpacing: d.lineSpacing || base.lineSpacing,
     paragraphSpacing: d.paragraphSpacing || base.paragraphSpacing,
+    discordReportsAvailable:
+      d.discordReportsAvailable ?? base.discordReportsAvailable,
     discordWeeklyReportEnabled:
       d.discordWeeklyReportEnabled ?? base.discordWeeklyReportEnabled,
     hasDiscordWebhookUrl: d.hasDiscordWebhookUrl ?? base.hasDiscordWebhookUrl,

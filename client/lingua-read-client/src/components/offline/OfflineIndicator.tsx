@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Form, Modal } from 'react-bootstrap';
-import { authLogin, ensureLoginSucceeded, LoginError } from '../../utils/api/auth';
+import { authLogin, authStatus, ensureLoginSucceeded, LoginError } from '../../utils/api/auth';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { WORD_STATUS_LABELS, type WordStatus } from '../../types/wordStatus';
 import { drain, pending, listWordConflicts, resolveWordConflict, type SyncHandlers, type WordConflict } from '../../utils/offline/syncQueue';
 import { notifyOfflineEvent, offlineSessionRevision, subscribeOfflineEvent } from '../../utils/offline/events';
+import { clearLanguageVocabularyCache } from '../../utils/readerLanguageVocabularyCache';
+import { normalizeAuthUserId, syncAuthenticatedUserScope, useAuthStore } from '../../utils/store';
 
 interface OfflineIndicatorProps {
   /**
@@ -39,6 +41,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   const retryDelay = useRef(1000);
   const nextAttemptAt = useRef(0);
   const authRequiredRef = useRef(false);
+  const signingInRef = useRef(false);
   useEffect(() => {
     const stopRequired = subscribeOfflineEvent('auth-required', () => {
       if (authRequiredRef.current) return;
@@ -54,6 +57,15 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       setShowLogin(false);
     });
     const stopSession = subscribeOfflineEvent('session-ended', () => {
+      authRequiredRef.current = false;
+      setAuthRequired(false);
+      setPassword('');
+      setLoginError('');
+      setRecoveryAvailable(false);
+      setRecoveryToken('');
+      setShowLogin(false);
+      setPendingCount(0);
+      setConflictError('');
       setWordConflicts([]);
       setShowWordConflicts(false);
     });
@@ -75,10 +87,13 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   }, []);
 
   const handleDrainNow = useCallback(async () => {
-    if (draining || Date.now() < nextAttemptAt.current) return;
+    if (draining || authRequiredRef.current || signingInRef.current || Date.now() < nextAttemptAt.current) return;
     setDraining(true);
     try {
       const result = await drain(handlers);
+      if (result?.succeeded && result.succeeded > 0) {
+        clearLanguageVocabularyCache();
+      }
       if (result.authRequired) {
         authRequiredRef.current = true;
         setAuthRequired(true);
@@ -113,25 +128,51 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
 
   const signIn = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (signingInRef.current) return;
+    signingInRef.current = true;
     setSigningIn(true);
     setLoginError('');
     try {
       const token = recoveryToken.trim();
       const response = await (token ? authLogin(password, token) : authLogin(password));
       await ensureLoginSucceeded(response, 'Sign in failed.');
+      const status = await authStatus();
+      const nextUserId = normalizeAuthUserId(status?.user?.id);
+      if (status?.authenticated !== true || !nextUserId) {
+        throw new Error('Sign in failed.');
+      }
+      const userChanged = await syncAuthenticatedUserScope(nextUserId, useAuthStore.getState().user?.id);
+      useAuthStore.setState({
+        isAuthenticated: true,
+        user: status.user || null,
+        needsSetup: false,
+        localMode: status.localMode ?? false,
+        logoutWarning: null,
+      });
       setPassword('');
-      notifyOfflineEvent('auth-restored');
+      authRequiredRef.current = false;
+      signingInRef.current = false;
       setAuthRequired(false);
+      setRecoveryAvailable(false);
+      setRecoveryToken('');
       setShowLogin(false);
       nextAttemptAt.current = 0;
-      await handleDrainNow();
+      if (!userChanged) {
+        notifyOfflineEvent('auth-restored');
+        await handleDrainNow();
+      } else {
+        await refreshCount();
+      }
     } catch (error) {
       if (error instanceof LoginError && error.recoveryAvailable !== undefined) {
         setRecoveryAvailable(error.recoveryAvailable);
         if (!error.recoveryAvailable) setRecoveryToken('');
       }
       setLoginError(error instanceof Error ? error.message : 'Sign in failed.');
-    } finally { setSigningIn(false); }
+    } finally {
+      signingInRef.current = false;
+      setSigningIn(false);
+    }
   };
 
   // Periodically re-read the queue count so mutations enqueued from other

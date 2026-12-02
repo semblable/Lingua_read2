@@ -257,17 +257,15 @@ namespace LinguaReadApi.Controllers
             string ifNoneMatch,
             CancellationToken cancellationToken)
         {
-            var countUnicodeScalars = _context.Database.IsNpgsql();
             var checkConditional = ConditionalRequestHelper.MightMatchIfNoneMatchPrefix(ifNoneMatch, etagPrefix);
+            var usePostgresWatermarkFastPath = checkConditional && _context.Database.IsNpgsql();
 
-            // Only conditional candidates need a RepeatableRead snapshot across watermark + fallback row read.
-            await using var transaction = checkConditional && _context.Database.IsRelational()
-                ? await _context.Database.BeginTransactionAsync(
-                    _context.Database.IsNpgsql() ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable,
-                    cancellationToken)
+            // Only conditional Postgres requests need a RepeatableRead snapshot across watermark + fallback row read.
+            await using var transaction = usePostgresWatermarkFastPath
+                ? await _context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
                 : null;
 
-            if (checkConditional)
+            if (usePostgresWatermarkFastPath)
             {
                 var watermark = await ReadLanguageWordsWatermarkAsync(languageId, userId, cancellationToken);
                 var conditionalEtag = $"\"{etagPrefix}{watermark.ToFingerprint()}\"";
@@ -293,14 +291,20 @@ namespace LinguaReadApi.Controllers
                     Status = w.Status,
                     HasTranslation = w.Translation != null,
                     Translation = w.Translation != null ? w.Translation.Translation : "",
-                    CreatedAt = w.CreatedAt,
-                    LastEditedAt = w.LastEditedAt,
-                    LastStatusEditedAt = w.LastStatusEditedAt,
-                    LastTranslationEditedAt = w.LastTranslationEditedAt,
-                    TranslationCreatedAt = w.Translation != null ? (DateTime?)w.Translation.CreatedAt : null,
-                    TranslationUpdatedAt = w.Translation != null ? w.Translation.UpdatedAt : null
+                    CreatedAt = w.CreatedAt
                 })
                 .ToListAsync(cancellationToken);
+
+            var finalWatermark = ComputeLanguageWordsWatermark(rows);
+            var etag = $"\"{etagPrefix}{finalWatermark.ToFingerprint()}\"";
+
+            if (transaction != null)
+                await transaction.CommitAsync(cancellationToken);
+
+            if (checkConditional && !usePostgresWatermarkFastPath && ConditionalRequestHelper.MatchesIfNoneMatch(ifNoneMatch, etag))
+            {
+                return (null, etag, true);
+            }
 
             var words = rows.Select(row => new WordResponseDto
             {
@@ -312,12 +316,6 @@ namespace LinguaReadApi.Controllers
                 CreatedAt = row.CreatedAt
             }).ToList();
 
-            var finalWatermark = ComputeLanguageWordsWatermark(rows, countUnicodeScalars);
-            var etag = $"\"{etagPrefix}{finalWatermark.ToFingerprint()}\"";
-
-            if (transaction != null)
-                await transaction.CommitAsync(cancellationToken);
-
             return (words, etag, false);
         }
 
@@ -326,106 +324,64 @@ namespace LinguaReadApi.Controllers
             Guid userId,
             CancellationToken cancellationToken)
         {
-            // Explicit join keeps EF Core from emitting correlated scalar subqueries per aggregate.
-            var aggregate = await (
-                from word in _context.Words.AsNoTracking()
-                join translation in _context.WordTranslations.AsNoTracking()
-                    on word.WordId equals translation.WordId into translationGroup
-                from translation in translationGroup.DefaultIfEmpty()
-                where word.LanguageId == languageId && word.UserId == userId
-                group new { word, translation } by 1 into g
-                select new LanguageWordsAggregateRow
-                {
-                    Count = g.Count(),
-                    MaxWordId = g.Max(x => x.word.WordId),
-                    WordIdSum = g.Sum(x => (long)x.word.WordId),
-                    StatusSum = g.Sum(x => (long)x.word.Status),
-                    TermLengthSum = g.Sum(x => (long)x.word.Term.Length),
-                    TranslationCount = g.Sum(x => x.translation != null ? 1 : 0),
-                    TranslationLengthSum = g.Sum(x => x.translation != null ? (long)x.translation.Translation.Length : 0L),
-                    MaxCreatedAt = g.Max(x => (DateTime?)x.word.CreatedAt),
-                    MaxLastEdited = g.Max(x => x.word.LastEditedAt),
-                    MaxLastStatusEdited = g.Max(x => x.word.LastStatusEditedAt),
-                    MaxLastTranslationEdited = g.Max(x => x.word.LastTranslationEditedAt),
-                    MaxTranslationCreated = g.Max(x => x.translation != null ? (DateTime?)x.translation.CreatedAt : null),
-                    MaxTranslationUpdated = g.Max(x => x.translation != null ? x.translation.UpdatedAt : null)
-                })
-                .FirstOrDefaultAsync(cancellationToken);
+            var aggregate = (await _context.Database.SqlQuery<LanguageWordsAggregateRow>($"""
+                SELECT
+                    COUNT(*)::int AS "Count",
+                    COALESCE(BIT_XOR(('x' || substr(d.h, 1, 16))::bit(64)::bigint), 0::bigint) AS "DigestHigh",
+                    COALESCE(BIT_XOR(('x' || substr(d.h, 17, 16))::bit(64)::bigint), 0::bigint) AS "DigestLow",
+                    MAX(w."CreatedAt") AS "MaxCreatedAt"
+                FROM "Words" AS w
+                LEFT JOIN "WordTranslations" AS wt ON w."WordId" = wt."WordId"
+                CROSS JOIN LATERAL (
+                    SELECT md5(
+                        w."WordId"::text || ':' ||
+                        w."Status"::text || ':' ||
+                        CASE WHEN wt."WordId" IS NOT NULL THEN '1' ELSE '0' END || ':' ||
+                        octet_length(COALESCE(w."Term", ''))::text || ':' ||
+                        COALESCE(w."Term", '') || ':' ||
+                        COALESCE(wt."Translation", '')
+                    ) AS h
+                ) AS d
+                WHERE w."LanguageId" = {languageId} AND w."UserId" = {userId}
+                """).ToListAsync(cancellationToken)).FirstOrDefault();
 
-            if (aggregate == null)
+            if (aggregate == null || aggregate.Count == 0)
                 return LanguageWordsWatermark.Empty;
 
             return new LanguageWordsWatermark(
                 aggregate.Count,
-                aggregate.MaxWordId,
-                aggregate.WordIdSum,
-                aggregate.StatusSum,
-                aggregate.TermLengthSum,
-                aggregate.TranslationCount,
-                aggregate.TranslationLengthSum,
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxCreatedAt),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastEdited),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastStatusEdited),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxLastTranslationEdited),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxTranslationCreated),
-                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxTranslationUpdated));
+                aggregate.DigestHigh,
+                aggregate.DigestLow,
+                ConditionalRequestHelper.UtcTicksOrZero(aggregate.MaxCreatedAt));
         }
 
-        private static LanguageWordsWatermark ComputeLanguageWordsWatermark(IReadOnlyList<LanguageWordRow> rows, bool countUnicodeScalars)
+        private static LanguageWordsWatermark ComputeLanguageWordsWatermark(IReadOnlyList<LanguageWordRow> rows)
         {
             if (rows.Count == 0)
                 return LanguageWordsWatermark.Empty;
 
-            int maxWordId = int.MinValue;
-            long wordIdSum = 0;
-            long statusSum = 0;
-            long termLengthSum = 0;
-            int translationCount = 0;
-            long translationLengthSum = 0;
+            long digestHigh = 0;
+            long digestLow = 0;
             long maxCreatedAtTicks = 0;
-            long maxLastEditedTicks = 0;
-            long maxLastStatusEditedTicks = 0;
-            long maxLastTranslationEditedTicks = 0;
-            long maxTranslationCreatedTicks = 0;
-            long maxTranslationUpdatedTicks = 0;
 
             foreach (var row in rows)
             {
-                if (row.WordId > maxWordId)
-                    maxWordId = row.WordId;
-
-                wordIdSum += row.WordId;
-                statusSum += row.Status;
-                termLengthSum += ConditionalRequestHelper.CountLengthUnits(row.Term, countUnicodeScalars);
-
-                if (row.HasTranslation)
-                {
-                    translationCount++;
-                    translationLengthSum += ConditionalRequestHelper.CountLengthUnits(row.Translation, countUnicodeScalars);
-                }
-
+                var (high, low) = ConditionalRequestHelper.ComputeWordDigest(
+                    row.WordId,
+                    row.Status,
+                    row.HasTranslation,
+                    row.Term,
+                    row.HasTranslation ? row.Translation : string.Empty);
+                digestHigh ^= high;
+                digestLow ^= low;
                 maxCreatedAtTicks = Math.Max(maxCreatedAtTicks, ConditionalRequestHelper.UtcTicksOrZero(row.CreatedAt));
-                maxLastEditedTicks = Math.Max(maxLastEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastEditedAt));
-                maxLastStatusEditedTicks = Math.Max(maxLastStatusEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastStatusEditedAt));
-                maxLastTranslationEditedTicks = Math.Max(maxLastTranslationEditedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.LastTranslationEditedAt));
-                maxTranslationCreatedTicks = Math.Max(maxTranslationCreatedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.TranslationCreatedAt));
-                maxTranslationUpdatedTicks = Math.Max(maxTranslationUpdatedTicks, ConditionalRequestHelper.UtcTicksOrZero(row.TranslationUpdatedAt));
             }
 
             return new LanguageWordsWatermark(
                 rows.Count,
-                maxWordId,
-                wordIdSum,
-                statusSum,
-                termLengthSum,
-                translationCount,
-                translationLengthSum,
-                maxCreatedAtTicks,
-                maxLastEditedTicks,
-                maxLastStatusEditedTicks,
-                maxLastTranslationEditedTicks,
-                maxTranslationCreatedTicks,
-                maxTranslationUpdatedTicks);
+                digestHigh,
+                digestLow,
+                maxCreatedAtTicks);
         }
 
         private static string CanonicalSortKey(string? sortBy, bool skipSort)
@@ -453,26 +409,13 @@ namespace LinguaReadApi.Controllers
             _ => query.OrderBy(w => w.Term)
         };
 
-        internal readonly record struct LanguageWordsWatermark(
-            int Count,
-            int MaxWordId,
-            long WordIdSum,
-            long StatusSum,
-            long TermLengthSum,
-            int TranslationCount,
-            long TranslationLengthSum,
-            long MaxCreatedAtTicks,
-            long MaxLastEditedTicks,
-            long MaxLastStatusEditedTicks,
-            long MaxLastTranslationEditedTicks,
-            long MaxTranslationCreatedTicks,
-            long MaxTranslationUpdatedTicks)
+        internal readonly record struct LanguageWordsWatermark(int Count, long DigestHigh, long DigestLow, long MaxCreatedAtTicks)
         {
-            public static LanguageWordsWatermark Empty => new(0, 0, 0L, 0L, 0L, 0, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+            public static LanguageWordsWatermark Empty => new(0, 0L, 0L, 0L);
 
             public string ToFingerprint()
             {
-                var payload = $"{Count}\n{MaxWordId}\n{WordIdSum}\n{StatusSum}\n{TermLengthSum}\n{TranslationCount}\n{TranslationLengthSum}\n{MaxCreatedAtTicks}\n{MaxLastEditedTicks}\n{MaxLastStatusEditedTicks}\n{MaxLastTranslationEditedTicks}\n{MaxTranslationCreatedTicks}\n{MaxTranslationUpdatedTicks}";
+                var payload = $"v2\n{Count}\n{DigestHigh:x16}\n{DigestLow:x16}\n{MaxCreatedAtTicks}";
                 return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))[..16];
             }
         }
@@ -480,18 +423,9 @@ namespace LinguaReadApi.Controllers
         private sealed class LanguageWordsAggregateRow
         {
             public int Count { get; init; }
-            public int MaxWordId { get; init; }
-            public long WordIdSum { get; init; }
-            public long StatusSum { get; init; }
-            public long TermLengthSum { get; init; }
-            public int TranslationCount { get; init; }
-            public long TranslationLengthSum { get; init; }
+            public long DigestHigh { get; init; }
+            public long DigestLow { get; init; }
             public DateTime? MaxCreatedAt { get; init; }
-            public DateTime? MaxLastEdited { get; init; }
-            public DateTime? MaxLastStatusEdited { get; init; }
-            public DateTime? MaxLastTranslationEdited { get; init; }
-            public DateTime? MaxTranslationCreated { get; init; }
-            public DateTime? MaxTranslationUpdated { get; init; }
         }
 
         private sealed class LanguageWordRow
@@ -502,11 +436,6 @@ namespace LinguaReadApi.Controllers
             public bool HasTranslation { get; init; }
             public string Translation { get; init; } = string.Empty;
             public DateTime CreatedAt { get; init; }
-            public DateTime? LastEditedAt { get; init; }
-            public DateTime? LastStatusEditedAt { get; init; }
-            public DateTime? LastTranslationEditedAt { get; init; }
-            public DateTime? TranslationCreatedAt { get; init; }
-            public DateTime? TranslationUpdatedAt { get; init; }
         }
 
         // GET: api/words/language/5/paginated?page=1&pageSize=20&status=1,2,3&sortBy=term_asc

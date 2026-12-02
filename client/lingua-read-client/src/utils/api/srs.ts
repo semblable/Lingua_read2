@@ -5,6 +5,7 @@ import { newClientEventId } from '../offline/clientEventId';
 import { removePending } from '../offline/syncQueue';
 import { tzOffsetMinutes as tzOffset } from '../timezone';
 import type { SrsExampleSentenceDisplay } from './settings';
+import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 
 export type SrsDueCards = ResponseOf<'/api/Srs/due', 'get'>;
 export type SrsStats = ResponseOf<'/api/Srs/stats', 'get'>;
@@ -15,6 +16,9 @@ export type SrsStories = ResponseOf<'/api/Srs/stories', 'get'>;
 export type SrsPhrases = ResponseOf<'/api/Srs/phrases/{wordId}', 'get'>;
 export type SrsStoryGenerationResult = ResponseOf<'/api/Srs/story-generate', 'post'>;
 export type SrsReviewResult = ResponseOf<'/api/Srs/review', 'post'>;
+export type SrsSuspendResult = Omit<ResponseOf<'/api/Srs/suspend/{cardId}', 'post'>, 'replacementCard'> & {
+  replacementCard?: SrsDueCards[number] | null;
+};
 export type SrsSuspendedCards = ResponseOf<'/api/Srs/suspended', 'get'>;
 export type SrsDeckSettings = ResponseOf<'/api/Srs/decks/{languageId}/settings', 'get'>;
 export type SrsDeckSettingsUpdate = Omit<
@@ -88,6 +92,7 @@ export const submitSrsReview = async (
   if (response && typeof response === 'object' && 'offline' in response) {
     return { queued: true, clientEventId };
   }
+  clearLanguageVocabularyCache();
   return { queued: false, clientEventId, result: response as SrsReviewResult };
 };
 
@@ -140,10 +145,12 @@ export const updateSrsDeckSettings = (
 export const undoSrsReview = async (
   review: { srsReviewLogId: number } | { clientEventId: string }
 ): Promise<unknown> => {
-  return await fetchApi(srsUrl('undo'), {
+  const result = await fetchApi(srsUrl('undo'), {
     method: 'POST',
     body: JSON.stringify(review)
   });
+  clearLanguageVocabularyCache();
+  return result;
 };
 
 /** Drops a grade still waiting in the offline queue. Returns false if it already synced. */
@@ -164,8 +171,29 @@ export const getSrsForecast = async (
   return await fetchApi<SrsForecast>(srsUrl('forecast', params));
 };
 
-export const suspendSrsCard = async (cardId: number | string): Promise<unknown> => {
-  return await fetchApi(`/srs/suspend/${cardId}`, { method: 'POST' });
+export type SuspendSrsCardOptions = {
+  replaceNew?: boolean;
+  status?: Array<number | string>;
+  onlyOneTarget?: boolean;
+  excludeCardIds?: number[];
+};
+
+export const suspendSrsCard = async (
+  cardId: number | string,
+  options?: SuspendSrsCardOptions
+): Promise<SrsSuspendResult> => {
+  if (!options?.replaceNew) {
+    return await fetchApi<SrsSuspendResult>(`/srs/suspend/${cardId}`, { method: 'POST' });
+  }
+  return await fetchApi<SrsSuspendResult>(srsUrl(`suspend/${cardId}`), {
+    method: 'POST',
+    body: JSON.stringify({
+      replaceNew: true,
+      status: options.status?.length ? options.status.join(',') : undefined,
+      onlyOneTarget: options.onlyOneTarget ?? false,
+      excludeCardIds: options.excludeCardIds ?? [],
+    }),
+  });
 };
 
 export const unsuspendSrsCard = async (cardId: number | string): Promise<unknown> => {

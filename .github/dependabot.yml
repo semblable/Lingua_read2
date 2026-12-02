@@ -42,6 +42,17 @@ updates:
     target-branch: dev
     schedule:
       interval: monthly
+    ignore:
+      # Staying on .NET 10 LTS (EOL Nov 2028, same as .NET 11 STS).
+      # EF Core 11 targets net11.0 only, so Tools 11.x mismatches EF Core Design/Runtime 10.x.
+      - dependency-name: "Microsoft.EntityFrameworkCore.*"
+        update-types: ["version-update:semver-major"]
+      # Swashbuckle 11 upgrades to OpenAPI.NET v3.11 and must stay in lockstep with the CLI tool;
+      # stay on 10.x while on .NET 10 LTS.
+      - dependency-name: "Swashbuckle.AspNetCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "swashbuckle.aspnetcore.*"
+        update-types: ["version-update:semver-major"]
     groups:
       nuget-patch:
         update-types: ["patch"]
@@ -71,6 +82,13 @@ updates:
     target-branch: dev
     schedule:
       interval: monthly
+    ignore:
+      # Staying on .NET 10 LTS (supported until Nov 2028, same EOL as .NET 11 STS).
+      # Drop these when deliberately upgrading the backend to the next LTS (.NET 12).
+      - dependency-name: "*dotnet/sdk"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "*dotnet/aspnet"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: "/client/lingua-read-client"
     target-branch: dev

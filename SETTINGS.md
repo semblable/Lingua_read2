@@ -105,10 +105,10 @@ Adjust security bounds and Discord scheduler configurations.
 | :--- | :--- | :--- |
 | `HTTP_PORT` | `80` | Localhost-only nginx HTTP port in the base Compose stack. The production override uses its own 80/443 ports. |
 | `CORS_ALLOWED_ORIGINS` | *None* | Comma-separated origins allowed to call the API **cross-origin**. The app itself is served same-origin by nginx and needs no entry, so this normally stays blank (= deny cross-origin in production; dev always allows localhost). |
-| `DISCORD_WEEKLY_REPORT_DAY` | `Monday` | Day of the week for generating the background system reports (`Monday`, `Tuesday`, etc.). |
-| `DISCORD_WEEKLY_REPORT_HOUR_UTC` | `8` | UTC hour (0-23) to run the Discord background reporting task. |
+| `DISCORD_REPORTS_ENABLED` | `false` | Opt-in flag (`true`/`false`) that enables the in-app Discord Settings section, manual send endpoint, and background weekly report scheduler. |
 | `DISCORD_WEEKLY_REPORT_DRY_RUN` | `false` | If `true`, runs the background service without sending actual Discord HTTP calls. |
 | `DISCORD_WEEKLY_REPORT_POLL_MINUTES` | `30` | Interval in minutes for checking the scheduling queue. |
+| `DISCORD_ALLOWED_REPORT_RELAY_HOSTS` | *None* | Optional comma-separated allowlist of custom HTTPS report relay hostnames for `/webhook/report/...` endpoints; direct `discord.com` webhooks do not need to be listed. |
 | `HEALTHCHECK_URL` | *None* | **Optional.** healthchecks.io-style ping URL for the backup sidecar; `backup.sh` pings it on start/success/failure so silent backup failures raise an alert. |
 | `BACKUP_WEBHOOK_URL` | *None* | **Optional.** Discord/report webhook URL (`POST {"content": "..."}`) for the backup sidecar; `backup.sh`, staging's `refresh-from-prod.sh`, and the 5-minute `health-watch.sh` check ping it on backup failure, degraded log collection, stale production dump (>36 h), host disk/RAM pressure, external HTTPS/TLS issues, or stopped/unhealthy/OOM-killed containers (plus recovery). |
 | `EXTERNAL_HEALTH_URL` | *None* | **Optional (GitHub environment variable).** HTTPS URL (e.g. `https://projektgitops.forum/api/Health/ready`) probed every 5 minutes by `health-watch.sh` from a separate host (staging) to alert on external HTTP/TLS failure or certificate expiry (<14 days). |
@@ -194,7 +194,9 @@ Controls language parser, default behavior during clicks, and playback sync.
 ---
 
 ### 3. Weekly Discord Reports
-Allows the application to send automated weekly vocabulary and listening statistics summaries to a Discord channel.
+Allows the application to send automated weekly summaries of your reading, listening, vocabulary, SRS, and goal progress to a Discord channel.
+
+> **Note:** This section is hidden in Settings and disabled by default unless `DISCORD_REPORTS_ENABLED=true` is configured on the server.
 
 | Setting Field | Default Value | Allowed / Type | Description |
 | :--- | :---: | :--- | :--- |

@@ -1,14 +1,21 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Alert, Button, Form, Modal, Spinner } from 'react-bootstrap';
 import {
   generateSrsCardExamples, getSrsCardExamples, saveSrsCardContent,
   type SrsCardContent, type SrsCardContentUpdate, type SrsCardExampleOptions, type SrsExampleSuggestion,
 } from '../../utils/api/srsCardContent';
+import DictionaryLookup, { type ReaderDictionary } from '../reader/DictionaryLookup';
+import SrsRetranslateTray from './SrsRetranslateTray';
 
 type Props = {
   cardId: number;
   term: string;
   currentExampleId?: number;
+  sourceLanguageCode?: string;
+  targetLanguageCode?: string;
+  wordTranslationProvider?: string;
+  dictionaries?: readonly ReaderDictionary[] | null;
+  sentenceContext?: string;
   onClose: () => void;
   onSaved: (content: SrsCardContent) => void;
 };
@@ -22,11 +29,25 @@ const maxSentenceLength = 1000;
 
 const messageFrom = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
-export default function SrsCardEditor({ cardId, term, currentExampleId, onClose, onSaved }: Props) {
+export default function SrsCardEditor({
+  cardId,
+  term,
+  currentExampleId,
+  sourceLanguageCode,
+  targetLanguageCode = 'EN',
+  wordTranslationProvider,
+  dictionaries,
+  sentenceContext,
+  onClose,
+  onSaved,
+}: Props) {
   const titleId = useId();
   const formId = useId();
   const [options, setOptions] = useState<SrsCardExampleOptions | null>(null);
   const [translation, setTranslation] = useState('');
+  const [retranslateOpen, setRetranslateOpen] = useState(false);
+  const [retranslateManualContext, setRetranslateManualContext] = useState<string | undefined>(undefined);
+  const retranslateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [manualSentence, setManualSentence] = useState('');
   const [texts, setTexts] = useState<SrsExampleSuggestion[] | null>(null);
@@ -81,9 +102,32 @@ export default function SrsCardEditor({ cardId, term, currentExampleId, onClose,
     }
   };
 
+  useEffect(() => {
+    if (!retranslateOpen || saving) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setRetranslateOpen(false);
+        retranslateTriggerRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [retranslateOpen, saving]);
+
   const savedExampleId = options?.selectedExamplePhraseId ?? currentExampleId;
   const currentChoice = options?.exampleSentenceDisabled || savedExampleId == null
     ? 'none' : `saved-${savedExampleId}`;
+  const selectedSavedPhraseId = choice ? choice.example.phraseId : savedExampleId;
+  const activeSentenceContext = (choice?.value ?? currentChoice) === 'none'
+    ? undefined
+    : choice?.value === 'manual'
+      ? retranslateManualContext
+      : choice?.example.sentence
+        ?? options?.saved?.find(phrase => phrase.srsPhraseId === selectedSavedPhraseId)?.sentence
+        ?? (selectedSavedPhraseId === currentExampleId ? sentenceContext : undefined);
   const translationChanged = options != null && translation !== (options.translation ?? '');
   const canSave = !saving && options != null && (translationChanged || choice != null)
     && (choice?.value !== 'manual' || manualSentence.trim().length > 0);
@@ -121,11 +165,18 @@ export default function SrsCardEditor({ cardId, term, currentExampleId, onClose,
       label={label}
       checked={(choice?.value ?? currentChoice) === value}
       onChange={() => {
-        if (value === 'manual' && !manualSentence) {
-          const source = choice?.example.sentence ?? options?.saved?.find(
-            phrase => phrase.srsPhraseId === (choice?.example.phraseId ?? savedExampleId)
-          )?.sentence;
-          if (source && source.length <= maxSentenceLength) setManualSentence(source);
+        if (value === 'manual') {
+          let seed = manualSentence;
+          if (!seed) {
+            const source = choice?.example.sentence ?? options?.saved?.find(
+              phrase => phrase.srsPhraseId === (choice?.example.phraseId ?? savedExampleId)
+            )?.sentence;
+            if (source && source.length <= maxSentenceLength) {
+              setManualSentence(source);
+              seed = source;
+            }
+          }
+          setRetranslateManualContext(seed.trim() || undefined);
         }
         setChoice(value === currentChoice && value !== 'none' ? null : { value, example });
       }}
@@ -144,7 +195,7 @@ export default function SrsCardEditor({ cardId, term, currentExampleId, onClose,
     <Modal
       show
       onHide={saving ? undefined : onClose}
-      keyboard={!saving}
+      keyboard={!saving && !retranslateOpen}
       backdrop={saving ? 'static' : true}
       size="lg"
       scrollable
@@ -160,9 +211,52 @@ export default function SrsCardEditor({ cardId, term, currentExampleId, onClose,
           <Form id={formId} onSubmit={save}>
             <fieldset disabled={saving}>
               <Form.Group controlId={`${formId}-translation`} className="mb-4">
-                <Form.Label>Translation</Form.Label>
+                <div className="d-flex align-items-center justify-content-between gap-2 mb-1">
+                  <Form.Label className="mb-0">Translation</Form.Label>
+                  {Boolean(sourceLanguageCode?.trim() && term.trim()) && (
+                    <Button
+                      ref={retranslateTriggerRef}
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      className="p-0 srs-answer-tool-link"
+                      aria-expanded={retranslateOpen}
+                      onClick={() => {
+                        if (!retranslateOpen && choice?.value === 'manual') {
+                          setRetranslateManualContext(manualSentence.trim() || undefined);
+                        }
+                        setRetranslateOpen(open => !open);
+                      }}
+                    >
+                      ↻ Re-translate
+                    </Button>
+                  )}
+                </div>
                 <Form.Control as="textarea" rows={2} dir="auto" value={translation}
                   onChange={event => setTranslation(event.target.value)} />
+                {retranslateOpen && Boolean(sourceLanguageCode?.trim() && term.trim()) && (
+                  <SrsRetranslateTray
+                    cardId={cardId}
+                    term={term}
+                    currentTranslation={translation}
+                    sourceLanguageCode={sourceLanguageCode!}
+                    targetLanguageCode={targetLanguageCode}
+                    wordTranslationProvider={wordTranslationProvider}
+                    sentenceContext={activeSentenceContext}
+                    busy={saving}
+                    onReplace={next => setTranslation(next)}
+                    onAppend={combined => setTranslation(combined)}
+                    onClose={() => {
+                      setRetranslateOpen(false);
+                      retranslateTriggerRef.current?.focus();
+                    }}
+                  />
+                )}
+                {!!dictionaries?.length && term && (
+                  <div className="srs-card-editor-dictionaries">
+                    <DictionaryLookup key={term} dictionaries={dictionaries} term={term} />
+                  </div>
+                )}
               </Form.Group>
               <fieldset>
                 <legend className="fs-6 fw-semibold">Example sentence</legend>
@@ -192,6 +286,7 @@ export default function SrsCardEditor({ cardId, term, currentExampleId, onClose,
                     maxLength={maxSentenceLength}
                     value={manualSentence}
                     onChange={event => setManualSentence(event.target.value)}
+                    onBlur={event => setRetranslateManualContext(event.target.value.trim() || undefined)}
                   />
                 )}
 

@@ -1,6 +1,9 @@
 using System.Data;
 using System.Data.Common;
+using System.Net;
+using System.Net.Http;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LinguaReadApi.Controllers;
@@ -656,6 +659,67 @@ public class PostgresStudyActivityTests
     }
 
     [PostgresStudyFact]
+    public async Task GetText_InvalidatesETagOnSameLengthTermRewriteAndCancellingBackdatedStatusSwap()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        var t0 = new DateTime(2026, 11, 12, 10, 0, 0, DateTimeKind.Utc);
+        var tBackdated = t0.AddMinutes(5);
+        var tNewer = t0.AddHours(1);
+
+        writer.Words.AddRange(
+            new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "Casa", Status = 2, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 3, UserId = UserId, LanguageId = 1, Term = "Otro", Status = 3, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 4, UserId = UserId, LanguageId = 1, Term = "Nuevo", Status = 1, LastEditedAt = tNewer, LastStatusEditedAt = tNewer });
+        writer.TextWords.AddRange(
+            new TextWord { TextWordId = 2, TextId = 1, WordId = 2 },
+            new TextWord { TextWordId = 3, TextId = 1, WordId = 3 },
+            new TextWord { TextWordId = 4, TextId = 1, WordId = 4 });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+        using var provider = new ServiceCollection().AddSingleton(reader).BuildServiceProvider();
+
+        var first = Texts(reader, provider);
+        Assert.IsType<TextDetailDto>((await first.GetText(1)).Value);
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Same-length Term rewrite without timestamp bump.
+        var w2 = await writer.Words.SingleAsync(w => w.WordId == 2);
+        w2.Term = "casa";
+        await writer.SaveChangesAsync();
+
+        var second = Texts(reader, provider);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var afterTerm = Assert.IsType<TextDetailDto>((await second.GetText(1)).Value);
+        Assert.Equal("casa", afterTerm.Words.Single(w => w.WordId == 2).Term);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Cancelling backdated status swap (earlier than Word 4's timestamps).
+        var w3 = await writer.Words.SingleAsync(w => w.WordId == 3);
+        w2.Status = 3;
+        w2.LastEditedAt = tBackdated;
+        w2.LastStatusEditedAt = tBackdated;
+        w3.Status = 2;
+        w3.LastEditedAt = tBackdated;
+        w3.LastStatusEditedAt = tBackdated;
+        await writer.SaveChangesAsync();
+
+        var third = Texts(reader, provider);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var afterSwap = Assert.IsType<TextDetailDto>((await third.GetText(1)).Value);
+        Assert.Equal(3, afterSwap.Words.Single(w => w.WordId == 2).Status);
+        Assert.Equal(2, afterSwap.Words.Single(w => w.WordId == 3).Status);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        var recheck = Texts(reader, provider);
+        recheck.Request.Headers.IfNoneMatch = etag3;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetText(1)).Result).StatusCode);
+    }
+
+    [PostgresStudyFact]
     public async Task GetWordsByLanguage_EmitsETagAndCacheControl_AndSupportsSingleScan304()
     {
         await using var db = await Database.Create();
@@ -786,6 +850,62 @@ public class PostgresStudyActivityTests
         await writer.SaveChangesAsync();
         var etag8 = await ReadAndAssertMissAsync(etag7, items => Assert.Single(items));
         Assert.NotEqual(etag7, etag8);
+    }
+
+    [PostgresStudyFact]
+    public async Task GetWordsByLanguage_InvalidatesETagOnSameLengthTermRewriteAndCancellingBackdatedStatusSwap()
+    {
+        await using var db = await Database.Create();
+        await using var writer = db.Context();
+        var t0 = new DateTime(2026, 11, 12, 10, 0, 0, DateTimeKind.Utc);
+        var tBackdated = t0.AddMinutes(5);
+        var tNewer = t0.AddHours(1);
+
+        writer.Words.AddRange(
+            new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "Casa", Status = 2, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 3, UserId = UserId, LanguageId = 1, Term = "Otro", Status = 3, LastEditedAt = t0, LastStatusEditedAt = t0 },
+            new Word { WordId = 4, UserId = UserId, LanguageId = 1, Term = "Nuevo", Status = 1, LastEditedAt = tNewer, LastStatusEditedAt = tNewer });
+        await writer.SaveChangesAsync();
+
+        await using var reader = db.Context();
+
+        var first = Words(reader);
+        Assert.Equal(4, Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await first.GetWordsByLanguage(1, skipSort: true)).Value!.Count());
+        var etag1 = first.Response.Headers.ETag.ToString();
+
+        // Same-length Term rewrite without timestamp bump.
+        var w2 = await writer.Words.SingleAsync(w => w.WordId == 2);
+        w2.Term = "casa";
+        await writer.SaveChangesAsync();
+
+        var second = Words(reader);
+        second.Request.Headers.IfNoneMatch = etag1;
+        var afterTerm = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await second.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal("casa", afterTerm.Single(w => w.WordId == 2).Term);
+        var etag2 = second.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag1, etag2);
+
+        // Cancelling backdated status swap (earlier than Word 4's timestamps).
+        var w3 = await writer.Words.SingleAsync(w => w.WordId == 3);
+        w2.Status = 3;
+        w2.LastEditedAt = tBackdated;
+        w2.LastStatusEditedAt = tBackdated;
+        w3.Status = 2;
+        w3.LastEditedAt = tBackdated;
+        w3.LastStatusEditedAt = tBackdated;
+        await writer.SaveChangesAsync();
+
+        var third = Words(reader);
+        third.Request.Headers.IfNoneMatch = etag2;
+        var afterSwap = Assert.IsType<ActionResult<IEnumerable<WordResponseDto>>>(await third.GetWordsByLanguage(1, skipSort: true)).Value!.ToList();
+        Assert.Equal(3, afterSwap.Single(w => w.WordId == 2).Status);
+        Assert.Equal(2, afterSwap.Single(w => w.WordId == 3).Status);
+        var etag3 = third.Response.Headers.ETag.ToString();
+        Assert.NotEqual(etag2, etag3);
+
+        var recheck = Words(reader);
+        recheck.Request.Headers.IfNoneMatch = etag3;
+        Assert.Equal(304, Assert.IsType<StatusCodeResult>((await recheck.GetWordsByLanguage(1, skipSort: true)).Result).StatusCode);
     }
 
     [PostgresStudyFact]
@@ -1572,6 +1692,154 @@ public class PostgresStudyActivityTests
         Assert.Equal(0, sim.DailyProjection[0].NewCards);
         Assert.Equal(1, sim.DailyProjection[1].NewCards);
         Assert.Equal(5, sim.TradeoffCurve?.Count);
+    }
+
+    [PostgresStudyFact]
+    public async Task DiscordReportService_SendReportForUserAsync_ExecutesAllQueriesAgainstPostgres()
+    {
+        await using var db = await Database.Create();
+        await using var setup = db.Context();
+
+        var seededWord = await setup.Words.SingleAsync(w => w.WordId == 1);
+        seededWord.CreatedAt = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var settings = new UserSettings
+        {
+            UserId = UserId,
+            DiscordWeeklyReportEnabled = true,
+            DiscordWebhookUrl = "https://discord.com/api/webhooks/123/abc",
+            DiscordWeeklyReportDayOfWeek = "Monday",
+            DiscordWeeklyReportHourLocal = 8,
+            DiscordTimezoneOffsetMinutes = 120,
+            SrsDayStartHour = 4
+        };
+        setup.UserSettings.Add(settings);
+
+        setup.UserActivities.AddRange(
+            new UserActivity { UserId = UserId, LanguageId = 1, ActivityType = "Reading", WordCount = 1000, Timestamp = new DateTime(2026, 3, 12, 12, 0, 0, DateTimeKind.Utc) },
+            new UserActivity { UserId = UserId, LanguageId = 1, ActivityType = "Listening", WordCount = 0, ListeningDurationSeconds = 1800, Timestamp = new DateTime(2026, 3, 12, 13, 0, 0, DateTimeKind.Utc) },
+            new UserActivity { UserId = UserId, LanguageId = 1, ActivityType = "Reading", WordCount = 1000, Timestamp = new DateTime(2026, 3, 21, 10, 0, 0, DateTimeKind.Utc) },
+            new UserActivity { UserId = UserId, LanguageId = 1, ActivityType = "Reading", WordCount = 500, Timestamp = new DateTime(2026, 3, 22, 10, 0, 0, DateTimeKind.Utc) },
+            new UserActivity { UserId = UserId, LanguageId = 1, ActivityType = "Listening", WordCount = 0, ListeningDurationSeconds = 3600, Timestamp = new DateTime(2026, 3, 22, 11, 0, 0, DateTimeKind.Utc) });
+
+        var w100 = new Word { WordId = 100, UserId = UserId, LanguageId = 1, Term = "two", Status = 4, CreatedAt = new DateTime(2026, 2, 10, 0, 0, 0, DateTimeKind.Utc), LastStatusEditedAt = new DateTime(2026, 3, 18, 12, 0, 0, DateTimeKind.Utc) };
+        var w101 = new Word { WordId = 101, UserId = UserId, LanguageId = 1, Term = "three", Status = 5, CreatedAt = new DateTime(2026, 3, 19, 12, 0, 0, DateTimeKind.Utc) };
+        var w102 = new Word { WordId = 102, UserId = UserId, LanguageId = 1, Term = "four", Status = 2, CreatedAt = new DateTime(2026, 3, 20, 12, 0, 0, DateTimeKind.Utc) };
+        var w103 = new Word { WordId = 103, UserId = UserId, LanguageId = 1, Term = "five", Status = 2, CreatedAt = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc) };
+        setup.Words.AddRange(w100, w101, w102, w103);
+
+        var c100 = new SrsCardReview { SrsCardReviewId = 100, UserId = UserId, WordId = 1, IsLearning = false, LastReviewedAt = new DateTime(2026, 3, 10, 0, 0, 0, DateTimeKind.Utc), NextReviewAt = new DateTime(2026, 3, 22, 4, 0, 0, DateTimeKind.Utc) };
+        var c101 = new SrsCardReview { SrsCardReviewId = 101, UserId = UserId, WordId = 100, IsLearning = true, LastReviewedAt = new DateTime(2026, 3, 22, 10, 0, 0, DateTimeKind.Utc), NextReviewAt = new DateTime(2026, 3, 23, 5, 0, 0, DateTimeKind.Utc) };
+        var c102 = new SrsCardReview { SrsCardReviewId = 102, UserId = UserId, WordId = 101, IsLearning = false, LastReviewedAt = null, NextReviewAt = new DateTime(2026, 3, 22, 0, 0, 0, DateTimeKind.Utc) };
+        var c103 = new SrsCardReview { SrsCardReviewId = 103, UserId = UserId, WordId = 102, IsSuspended = true, IsLearning = false, LastReviewedAt = new DateTime(2026, 3, 10, 0, 0, 0, DateTimeKind.Utc), NextReviewAt = new DateTime(2026, 3, 20, 0, 0, 0, DateTimeKind.Utc) };
+        var c104 = new SrsCardReview { SrsCardReviewId = 104, UserId = UserId, WordId = 103, IsLearning = false, LastReviewedAt = null, NextReviewAt = new DateTime(2026, 3, 22, 0, 0, 0, DateTimeKind.Utc), BuriedUntil = new DateTime(2026, 3, 24, 2, 0, 0, DateTimeKind.Utc) };
+        setup.SrsCardReviews.AddRange(c100, c101, c102, c103, c104);
+
+        setup.SrsReviewLogs.AddRange(
+            new SrsReviewLog { UserId = UserId, SrsCardReviewId = 100, Kind = (int)SrsReviewKind.Review, Grade = 2, OldInterval = 5, NewInterval = 10, ReviewedAt = new DateTime(2026, 3, 12, 9, 0, 0, DateTimeKind.Utc) },
+            new SrsReviewLog { UserId = UserId, SrsCardReviewId = 101, Kind = (int)SrsReviewKind.Learn, Grade = 2, OldInterval = 0, NewInterval = 1, ReviewedAt = new DateTime(2026, 3, 12, 9, 5, 0, DateTimeKind.Utc) },
+            new SrsReviewLog { UserId = UserId, SrsCardReviewId = 100, Kind = (int)SrsReviewKind.Review, Grade = 0, OldInterval = 10, NewInterval = 1, DurationMs = 60000, StudyDay = new DateOnly(2026, 3, 21), ReviewedAt = new DateTime(2026, 3, 21, 9, 0, 0, DateTimeKind.Utc) },
+            new SrsReviewLog { UserId = UserId, SrsCardReviewId = 100, Kind = (int)SrsReviewKind.Review, Grade = 2, OldInterval = 1, NewInterval = 4, DurationMs = 30000, StudyDay = new DateOnly(2026, 3, 21), ReviewedAt = new DateTime(2026, 3, 21, 9, 5, 0, DateTimeKind.Utc) },
+            new SrsReviewLog { UserId = UserId, SrsCardReviewId = 101, Kind = (int)SrsReviewKind.Review, Grade = 2, OldInterval = 10, NewInterval = 25, DurationMs = 30000, StudyDay = new DateOnly(2026, 3, 22), ReviewedAt = new DateTime(2026, 3, 22, 9, 0, 0, DateTimeKind.Utc) },
+            new SrsReviewLog { UserId = UserId, SrsCardReviewId = 102, Kind = (int)SrsReviewKind.Reading, Grade = 2, OldInterval = 1, NewInterval = 2, DurationMs = 60000, ReviewedAt = new DateTime(2026, 3, 22, 12, 0, 0, DateTimeKind.Utc) });
+
+        setup.Books.AddRange(
+            new Book { BookId = 100, UserId = UserId, LanguageId = 1, Title = "Active Finished Book", IsFinished = true, LastReadAt = new DateTime(2026, 3, 20, 15, 0, 0, DateTimeKind.Utc) },
+            new Book { BookId = 101, UserId = UserId, LanguageId = 1, Title = "Reopened Old Book", IsFinished = true, LastReadAt = new DateTime(2026, 3, 22, 15, 0, 0, DateTimeKind.Utc) });
+
+        setup.Texts.AddRange(
+            new Text { TextId = 100, UserId = UserId, LanguageId = 1, BookId = 100, Title = "Chapter 1", Content = "a", IsFinished = true, LastCompletedAt = new DateTime(2026, 3, 20, 15, 0, 0, DateTimeKind.Utc) },
+            new Text { TextId = 101, UserId = UserId, LanguageId = 1, BookId = 101, Title = "Old Chapter", Content = "b", IsFinished = true, LastCompletedAt = new DateTime(2026, 1, 15, 15, 0, 0, DateTimeKind.Utc) },
+            new Text { TextId = 102, UserId = UserId, LanguageId = 1, BookId = null, Title = "Audio Lesson", Content = "c", IsAudioLesson = true, IsFinished = true, LastCompletedAt = new DateTime(2026, 3, 21, 16, 0, 0, DateTimeKind.Utc), Tag = null },
+            new Text { TextId = 103, UserId = UserId, LanguageId = 1, BookId = null, Title = "SRS Story", Content = "d", IsAudioLesson = false, IsFinished = true, LastCompletedAt = new DateTime(2026, 3, 21, 17, 0, 0, DateTimeKind.Utc), Tag = "srs-story" },
+            new Text { TextId = 104, UserId = UserId, LanguageId = 1, BookId = null, Title = "News Article", Content = "e", IsAudioLesson = false, IsFinished = true, LastCompletedAt = new DateTime(2026, 3, 21, 18, 0, 0, DateTimeKind.Utc), Tag = "news" });
+
+        setup.UserGoals.AddRange(
+            new UserGoal { GoalId = 100, UserId = UserId, LanguageId = 1, GoalType = GoalType.WordsRead, Mode = GoalMode.Delta, Recurrence = GoalRecurrence.Weekly, TargetValue = 1000, CreatedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new UserGoal { GoalId = 101, UserId = UserId, LanguageId = 1, GoalType = GoalType.ListeningSeconds, Mode = GoalMode.Delta, Recurrence = GoalRecurrence.Monthly, TargetValue = 3600, CreatedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new UserGoal { GoalId = 102, UserId = UserId, LanguageId = 1, GoalType = GoalType.WordsKnown, Mode = GoalMode.Delta, Recurrence = GoalRecurrence.Weekly, TargetValue = 5, CreatedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new UserGoal { GoalId = 103, UserId = UserId, LanguageId = null, GoalType = GoalType.WordsKnown, Mode = GoalMode.Milestone, Recurrence = GoalRecurrence.None, TargetValue = 10, Title = "First 10 Known", CreatedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) });
+
+        var emptyUserId = Guid.Parse("deadbeef-0000-0000-0000-000000000045");
+        var emptySettings = new UserSettings
+        {
+            UserId = emptyUserId,
+            DiscordWeeklyReportEnabled = true,
+            DiscordWebhookUrl = "https://discord.com/api/webhooks/123/empty",
+            DiscordTimezoneOffsetMinutes = 0,
+            SrsDayStartHour = 4
+        };
+        setup.Users.Add(new User { Id = emptyUserId, UserName = "empty-report" });
+        setup.UserSettings.Add(emptySettings);
+        setup.UserGoals.AddRange(
+            new UserGoal { GoalId = 200, UserId = emptyUserId, LanguageId = 1, GoalType = GoalType.WordsRead, Mode = GoalMode.Delta, Recurrence = GoalRecurrence.Weekly, TargetValue = 1000, CreatedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new UserGoal { GoalId = 201, UserId = emptyUserId, LanguageId = 1, GoalType = GoalType.ListeningSeconds, Mode = GoalMode.Delta, Recurrence = GoalRecurrence.Monthly, TargetValue = 3600, CreatedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new UserGoal { GoalId = 202, UserId = emptyUserId, LanguageId = null, GoalType = GoalType.WordsKnown, Mode = GoalMode.Milestone, Recurrence = GoalRecurrence.None, TargetValue = 10, CreatedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) });
+        await setup.SaveChangesAsync();
+
+        var startUtc = new DateTime(2026, 3, 16, 6, 0, 0, DateTimeKind.Utc);
+        var endUtc = new DateTime(2026, 3, 23, 6, 0, 0, DateTimeKind.Utc);
+
+        await using var reader = db.Context();
+        var handler = new StubReportHttpHandler();
+        var service = new DiscordReportService(reader, new StubReportHttpClientFactory(handler), NullLogger<DiscordReportService>.Instance);
+
+        var result = await service.SendReportForUserAsync(settings, startUtc, endUtc, false, CancellationToken.None, isScheduledWeeklyReport: true);
+
+        Assert.True(result.Sent);
+        var fields = ParseDiscordEmbedFields(handler.Payloads[0]);
+        Assert.Equal("1,500 (+50%)\nAvg 750/day", fields["Words Read"]);
+        Assert.Equal("1h (+100%)\nAvg 30m/day", fields["Listening"]);
+        Assert.Equal("2/7 days\nStreak: 2d", fields["Consistency"]);
+        Assert.Equal("3 (+50%)\n50% ret \u00b7 2m \u00b7 1 matured", fields["SRS Reviews"]);
+        Assert.Equal("+2 known\n3 total \u00b7 +2 saved", fields["Vocabulary"]);
+        Assert.Equal("2 due\n1 new waiting", fields["SRS Queue"]);
+        Assert.Contains("3 sessions (2 read, 1 listened)", fields["Highlights"]);
+        Assert.Contains("Books: Active Finished Book", fields["Completed"]);
+        Assert.DoesNotContain("Reopened Old Book", fields["Completed"]);
+        Assert.Contains("1 chapter \u00b7 1 lesson \u00b7 1 text finished", fields["Completed"]);
+        Assert.Contains("Weekly Words (English): 1,500 / 1,000 (150%)", fields["Goals"]);
+        Assert.Contains("Monthly Listening (English): 1h 30m / 1h (150%)", fields["Goals"]);
+        Assert.Contains("Weekly Known Words (English): 2 / 5 (40%)", fields["Goals"]);
+        Assert.Contains("First 10 Known: 3 / 10 (30%)", fields["Goals"]);
+        Assert.Contains("**English** \u2014 1,500 words, 1h, 3 sessions, 3 reviews, +2 known", fields["Languages"]);
+        Assert.Empty(await reader.UserGoalPeriods.ToListAsync());
+
+        // Exercise empty-set Postgres aggregates (SumAsync / GroupBy / CountAsync) for a user with zero data.
+        var emptyResult = await service.SendReportForUserAsync(emptySettings, startUtc, endUtc, false, CancellationToken.None, isScheduledWeeklyReport: true);
+        Assert.True(emptyResult.Sent);
+        var emptyFields = ParseDiscordEmbedFields(handler.Payloads[1]);
+        Assert.Equal("No activity recorded this period.", emptyFields["Status"]);
+    }
+
+    private static Dictionary<string, string> ParseDiscordEmbedFields(string jsonPayload)
+    {
+        using var doc = JsonDocument.Parse(jsonPayload);
+        var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in doc.RootElement.GetProperty("embeds")[0].GetProperty("fields").EnumerateArray())
+        {
+            fields[field.GetProperty("name").GetString()!] = field.GetProperty("value").GetString()!;
+        }
+        return fields;
+    }
+
+    private sealed class StubReportHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class StubReportHttpHandler : HttpMessageHandler
+    {
+        public List<string> Payloads { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Payloads.Add(request.Content != null ? await request.Content.ReadAsStringAsync(cancellationToken) : string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.NoContent)
+            {
+                Content = new StringContent(string.Empty, Encoding.UTF8, "application/json")
+            };
+        }
     }
 
     private static string Revision => LessonStudyActivity.Revision("one two. one!", 1, null);

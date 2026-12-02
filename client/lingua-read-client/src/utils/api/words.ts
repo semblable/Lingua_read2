@@ -3,6 +3,7 @@ import type { ResponseOf } from '../fetchApi';
 import { enqueueIfOffline, isOfflineQueued } from '../offline/enqueueIfOffline';
 import type { WordEditVersion } from '../offline/syncQueue';
 import { lowercaseLookupTerm } from '../readerText';
+import { clearLanguageVocabularyCache, invalidateLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 
 export type Word = ResponseOf<'/api/Words/{id}', 'get'>;
 export type WordsByLanguage = ResponseOf<'/api/Words/language/{languageId}', 'get'>;
@@ -70,9 +71,11 @@ export const createWord = async (
     );
     // A queued create has no server ID yet. Keep it addressable by term in the
     // reader; subsequent saves upsert the same term instead of PUTting a fake ID.
-    return isOfflineQueued(result)
-      ? { ...payload, wordId: 0, offline: true, queuedOp: result.queuedOp }
-      : result;
+    if (isOfflineQueued(result)) {
+      return { ...payload, wordId: 0, offline: true, queuedOp: result.queuedOp };
+    }
+    clearLanguageVocabularyCache();
+    return result;
   } catch (error) {
     console.error('Error in createWord:', error);
     throw error;
@@ -100,7 +103,7 @@ export const updateWord = async (
     };
 
     // Persist the complete edit; omitted translations remain unchanged.
-    return await enqueueIfOffline(
+    const result = await enqueueIfOffline(
       {
         type: 'wordStatusUpdate',
         payload: { ...payload, wordId: parseInt(String(wordId), 10), status: parseInt(String(status), 10) },
@@ -111,6 +114,10 @@ export const updateWord = async (
       }),
       options?.expectedRevision === undefined ? `wordStatus:${wordId}` : undefined
     );
+    if (!isOfflineQueued(result)) {
+      clearLanguageVocabularyCache();
+    }
+    return result;
   } catch (error) {
     console.error('Error in updateWord:', error);
     throw error;
@@ -120,9 +127,11 @@ export const updateWord = async (
 export const deleteWord = async (wordId: number | string): Promise<unknown> => {
   try {
     if (!wordId) throw new Error('Word ID is required');
-    return await fetchApi(`/words/${wordId}`, {
+    const result = await fetchApi(`/words/${wordId}`, {
       method: 'DELETE'
     });
+    clearLanguageVocabularyCache();
+    return result;
   } catch (error) {
     console.error('Error in deleteWord:', error);
     throw error;
@@ -222,10 +231,12 @@ export const addTermsBatch = async (
   options: AddTermsBatchOptions = {}
 ): Promise<AddTermsBatchResult> => {
   try {
-    return await fetchApi<AddTermsBatchResult>('/words/batch', {
+    const result = await fetchApi<AddTermsBatchResult>('/words/batch', {
       method: 'POST',
       body: JSON.stringify({ languageId, terms, ...options })
     });
+    invalidateLanguageVocabularyCache(languageId);
+    return result;
   } catch (error) {
     console.error('Batch add terms failed:', error);
     throw error;

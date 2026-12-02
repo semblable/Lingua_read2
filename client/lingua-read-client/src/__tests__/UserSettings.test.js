@@ -16,7 +16,8 @@ import {
   getNewsFeeds,
   getHardcoverStatus,
   syncAllHardcover,
-  createMpvToken
+  createMpvToken,
+  sendDiscordReport
 } from '../utils/api';
 
 vi.mock('../utils/api', () => ({
@@ -66,6 +67,7 @@ const mockSettings = {
   autoMoveFinishedLessons: false,
   showProgressStats: true,
   lineSpacing: 1.5,
+  discordReportsAvailable: false,
   discordWeeklyReportEnabled: false,
   hasDiscordWebhookUrl: false,
   discordWeeklyReportDayOfWeek: 'Monday',
@@ -365,7 +367,7 @@ describe('UserSettings', () => {
   });
 
   test('does not save a half-typed timezone offset as 0', async () => {
-    getUserSettings.mockResolvedValue({ ...mockSettings, discordTimezoneOffsetMinutes: 120 });
+    getUserSettings.mockResolvedValue({ ...mockSettings, discordReportsAvailable: true, discordTimezoneOffsetMinutes: 120 });
     await renderLoaded();
     useManualClock();
 
@@ -550,8 +552,10 @@ describe('UserSettings', () => {
   });
 
   test('Enter in a key field saves just that key, not the other settings', async () => {
+    getUserSettings.mockResolvedValue({ ...mockSettings, discordReportsAvailable: true });
     updateUserSettings.mockImplementation(async (body) => ({
       ...mockSettings,
+      discordReportsAvailable: true,
       hasDiscordWebhookUrl: Boolean(body.discordWebhookUrl)
     }));
     await renderLoaded();
@@ -569,6 +573,7 @@ describe('UserSettings', () => {
   });
 
   test('a key that fails to save shows the error by the field and keeps what was typed', async () => {
+    getUserSettings.mockResolvedValue({ ...mockSettings, discordReportsAvailable: true });
     updateUserSettings.mockRejectedValueOnce(new Error('Webhook URL must start with https://discord.com'));
     await renderLoaded();
 
@@ -1196,5 +1201,62 @@ describe('UserSettings', () => {
 
     expect(await screen.findByDisplayValue(/api_token=mpv-user-settings-test-token/)).toBeInTheDocument();
     expect(updateUserSettings).not.toHaveBeenCalled();
+  });
+
+  test('hides Discord reports section and nav items when discordReportsAvailable is false', async () => {
+    await renderLoaded();
+
+    expect(document.querySelector('#settings-discord')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Discord reports/i })).not.toBeInTheDocument();
+    const picker = screen.getByRole('combobox', { name: 'Settings section' });
+    expect(within(picker).queryByRole('option', { name: 'Discord reports' })).not.toBeInTheDocument();
+  });
+
+  test('shows Discord reports section and nav items when discordReportsAvailable is true', async () => {
+    getUserSettings.mockResolvedValue({ ...mockSettings, discordReportsAvailable: true });
+    await renderLoaded();
+
+    expect(document.querySelector('#settings-discord')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Discord reports/i })).toBeInTheDocument();
+    const picker = screen.getByRole('combobox', { name: 'Settings section' });
+    expect(within(picker).getByRole('option', { name: 'Discord reports' })).toBeInTheDocument();
+  });
+
+  test('Send Report Now flushes pending settings before sending report', async () => {
+    getUserSettings.mockResolvedValue({ ...mockSettings, discordReportsAvailable: true });
+    sendDiscordReport.mockResolvedValueOnce({ message: 'Report sent successfully.' });
+    await renderLoaded();
+
+    const offset = field('discordTimezoneOffsetMinutes');
+    fireEvent.change(offset, { target: { value: '120' } });
+
+    const discordSection = sectionOf(document.querySelector('#discordWebhookUrl'));
+    fireEvent.click(discordSection.getByRole('button', { name: 'Send Report Now' }));
+
+    expect(await discordSection.findByText('Report sent successfully.')).toBeInTheDocument();
+    expect(updateUserSettings).toHaveBeenCalledWith({ discordTimezoneOffsetMinutes: 120 }, { keepalive: true });
+    expect(sendDiscordReport).toHaveBeenCalledWith('week', null);
+    expect(updateUserSettings.mock.invocationCallOrder[0])
+      .toBeLessThan(sendDiscordReport.mock.invocationCallOrder[0]);
+  });
+
+  test('Send Report Now stops and shows error if flushing pending settings fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      getUserSettings.mockResolvedValue({ ...mockSettings, discordReportsAvailable: true });
+      updateUserSettings.mockRejectedValueOnce(new Error('Network error'));
+      await renderLoaded();
+
+      const offset = field('discordTimezoneOffsetMinutes');
+      fireEvent.change(offset, { target: { value: '120' } });
+
+      const discordSection = sectionOf(document.querySelector('#discordWebhookUrl'));
+      fireEvent.click(discordSection.getByRole('button', { name: 'Send Report Now' }));
+
+      expect(await discordSection.findByText(/latest changes aren't saved yet/i)).toBeInTheDocument();
+      expect(sendDiscordReport).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

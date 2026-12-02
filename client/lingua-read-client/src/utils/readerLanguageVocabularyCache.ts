@@ -10,12 +10,28 @@ type CachedLanguageVocabularyEntry = {
 };
 
 const languageVocabularyCache = new Map<string, CachedLanguageVocabularyEntry>();
+let cacheGeneration = 0;
+
+export const vocabularyCacheGeneration = (): number => cacheGeneration;
 
 export function clearLanguageVocabularyCache(): void {
+  cacheGeneration++;
   languageVocabularyCache.clear();
 }
 
+export function invalidateLanguageVocabularyCache(languageId?: number | string | null): void {
+  if (languageId == null || languageId === '') {
+    clearLanguageVocabularyCache();
+    return;
+  }
+  cacheGeneration++;
+  languageVocabularyCache.delete(String(languageId));
+}
+
 subscribeOfflineEvent('session-ended', () => {
+  clearLanguageVocabularyCache();
+});
+subscribeOfflineEvent('sync-complete', () => {
   clearLanguageVocabularyCache();
 });
 
@@ -40,10 +56,17 @@ export function setCachedLanguageVocabulary(
   languageId: number | string,
   etag: string | null | undefined,
   words: Word[],
-  sessionRevision: number
+  sessionRevision: number,
+  expectedGeneration?: number
 ): void {
   const normalizedEtag = etag?.trim();
-  if (!normalizedEtag || sessionRevision !== offlineSessionRevision()) return;
+  if (
+    !normalizedEtag ||
+    sessionRevision !== offlineSessionRevision() ||
+    (expectedGeneration !== undefined && expectedGeneration !== cacheGeneration)
+  ) {
+    return;
+  }
   const key = String(languageId);
   languageVocabularyCache.delete(key);
   languageVocabularyCache.set(key, {

@@ -1,0 +1,482 @@
+import React from 'react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom';
+import SrsAnswerTools from '../components/srs/SrsAnswerTools';
+import SrsCardEditor from '../components/srs/SrsCardEditor';
+import { appendTranslation } from '../components/srs/SrsRetranslateTray';
+import { ApiError } from '../utils/api/client';
+import { buildTermDictionaryLinks } from '../utils/dictionaries';
+import { getWordDefinition, translateText } from '../utils/api/translation';
+import {
+  generateSrsCardTranslations,
+  getSrsCardExamples,
+  saveSrsCardContent,
+} from '../utils/api/srsCardContent';
+
+vi.mock('../utils/api/translation', () => ({
+  translateText: vi.fn(),
+  getWordDefinition: vi.fn(),
+}));
+
+vi.mock('../utils/api/srsCardContent', () => ({
+  getSrsCardExamples: vi.fn(),
+  generateSrsCardExamples: vi.fn(),
+  generateSrsCardTranslations: vi.fn(),
+  saveSrsCardContent: vi.fn(),
+}));
+
+const mockedTranslateText = vi.mocked(translateText);
+const mockedGetWordDefinition = vi.mocked(getWordDefinition);
+const mockedGenerateSrsCardTranslations = vi.mocked(generateSrsCardTranslations);
+const mockedGetSrsCardExamples = vi.mocked(getSrsCardExamples);
+const mockedSaveSrsCardContent = vi.mocked(saveSrsCardContent);
+
+describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedTranslateText.mockResolvedValue({ translatedText: 'candles' });
+    mockedGetWordDefinition.mockResolvedValue({
+      term: 'velas',
+      sourceLanguageCode: 'pt',
+      entries: [
+        { partOfSpeech: 'Noun', senses: ['candles', 'sails', 'vigil'] }
+      ]
+    });
+    mockedGenerateSrsCardTranslations.mockResolvedValue(['candles', 'sails', 'night watch']);
+    mockedSaveSrsCardContent.mockResolvedValue({
+      translation: 'candles, sails',
+      selectedExamplePhraseId: null,
+      primaryExamplePhraseId: null,
+      phrases: [],
+      unknownWordsInPhrase: 0,
+      clozeSentence: null
+    });
+    mockedGetSrsCardExamples.mockResolvedValue({
+      translation: 'candles',
+      selectedExamplePhraseId: null,
+      exampleSentenceDisabled: false,
+      saved: [],
+      sources: []
+    });
+  });
+
+  it('hides dictionaries when none are configured and renders 1-2 inline with smart host labels', () => {
+    const { rerender } = render(
+      <SrsAnswerTools
+        cardId={1}
+        term="juízo final"
+        currentTranslation="final judgment"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        dictionaries={[]}
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /Re-translate/i })).toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+
+    rerender(
+      <SrsAnswerTools
+        cardId={1}
+        term="juízo final"
+        currentTranslation="final judgment"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        dictionaries={[
+          { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://dicionario.priberam.org/###', sortOrder: 1 },
+          { dictionaryId: 2, isActive: true, purpose: 'terms', displayType: 'embedded', urlTemplate: 'https://www.linguee.com/search?query=###', sortOrder: 2 },
+          { dictionaryId: 3, isActive: false, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://inactive.example/###', sortOrder: 3 },
+        ]}
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    const priberam = screen.getByRole('link', { name: /Priberam/i });
+    const linguee = screen.getByRole('link', { name: /Linguee/i });
+    expect(priberam).toHaveAttribute('href', 'https://dicionario.priberam.org/ju%C3%ADzo%20final');
+    expect(linguee).toHaveAttribute('href', 'https://www.linguee.com/search?query=ju%C3%ADzo%20final');
+    expect(screen.queryByText(/Inactive/i)).not.toBeInTheDocument();
+  });
+
+  it('collapses 3+ dictionaries into a Dictionary dropdown menu', async () => {
+    render(
+      <SrsAnswerTools
+        cardId={1}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        dictionaries={[
+          { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://dicionario.priberam.org/###', sortOrder: 1 },
+          { dictionaryId: 2, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://www.linguee.com/search?query=###', sortOrder: 2 },
+          { dictionaryId: 3, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://en.wiktionary.org/wiki/###', sortOrder: 3 },
+        ]}
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Dictionary' });
+    fireEvent.click(toggle);
+
+    expect(await screen.findByRole('link', { name: /Priberam/i })).toHaveAttribute('href', 'https://dicionario.priberam.org/velas');
+    expect(screen.getByRole('link', { name: /Linguee/i })).toHaveAttribute('href', 'https://www.linguee.com/search?query=velas');
+    expect(screen.getByRole('link', { name: /Wiktionary/i })).toHaveAttribute('href', 'https://en.wiktionary.org/wiki/velas');
+  });
+
+  it('deduplicates word translator + Wiktionary senses, supports Use and + Add, and loads AI options on demand', async () => {
+    const onTranslationSaved = vi.fn();
+    render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        wordTranslationProvider="deepl"
+        sentenceContext="Acendi as velas."
+        onTranslationSaved={onTranslationSaved}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+
+    await waitFor(() => expect(mockedTranslateText).toHaveBeenCalledWith(
+      'velas',
+      'pt',
+      'EN',
+      expect.objectContaining({ sentenceContext: 'Acendi as velas.' })
+    ));
+    expect(mockedGetWordDefinition).toHaveBeenCalledWith('velas', 'pt', expect.any(Object));
+
+    // "candles" appears once (marked current), "sails" and "vigil" have Use and + Add
+    expect(await screen.findByText('(current)')).toBeInTheDocument();
+    expect(screen.getAllByText('candles')).toHaveLength(1);
+    expect(screen.getByText('sails')).toBeInTheDocument();
+    expect(screen.getByText('vigil')).toBeInTheDocument();
+
+    // Ask AI appends deduplicated AI options on demand with AbortSignal
+    fireEvent.click(screen.getByRole('button', { name: 'Ask AI' }));
+    await waitFor(() => expect(mockedGenerateSrsCardTranslations).toHaveBeenCalledWith(
+      2783,
+      { sentenceContext: 'Acendi as velas.' },
+      expect.any(AbortSignal)
+    ));
+    expect(await screen.findByText('night watch')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'AI options loaded' })).toBeDisabled();
+
+    // Click + Add on "sails"
+    const addButtons = screen.getAllByRole('button', { name: '+ Add' });
+    fireEvent.click(addButtons[0]);
+
+    await waitFor(() => expect(mockedSaveSrsCardContent).toHaveBeenCalledWith(2783, {
+      translation: 'candles, sails',
+      expectedTranslation: 'candles'
+    }));
+    expect(onTranslationSaved).toHaveBeenCalled();
+  });
+
+  it('disables Ask AI while initial lookup is pending and handles AI errors cleanly', async () => {
+    let resolveInitial!: (value: { translatedText: string }) => void;
+    mockedTranslateText.mockImplementationOnce(() => new Promise(resolve => { resolveInitial = resolve; }));
+    mockedGenerateSrsCardTranslations.mockRejectedValue(new Error('Configure an AI provider in Settings.'));
+
+    render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(screen.getByRole('button', { name: 'Ask AI' })).toBeDisabled();
+
+    resolveInitial({ translatedText: 'candles' });
+    await screen.findByText('sails');
+
+    const askAiBtn = screen.getByRole('button', { name: 'Ask AI' });
+    expect(askAiBtn).toBeEnabled();
+    fireEvent.click(askAiBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Configure an AI provider in Settings.');
+  });
+
+  it('shortens long Wiktionary labels, saves the full sense, and skips /define for non-EN targets', async () => {
+    const longSense = 'a'.repeat(140);
+    mockedGetWordDefinition.mockResolvedValueOnce({
+      term: 'velas',
+      sourceLanguageCode: 'pt',
+      entries: [{ partOfSpeech: 'Noun', senses: [longSense] }]
+    });
+
+    const { rerender } = render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        wordTranslationProvider="wiktionary"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(await screen.findByText(`${'a'.repeat(119)}…`)).toBeInTheDocument();
+    expect(mockedTranslateText).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+    await waitFor(() => expect(mockedSaveSrsCardContent).toHaveBeenCalledWith(2783, {
+      translation: longSense,
+      expectedTranslation: 'candles',
+    }));
+
+    // Non-English target skips /define
+    mockedTranslateText.mockResolvedValue({ translatedText: 'świeczki' });
+    rerender(
+      <SrsAnswerTools
+        key="pl"
+        cardId={2784}
+        term="velas"
+        currentTranslation="свечи"
+        sourceLanguageCode="pt"
+        targetLanguageCode="PL"
+        wordTranslationProvider="deepl"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(await screen.findByText('świeczki')).toBeInTheDocument();
+    expect(mockedGetWordDefinition).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes translation on 409 Conflict instead of stranding the user', async () => {
+    mockedSaveSrsCardContent.mockRejectedValueOnce(new ApiError('Conflict', 409));
+    mockedGetSrsCardExamples.mockResolvedValueOnce({
+      translation: 'candles, sails',
+      selectedExamplePhraseId: null,
+      exampleSentenceDisabled: false,
+      saved: [],
+      sources: []
+    });
+    const onRefreshTranslation = vi.fn();
+
+    render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        onRefreshTranslation={onRefreshTranslation}
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    await screen.findByText('sails');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Use' })[0]);
+
+    await waitFor(() => expect(mockedGetSrsCardExamples).toHaveBeenCalledWith(2783, false, expect.any(AbortSignal)));
+    expect(onRefreshTranslation).toHaveBeenCalledWith('candles, sails');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/refreshed to the latest value/i);
+  });
+
+  it('closes SrsRetranslateTray on Escape and restores focus to the trigger', async () => {
+    render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: /Re-translate/i });
+    fireEvent.click(trigger);
+    await screen.findByTestId('srs-retranslate-tray');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('srs-retranslate-tray')).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+  });
+
+  it('renders Re-translate (draft mode) and DictionaryLookup inside SrsCardEditor', async () => {
+    render(
+      <SrsCardEditor
+        cardId={2783}
+        term="velas"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        wordTranslationProvider="deepl"
+        dictionaries={[
+          { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'embedded', urlTemplate: 'https://dicionario.priberam.org/###', sortOrder: 1 }
+        ]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    );
+
+    const textarea = await screen.findByLabelText('Translation');
+    expect(textarea).toHaveValue('candles');
+
+    // Configured dictionary shows inside the Edit modal with cleaned label
+    expect(screen.getByRole('button', { name: 'Priberam' })).toBeInTheDocument();
+
+    // Re-translate updates the draft textarea without auto-saving
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    await screen.findByText('sails');
+    fireEvent.click(screen.getAllByRole('button', { name: '+ Add' })[0]);
+
+    expect(textarea).toHaveValue('candles, sails');
+    expect(mockedSaveSrsCardContent).not.toHaveBeenCalled();
+  });
+
+  it('validates appendTranslation with semicolons and trailing separators and buildTermDictionaryLinks edge cases', () => {
+    expect(appendTranslation('candles; sails', 'candles')).toBeNull();
+    expect(appendTranslation('candles, ', 'sails')).toBe('candles, sails');
+    expect(appendTranslation('', 'sails')).toBe('sails');
+    expect(appendTranslation('candles; small, thin sails', 'Small, thin sails')).toBeNull();
+
+    const links = buildTermDictionaryLinks([
+      { dictionaryId: 1, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'javascript:alert(1)//###', sortOrder: 1 },
+      { dictionaryId: 2, isActive: true, purpose: 'sentences', displayType: 'new_tab', urlTemplate: 'https://example.com/###', sortOrder: 2 },
+      { dictionaryId: 3, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://en.wiktionary.org/wiki/###?q=###', sortOrder: 4 },
+      { dictionaryId: 4, isActive: true, purpose: 'terms', displayType: 'embedded', urlTemplate: 'https://dicionario.priberam.org/###', sortOrder: 3 },
+    ], '  velas  ');
+
+    expect(links.map(l => ({ label: l.label, href: l.href }))).toEqual([
+      { label: 'Priberam', href: 'https://dicionario.priberam.org/velas' },
+      { label: 'Wiktionary', href: 'https://en.wiktionary.org/wiki/velas?q=velas' },
+    ]);
+
+    const ccSldLinks = buildTermDictionaryLinks([
+      { dictionaryId: 10, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://www.dicionario.com.br/###', sortOrder: 1 },
+      { dictionaryId: 11, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://m.dict.co.uk/###', sortOrder: 2 },
+      { dictionaryId: 12, isActive: true, purpose: 'terms', displayType: 'new_tab', urlTemplate: 'https://www.dict.org.uk/###', sortOrder: 3 },
+    ], '$&');
+
+    expect(ccSldLinks.map(l => ({ label: l.label, href: l.href }))).toEqual([
+      { label: 'Dicionario', href: 'https://www.dicionario.com.br/%24%26' },
+      { label: 'Dict', href: 'https://m.dict.co.uk/%24%26' },
+      { label: 'Dict', href: 'https://www.dict.org.uk/%24%26' },
+    ]);
+  });
+
+  it('omits stale review context when the loaded card has disabled its example', async () => {
+    mockedGetSrsCardExamples.mockResolvedValueOnce({ exampleSentenceDisabled: true, translation: 'candles', saved: [] });
+    render(
+      <SrsCardEditor
+        cardId={2783}
+        term="velas"
+        currentExampleId={19}
+        sentenceContext="Acendi as velas."
+        sourceLanguageCode="pt"
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Re-translate/i }));
+    expect(mockedTranslateText).toHaveBeenCalledWith('velas', 'pt', 'EN', { signal: expect.any(AbortSignal) });
+  });
+
+  it('does not call translateText when Wiktionary lookup is empty or fails with 429', async () => {
+    mockedGetWordDefinition.mockResolvedValueOnce({ term: 'velas', sourceLanguageCode: 'pt', entries: [] });
+
+    const { rerender } = render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        wordTranslationProvider="wiktionary"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(await screen.findByText(/No translations returned/i)).toBeInTheDocument();
+    expect(mockedTranslateText).not.toHaveBeenCalled();
+
+    mockedGetWordDefinition.mockRejectedValueOnce(new ApiError('Rate limited', 429));
+    rerender(
+      <SrsAnswerTools
+        key="wikt-429"
+        cardId={2784}
+        term="casa"
+        currentTranslation="house"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        wordTranslationProvider="wiktionary"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Rate limited');
+    expect(mockedTranslateText).not.toHaveBeenCalled();
+  });
+
+  it('ignores Escape inside SrsRetranslateTray while saving so errors stay visible', async () => {
+    let rejectSave!: (err: unknown) => void;
+    mockedSaveSrsCardContent.mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectSave = reject; })
+    );
+
+    render(
+      <SrsAnswerTools
+        cardId={2783}
+        term="velas"
+        currentTranslation="candles"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        onTranslationSaved={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    await screen.findByText('sails');
+    const useBtn = screen.getAllByRole('button', { name: 'Use' })[0];
+    fireEvent.click(useBtn);
+
+    const tray = screen.getByTestId('srs-retranslate-tray');
+    fireEvent.keyDown(tray, { key: 'Escape' });
+    expect(screen.getByTestId('srs-retranslate-tray')).toBeInTheDocument();
+
+    rejectSave(new Error('Network timeout'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network timeout');
+  });
+
+  it('closes only the Re-translate tray on Escape inside SrsCardEditor without closing the modal', async () => {
+    const onClose = vi.fn();
+    render(
+      <SrsCardEditor
+        cardId={2783}
+        term="velas"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        wordTranslationProvider="deepl"
+        onClose={onClose}
+        onSaved={vi.fn()}
+      />
+    );
+
+    const trigger = await screen.findByRole('button', { name: /Re-translate/i });
+    fireEvent.click(trigger);
+    await screen.findByTestId('srs-retranslate-tray');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('srs-retranslate-tray')).not.toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+});

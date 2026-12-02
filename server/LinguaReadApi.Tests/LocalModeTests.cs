@@ -207,6 +207,41 @@ public class LocalModeTests
     }
 
     [Fact]
+    public async Task CorsPolicy_AllowsIfNoneMatchPreflightAndExposesETagHeader()
+    {
+        const string allowedOrigin = "https://reader-client.example.test";
+        using var factory = Factory(local: false, password: true, allowedOrigin: allowedOrigin);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/words/language/1");
+        preflight.Headers.Add("Origin", allowedOrigin);
+        preflight.Headers.Add("Access-Control-Request-Method", "GET");
+        preflight.Headers.Add("Access-Control-Request-Headers", "X-Requested-With, If-None-Match");
+        using var preflightResult = await client.SendAsync(preflight);
+        Assert.Equal(HttpStatusCode.NoContent, preflightResult.StatusCode);
+        Assert.Equal(allowedOrigin, preflightResult.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        var allowedHeaders = preflightResult.Headers.GetValues("Access-Control-Allow-Headers")
+            .SelectMany(value => value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(allowedHeaders, header => string.Equals(header, "If-None-Match", StringComparison.OrdinalIgnoreCase));
+
+        using var login = await client.PostAsJsonAsync("/api/auth/login", new { password = Password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var cookie = login.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+        var token = cookie[(cookie.IndexOf('=') + 1)..];
+
+        using var getRequest = new HttpRequestMessage(HttpMethod.Get, "/api/words/language/1?skipSort=true");
+        getRequest.Headers.Add("Origin", allowedOrigin);
+        getRequest.Headers.Authorization = new("Bearer", token);
+        using var getResult = await client.SendAsync(getRequest);
+        Assert.Equal(HttpStatusCode.OK, getResult.StatusCode);
+        Assert.True(getResult.Headers.Contains("ETag"));
+        Assert.Equal(allowedOrigin, getResult.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        var exposedHeaders = getResult.Headers.GetValues("Access-Control-Expose-Headers")
+            .SelectMany(value => value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(exposedHeaders, header => string.Equals(header, "ETag", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task LocalPipeline_RejectsUnsafeNoCookieRequests_AndDoesNotChangeExistingCredentials()
     {
         using var factory = Factory(password: true);

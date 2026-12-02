@@ -1,36 +1,12 @@
 import { useRef, useState } from 'react';
+import { buildTermDictionaryLinks, type ReaderDictionary } from '../../utils/dictionaries';
 
-export type ReaderDictionary = {
-  dictionaryId?: number;
-  isActive?: boolean;
-  purpose?: string;
-  displayType?: string;
-  urlTemplate?: string;
-  sortOrder?: number;
-};
+export type { ReaderDictionary };
 
-type DictionaryLink = { key: string; href: string; label: string; embedded: boolean };
-
-function DictionaryLookup({ dictionaries, term }: { dictionaries: ReaderDictionary[]; term: string }) {
+function DictionaryLookup({ dictionaries, term }: { dictionaries: readonly ReaderDictionary[]; term: string }) {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const encodedTerm = encodeURIComponent(term);
-  const links = dictionaries
-    .filter(dict => dict.isActive && dict.purpose === 'terms')
-    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
-    .flatMap((dict): DictionaryLink[] => {
-      try {
-        const url = new URL((dict.urlTemplate ?? '').replace('###', encodedTerm));
-        if (url.protocol !== 'https:' && url.protocol !== 'http:') return [];
-
-        const site = url.hostname.replace(/^www\./, '').split('.')[0];
-        const label = site.charAt(0).toUpperCase() + site.slice(1);
-        const embedded = dict.displayType === 'embedded' && url.protocol === 'https:';
-        return [{ key: String(dict.dictionaryId ?? url.href), href: url.href, label, embedded }];
-      } catch {
-        return [];
-      }
-    });
+  const links = buildTermDictionaryLinks(dictionaries, term);
   const active = links.find(link => link.embedded && link.key === activeKey);
   if (!links.length) return null;
 

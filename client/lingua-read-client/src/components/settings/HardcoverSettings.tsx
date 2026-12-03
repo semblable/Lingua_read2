@@ -67,7 +67,8 @@ const HardcoverSettings = ({
             onChange={handleChange}
           />
           <Form.Text className="text-muted">
-            When enabled, completing book parts in Lingua Read will update the linked Hardcover book.
+            Changes to Currently Reading and Read sync right away. While reading, completing a part syncs
+            once you’ve advanced at least 5 percentage points and 24 hours have passed since the last sync.
           </Form.Text>
         </Form.Group>
 

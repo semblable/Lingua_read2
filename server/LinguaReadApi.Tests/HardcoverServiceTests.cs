@@ -484,7 +484,8 @@ public class HardcoverServiceTests
             Title = "Progress Book",
             HardcoverBookId = 99,
             HardcoverEditionId = 123,
-            PageCount = 200
+            PageCount = 200,
+            HardcoverLastSyncedAt = DateTime.UtcNow
         };
         context.Books.Add(book);
         await context.SaveChangesAsync();
@@ -511,6 +512,61 @@ public class HardcoverServiceTests
         Assert.Equal(777, saved.HardcoverUserBookId);
         Assert.Equal(888, saved.HardcoverUserBookReadId);
         Assert.NotNull(saved.HardcoverLastSyncedAt);
+    }
+
+    [Theory]
+    [InlineData(true, 23, 25, false)]
+    [InlineData(true, 24, 26, false)]
+    [InlineData(true, 24, 25, true)]
+    [InlineData(true, 24, 35, false)]
+    [InlineData(true, 23, 30, false)]
+    [InlineData(false, 23, 26, true)]
+    public async Task SyncProgressAsync_WhileReading_OnlyAutomaticWritesRequireEnoughTimeAndProgress(
+        bool automatic, int hoursSinceSync, int remotePages, bool expectWrite)
+    {
+        await using var context = CreateContext();
+        var userId = await SeedUserWithSettingsAsync(context, hardcoverToken: "token", syncEnabled: true);
+        var languageId = await SeedLanguageAsync(context);
+        var now = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+        var previousSync = now.AddHours(-hoursSinceSync).UtcDateTime;
+        var book = new Book
+        {
+            UserId = userId,
+            LanguageId = languageId,
+            Title = "In Progress",
+            HardcoverBookId = 99,
+            HardcoverEditionId = 123,
+            HardcoverUserBookId = 777,
+            HardcoverUserBookReadId = 888,
+            HardcoverLastSyncedAt = previousSync,
+            PageCount = 100
+        };
+        context.Books.Add(book);
+        await context.SaveChangesAsync();
+        context.Texts.AddRange(
+            new Text { UserId = userId, LanguageId = languageId, BookId = book.BookId, Title = "P1", Content = "one", TotalWords = 30, PartNumber = 1, IsFinished = true },
+            new Text { UserId = userId, LanguageId = languageId, BookId = book.BookId, Title = "P2", Content = "two", TotalWords = 70, PartNumber = 2 });
+        await context.SaveChangesAsync();
+
+        var handler = new QueueMessageHandler([
+            JsonResponse($$"""{ "data": { "me": [{ "user_books": [{ "id": 777, "status_id": 2, "edition_id": 123, "user_book_reads": [{ "id": 888, "edition_id": 123, "progress_pages": {{remotePages}} }] }] }] } }"""),
+            JsonResponse("""{ "data": { "update_user_book": { "id": 777, "user_book": { "id": 777, "status_id": 2 } } } }"""),
+            JsonResponse("""{ "data": { "update_user_book_read": { "id": 888 } } }""")
+        ]);
+        var service = CreateService(context, handler);
+        service.UtcNow = () => now;
+
+        var result = await service.SyncProgressAsync(userId, book.BookId, requireSyncEnabled: automatic);
+
+        Assert.Equal(!expectWrite && remotePages != 30, result.Skipped);
+        Assert.Equal(expectWrite ? 3 : 1, handler.RequestCount);
+        if (expectWrite)
+        {
+            Assert.Contains("\"progress_pages\":30", handler.RequestBodies[2]);
+        }
+
+        await context.Entry(book).ReloadAsync();
+        Assert.Equal(expectWrite ? now.UtcDateTime : previousSync, book.HardcoverLastSyncedAt);
     }
 
     [Fact]
@@ -742,6 +798,7 @@ public class HardcoverServiceTests
             HardcoverBookId = 99,
             HardcoverEditionId = 123,
             PageCount = 200,
+            HardcoverLastSyncedAt = new DateTime(2026, 11, 20, 11, 0, 0, DateTimeKind.Utc),
             IsFinished = true
         };
         context.Books.Add(book);

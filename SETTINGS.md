@@ -211,9 +211,11 @@ Allows the application to send automated weekly summaries of your reading, liste
 ### 4. Hardcover Integration
 Synchronize book metadata, shelf progress, and reviews to [Hardcover.app](https://hardcover.app).
 
+Automatic sync sends changes to **Currently Reading** and **Read** immediately. Between those milestones, completing a book part syncs the latest position after at least 5 percentage points of progress and 24 hours since the last sync. **Sync Progress** sends the current position immediately. During a reread, progress sync resumes when you finish the book.
+
 | Setting Field | Default Value | Allowed / Type | Description |
 | :--- | :---: | :--- | :--- |
-| `HardcoverSyncEnabled` | `false` | `true` / `false` | Toggle synchronization of completed books. |
+| `HardcoverSyncEnabled` | `false` | `true` / `false` | Enable automatic reading progress and completion sync. |
 | `HardcoverApiToken` | *None* | API Token string | Personal API Token generated from Hardcover developer profile settings. |
 
 ---

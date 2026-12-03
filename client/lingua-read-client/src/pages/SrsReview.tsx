@@ -1,4 +1,4 @@
-import { safeLocalStorageSetItem } from '../utils/storage';
+import storage from '../utils/storage';
 import { hasModalKeyboardOwner, isInteractiveKeyboardTarget } from '../utils/keyboard';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, Modal } from 'react-bootstrap';
@@ -70,6 +70,12 @@ const FLAG_LABELS = ['None', 'Red', 'Orange', 'Yellow', 'Green'];
 // Controls whether cloze and mixed card styles render ClozeReviewCard on the client.
 const CLOZE_REVIEW_ENABLED = true;
 const SESSION_SIZES = [10, 25, 50, 100, 200];
+const SESSION_SIZE_KEY = 'srsSessionSize';
+
+const parseSessionLimit = (value: string | null): number | undefined => {
+  const limit = Number(value);
+  return Number.isInteger(limit) && limit > 0 ? Math.min(200, limit) : undefined;
+};
 
 const nextMixedModeSeed = (): number => Math.floor(Math.random() * 0x100000000);
 
@@ -100,9 +106,8 @@ const shouldRenderClozeForMixedMode = (cardId: number, sessionSeed: number): boo
 const SrsReview = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const requestedLimit = Number(searchParams.get('limit'));
-  const sessionLimit = Number.isInteger(requestedLimit) && requestedLimit > 0
-    ? Math.min(200, requestedLimit) : 50;
+  const [savedSessionSize, setSavedSessionSize] = useState(() => storage.getItem(SESSION_SIZE_KEY));
+  const sessionLimit = parseSessionLimit(searchParams.get('limit')) ?? parseSessionLimit(savedSessionSize) ?? 50;
   const sessionSizes = SESSION_SIZES.includes(sessionLimit)
     ? SESSION_SIZES
     : [...SESSION_SIZES, sessionLimit].sort((a, b) => a - b);
@@ -716,7 +721,7 @@ const SrsReview = () => {
     setStatusNotice(null);
     setSelectedLanguage(langId);
     setLoading(false);
-    safeLocalStorageSetItem('srsSelectedLanguage', langId);
+    storage.setItem('srsSelectedLanguage', langId);
     setStats(null);
     setStatsLoading(false);
     setForecast([]);
@@ -1334,8 +1339,11 @@ const SrsReview = () => {
                 value={sessionLimit}
                 aria-describedby="srs-session-size-help"
                 onChange={e => {
+                  const size = e.currentTarget.value;
+                  setSavedSessionSize(size);
+                  storage.setItem(SESSION_SIZE_KEY, size);
                   const params = new URLSearchParams(searchParams);
-                  params.set('limit', e.target.value);
+                  params.set('limit', size);
                   setSearchParams(params, { replace: true });
                 }}
               >

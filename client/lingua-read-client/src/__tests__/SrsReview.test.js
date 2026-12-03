@@ -555,13 +555,31 @@ describe('SrsReview', () => {
   });
 
   it.each([
-    ['100', 100], ['7', 7], ['999', 200], ['-10', 50], ['oops', 50],
+    ['100', 100], ['7', 7], ['999', 200], ['-10', 25], ['oops', 25],
   ])('honors the dashboard session size %s within the server limits', async (requested, expected) => {
+    mockLocalStorage.setItem('srsSessionSize', '25');
     window.history.replaceState({}, '', `/srs?limit=${requested}`);
     renderComponent();
     await selectSpanish();
     fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
     await waitFor(() => expect(getSrsDueCards).toHaveBeenCalledWith('1', expect.objectContaining({ limit: expected })));
+    expect(mockLocalStorage.getItem('srsSessionSize')).toBe('25');
+  });
+
+  it('restores the latest session size when review is reopened without a URL limit', async () => {
+    const { unmount } = renderComponent();
+    await selectSpanish();
+    const sessionSize = screen.getByRole('combobox', { name: 'Session size' });
+    expect(sessionSize).toHaveValue('50');
+    fireEvent.change(sessionSize, { target: { value: '100' } });
+    fireEvent.change(sessionSize, { target: { value: '200' } });
+    unmount();
+
+    window.history.replaceState({}, '', '/srs');
+    renderComponent();
+    expect(screen.getByRole('combobox', { name: 'Session size' })).toHaveValue('200');
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    await waitFor(() => expect(getSrsDueCards).toHaveBeenCalledWith('1', expect.objectContaining({ limit: 200 })));
   });
 
   it('lets a 9999-review daily budget use a different per-session size', async () => {

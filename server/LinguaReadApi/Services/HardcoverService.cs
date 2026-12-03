@@ -71,6 +71,7 @@ public sealed class HardcoverService : IHardcoverService
     private const int WantToReadStatus = 1;
     private const int CurrentlyReadingStatus = 2;
     private const int ReadStatus = 3;
+    private const int MinimumAutomaticProgressPercent = 5;
     private const double AutoMatchThreshold = 0.92;
     private const int MaxCoverBytes = 5 * 1024 * 1024;
     private const int MaxRateLimitWaitSeconds = 15;
@@ -79,6 +80,8 @@ public sealed class HardcoverService : IHardcoverService
     private const string DuplicateHardcoverBookMessage = "Another book in your library is already linked to this Hardcover book.";
     private const string UnlinkedBookMessage = "This book was unlinked from Hardcover. Choose a match to link it again.";
     private const string RereadSyncPaused = "Hardcover progress sync resumes when this reread is finished.";
+
+    private static readonly TimeSpan AutomaticProgressInterval = TimeSpan.FromHours(24);
 
     private static readonly HashSet<string> AuthorNameParticles = new(StringComparer.Ordinal)
     {
@@ -321,6 +324,7 @@ public sealed class HardcoverService : IHardcoverService
             usePrefetchedRemote: false,
             prefetchedRemote: null,
             skipIfUnchanged: requireSyncEnabled && !rating.HasValue,
+            limitAutomaticProgress: requireSyncEnabled,
             updateSettingsLastSyncAt: true,
             cancellationToken);
 
@@ -499,6 +503,7 @@ public sealed class HardcoverService : IHardcoverService
                     usePrefetchedRemote: true,
                     prefetchedRemote: remoteUserBook,
                     skipIfUnchanged: true,
+                    limitAutomaticProgress: false,
                     updateSettingsLastSyncAt: false,
                     cancellationToken);
                 if (updatedRemote != null)
@@ -724,6 +729,7 @@ public sealed class HardcoverService : IHardcoverService
         bool usePrefetchedRemote,
         HardcoverUserBook? prefetchedRemote,
         bool skipIfUnchanged,
+        bool limitAutomaticProgress,
         bool updateSettingsLastSyncAt,
         CancellationToken cancellationToken)
     {
@@ -819,8 +825,25 @@ public sealed class HardcoverService : IHardcoverService
             {
                 book.HardcoverUserBookId = remote.UserBookId;
                 book.HardcoverUserBookReadId = remote.ActiveReadId;
-                book.HardcoverLastSyncedAt = UtcNow().UtcDateTime;
+                // Checking unchanged reading progress must not restart the cooldown.
+                if (effectiveStatusId != CurrentlyReadingStatus)
+                {
+                    book.HardcoverLastSyncedAt = UtcNow().UtcDateTime;
+                }
                 return (new HardcoverProgressSyncResult(book.BookId, true, false, completion, effectiveStatusId, estimatedProgressPages, "Synced progress to Hardcover."), remote);
+            }
+
+            if (limitAutomaticProgress && !rating.HasValue && effectiveStatusId == CurrentlyReadingStatus &&
+                remote is { StatusId: CurrentlyReadingStatus, ActiveReadId: not null } &&
+                estimatedProgressPages is { } progressPages && book.PageCount is > 0 and var pageCount)
+            {
+                var previousPages = remote.ActiveReadProgressPages.GetValueOrDefault();
+                var advancePercent = 100.0 * (progressPages - (double)previousPages) / pageCount;
+                if (advancePercent < MinimumAutomaticProgressPercent ||
+                    (book.HardcoverLastSyncedAt is { } lastSync && UtcNow().UtcDateTime - lastSync < AutomaticProgressInterval))
+                {
+                    return (HardcoverProgressSyncResult.SkippedResult(book.BookId, "Automatic Hardcover progress sync is waiting for at least 5 percentage points of progress and 24 hours since the last sync."), remote);
+                }
             }
         }
 

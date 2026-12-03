@@ -979,30 +979,34 @@ public class SrsControllerTests
         var card = await context.SrsCardReviews.AsNoTracking().SingleAsync();
         var original = await context.SrsPhrases.AsNoTracking().SingleAsync();
         var controller = CreateController(context, userId);
-        var validDraft = new SrsCardAdditionalExampleDto("El gato salta.", 12);
+        var textDraft = new SrsCardAdditionalExampleDto("El gato salta.", 12);
+        var generatedDraft = new SrsCardAdditionalExampleDto("El gato mira la luna.");
         var request = new SrsCardContentUpdateDto
         {
             Example = new() { PhraseId = original.SrsPhraseId },
             ExpectedExample = new(null, false),
-            AdditionalExamples = [validDraft, new("Otro gato come.", 13)]
+            AdditionalExamples = [textDraft, generatedDraft, new("Otro gato come.", 13)]
         };
 
         Assert.IsType<NotFoundObjectResult>((await controller.UpdateCardContent(card.SrsCardReviewId, request)).Result);
         Assert.Equal(1, await context.SrsPhrases.CountAsync());
         Assert.Null((await context.SrsCardReviews.AsNoTracking().SingleAsync()).SelectedExamplePhraseId);
 
-        request.AdditionalExamples = [validDraft, validDraft, new("El gato juega.", 12)];
+        request.AdditionalExamples = [textDraft, generatedDraft, textDraft, generatedDraft, new("El gato juega.", 12)];
         var updated = Assert.IsType<SrsCardContentDto>(Assert.IsType<OkObjectResult>(
             (await controller.UpdateCardContent(card.SrsCardReviewId, request)).Result).Value);
         Assert.Equal(original.SrsPhraseId, updated.PrimaryExamplePhraseId);
         Assert.Equal("El ___ duerme.", updated.ClozeSentence);
-        Assert.Equal(3, updated.Phrases.Count);
+        Assert.Equal(4, updated.Phrases.Count);
         var alternative = Assert.Single(updated.Phrases, phrase => phrase.Sentence == "El gato salta.");
         Assert.Equal("Chapter 1", alternative.TextTitle);
+        var generated = Assert.Single(updated.Phrases, phrase => phrase.Sentence == generatedDraft.Sentence);
+        Assert.Null(generated.TextTitle);
+        Assert.Null((await context.SrsPhrases.AsNoTracking().SingleAsync(p => p.SrsPhraseId == generated.SrsPhraseId)).TextId);
 
         request.ExpectedExample = new(original.SrsPhraseId, false);
         Assert.IsType<OkObjectResult>((await controller.UpdateCardContent(card.SrsCardReviewId, request)).Result);
-        Assert.Equal(3, await context.SrsPhrases.CountAsync());
+        Assert.Equal(4, await context.SrsPhrases.CountAsync());
 
         var switched = Assert.IsType<SrsCardContentDto>(Assert.IsType<OkObjectResult>(
             (await controller.UpdateCardContent(card.SrsCardReviewId, new()

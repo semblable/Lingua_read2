@@ -26,7 +26,10 @@ type Choice = {
   example: NonNullable<SrsCardContentUpdate['example']>;
 };
 
+type AdditionalExample = NonNullable<SrsCardContentUpdate['additionalExamples']>[number];
+
 const maxSentenceLength = 1000;
+const maxAdditionalExamples = 12;
 
 const messageFrom = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
@@ -59,7 +62,7 @@ export default function SrsCardEditor({
   const choseExampleRef = useRef(false);
   const [manualSentence, setManualSentence] = useState('');
   const [texts, setTexts] = useState<SrsExampleSuggestion[] | null>(null);
-  const [extraIndexes, setExtraIndexes] = useState<Set<number>>(() => new Set());
+  const [extraExamples, setExtraExamples] = useState<Map<string, AdditionalExample>>(() => new Map());
   const [generated, setGenerated] = useState<SrsExampleSuggestion[]>([]);
   const [lookingUp, setLookingUp] = useState<'texts' | 'ai' | null>(null);
   const [saving, setSaving] = useState(false);
@@ -162,15 +165,15 @@ export default function SrsCardEditor({
         ?? options?.saved?.find(phrase => phrase.srsPhraseId === selectedSavedPhraseId)?.sentence
         ?? (selectedSavedPhraseId === currentExampleId ? sentenceContext : undefined);
   const translationChanged = options != null && translation !== (options.translation ?? '');
-  const additionalExamples = texts?.flatMap(({ sentence, textId }, index) =>
-    extraIndexes.has(index) && choice?.value !== `text-${index}` && sentence && textId != null
-      ? [{ sentence, textId }] : []) ?? [];
+  const additionalExamples = [...extraExamples]
+    .flatMap(([value, example]) => value === choice?.value ? [] : [example]);
   const preservedExample = currentChoice !== 'none' ? { phraseId: savedExampleId }
     : options?.exampleSentenceDisabled ? {} : undefined;
   const example = choice?.value === 'manual' ? { sentence: manualSentence.trim() } : choice?.example
     ?? (additionalExamples.length > 0 ? preservedExample : undefined);
   const needsPrimary = additionalExamples.length > 0 && example == null;
-  const canSave = !saving && options != null && (translationChanged || example != null) && !needsPrimary
+  const exceedsExampleLimit = additionalExamples.length > maxAdditionalExamples;
+  const canSave = !saving && options != null && (translationChanged || example != null) && !needsPrimary && !exceedsExampleLimit
     && (choice?.value !== 'manual' || manualSentence.trim().length > 0);
 
   const save = async (event: FormEvent) => {
@@ -230,13 +233,14 @@ export default function SrsCardEditor({
 
   const renderSuggestion = (source: 'text' | 'ai', suggestion: SrsExampleSuggestion, index: number) => {
     const draft = suggestionChoice(source, suggestion, index);
+    const { sentence, textId, textTitle } = suggestion;
     const radio = renderChoice(draft.value, (
       <>
-        <span dir="auto">{suggestion.sentence}</span>
-        {suggestion.textTitle && <small className="text-muted d-block">{suggestion.textTitle}</small>}
+        <span dir="auto">{sentence}</span>
+        {textTitle && <small className="text-muted d-block">{textTitle}</small>}
       </>
     ), draft.example);
-    if (source !== 'text' || suggestion.textId == null) return radio;
+    if (!sentence || (source === 'text' && textId == null)) return radio;
     const isPrimary = choice?.value === draft.value;
     return (
       <div key={draft.value} className="mb-3">
@@ -244,16 +248,16 @@ export default function SrsCardEditor({
         {!isPrimary && (
           <Form.Check
             className="ms-4 small"
-            id={`${formId}-extra-${index}`}
+            id={`${formId}-extra-${draft.value}`}
             label="Save as another example"
-            aria-label={`Save as another example: ${suggestion.sentence}`}
-            checked={extraIndexes.has(index)}
+            aria-label={`Save as another example: ${sentence}`}
+            checked={extraExamples.has(draft.value)}
             onChange={event => {
               const checked = event.target.checked;
-              setExtraIndexes(previous => {
-                const next = new Set(previous);
-                if (checked) next.add(index);
-                else next.delete(index);
+              setExtraExamples(previous => {
+                const next = new Map(previous);
+                if (checked) next.set(draft.value, { sentence, textId });
+                else next.delete(draft.value);
                 return next;
               });
             }}
@@ -278,8 +282,10 @@ export default function SrsCardEditor({
     </div>
   );
   const moreTextMatches = texts?.slice(1) ?? [];
-  const selectedMoreMatches = moreTextMatches.reduce((count, _, index) =>
-    count + Number(extraIndexes.has(index + 1) || choice?.value === `text-${index + 1}`), 0);
+  const selectedMoreMatches = moreTextMatches.filter((_, index) => {
+    const value = `text-${index + 1}`;
+    return extraExamples.has(value) || choice?.value === value;
+  }).length;
 
   return (
     <Modal
@@ -412,12 +418,15 @@ export default function SrsCardEditor({
                     </div>
                   </details>
                 )}
-                {needsPrimary && <small className="text-muted d-block mb-3" role="status">Choose a primary example before saving the other matches.</small>}
                 {generated.length > 0 && (
                   <div className="mb-3">
                     <h3 className="fs-6">AI suggestions</h3>
                     {generated.map((example, index) => renderSuggestion('ai', example, index))}
                   </div>
+                )}
+                {needsPrimary && <small className="text-muted d-block mb-3" role="status">Choose a primary example before saving the other examples.</small>}
+                {exceedsExampleLimit && (
+                  <Alert variant="warning">Choose up to {maxAdditionalExamples} additional examples per save.</Alert>
                 )}
               </fieldset>
               {saveError && <Alert variant="danger">{saveError}</Alert>}

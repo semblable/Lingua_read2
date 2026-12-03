@@ -19,7 +19,8 @@ namespace LinguaReadApi.Controllers;
 public partial class SrsController
 {
     internal const int MaxExampleLength = 1000;
-    internal const int MaxTextExampleSuggestions = 12;
+    internal const int MaxAdditionalExamples = 12;
+    private const int MaxTextExampleSuggestions = 12;
 
     [HttpGet("cards/{cardId}/examples")]
     public async Task<ActionResult<SrsCardExampleOptionsDto>> GetCardExamples(
@@ -338,8 +339,8 @@ public partial class SrsController
         if (selected is { SrsPhraseId: 0 }) examples.Insert(0, selected);
         foreach (var draft in additional)
         {
-            if (draft == null || string.IsNullOrWhiteSpace(draft.Sentence) || draft.TextId <= 0)
-                return BadRequest(new { Message = "Choose an additional sentence from your texts." });
+            if (draft == null || string.IsNullOrWhiteSpace(draft.Sentence) || draft.TextId is <= 0)
+                return BadRequest(new { Message = "Choose a valid additional example sentence." });
 
             var result = ResolveExampleDraft(draft.Sentence, draft.TextId, word, examples, sources);
             if (result.Error != null) return result.Error;
@@ -570,13 +571,13 @@ public sealed class SrsCardContentUpdateDto
     // Null leaves the example alone. An empty selection clears it from the card.
     public SrsCardExampleSelectionDto? Example { get; set; }
     public SrsCardExampleBaselineDto? ExpectedExample { get; set; }
-    [MaxLength(SrsController.MaxTextExampleSuggestions)]
+    [MaxLength(SrsController.MaxAdditionalExamples)]
     public SrsCardAdditionalExampleDto[]? AdditionalExamples { get; set; }
 }
 
 public sealed record SrsCardAdditionalExampleDto(
     [param: Required, StringLength(SrsController.MaxExampleLength)] string Sentence,
-    [param: Range(1, int.MaxValue)] int TextId);
+    [param: Range(1, int.MaxValue)] int? TextId = null);
 
 public sealed class SrsCardExampleSelectionDto
 {

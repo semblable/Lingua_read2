@@ -283,6 +283,60 @@ describe('SrsReview', () => {
     expect(reviewCard).toHaveTextContent('Mi gato mira la luna.');
   });
 
+  it.each([false, true])('saves several AI and text examples together (new primary: %s)', async (chooseNewPrimary) => {
+    const original = mockCards[0].phrases[0];
+    const generated = [
+      { sentence: 'El gato abre los ojos.', textId: null },
+      { sentence: 'El gato sale al jardín.', textId: null },
+      { sentence: 'Mi gato se esconde.', textId: null },
+    ];
+    const source = { sentence: 'El gato mira la luna.', textId: 19, textTitle: 'Chapter 1' };
+    const saved = [original, ...[...generated, source].map((example, index) => ({ ...example, srsPhraseId: index + 10 }))];
+    const primaryId = chooseNewPrimary ? saved[1].srsPhraseId : original.srsPhraseId;
+    getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: original.srsPhraseId }]);
+    getSrsCardExamples.mockResolvedValueOnce({ translation: 'cat', saved: [original] })
+      .mockResolvedValueOnce({ sources: [source] });
+    generateSrsCardExamples.mockResolvedValueOnce(generated);
+    saveSrsCardContent.mockResolvedValueOnce({
+      translation: 'cat', selectedExamplePhraseId: primaryId, primaryExamplePhraseId: primaryId, phrases: saved,
+    });
+
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Edit card gato' }));
+    fireEvent.click(await editor.findByRole('button', { name: 'Generate with AI' }));
+    const extra = sentence => ({ name: `Save as another example: ${sentence}` });
+    for (const { sentence } of generated) {
+      fireEvent.click(await editor.findByRole('checkbox', extra(sentence)));
+    }
+    fireEvent.click(editor.getByRole('button', { name: 'Find in my texts' }));
+    fireEvent.click(await editor.findByRole('checkbox', extra(source.sentence)));
+    if (chooseNewPrimary) {
+      fireEvent.click(editor.getByRole('radio', { name: generated[0].sentence }));
+      expect(editor.queryByRole('checkbox', extra(generated[0].sentence))).not.toBeInTheDocument();
+    } else {
+      expect(editor.getByRole('radio', { name: original.sentence })).toBeChecked();
+    }
+    expect(saveSrsCardContent).not.toHaveBeenCalled();
+    fireEvent.click(editor.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(saveSrsCardContent).toHaveBeenCalledExactlyOnceWith(101, {
+      example: chooseNewPrimary ? generated[0] : { phraseId: original.srsPhraseId },
+      expectedExample: { selectedExamplePhraseId: null, exampleSentenceDisabled: false },
+      additionalExamples: [
+        ...generated.slice(chooseNewPrimary ? 1 : 0),
+        { sentence: source.sentence, textId: source.textId },
+      ],
+    });
+    const card = screen.getByTestId('translation-review-card');
+    expect(card).toHaveTextContent(chooseNewPrimary ? generated[0].sentence : original.sentence);
+    fireEvent.click(card);
+    expect(screen.getByText('Other examples (4)')).toBeInTheDocument();
+  });
+
   it('finds and previews examples from the answer, saves several, and switches the primary sentence', async () => {
     getAllLanguages.mockResolvedValue([{ ...mockLanguages[0], code: 'es' }]);
     getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: null, phrases: [] }]);

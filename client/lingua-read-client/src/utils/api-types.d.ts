@@ -8126,7 +8126,7 @@ export interface components {
         SrsCardAdditionalExampleDto: {
             sentence?: string | null;
             /** Format: int32 */
-            textId?: number;
+            textId?: number | null;
         };
         SrsCardContentDto: {
             translation?: string | null;

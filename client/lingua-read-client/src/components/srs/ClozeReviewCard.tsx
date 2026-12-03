@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Form } from 'react-bootstrap';
 import { hasModalKeyboardOwner, isInteractiveKeyboardTarget } from '../../utils/keyboard';
 import { lowercaseLookupTerm } from '../../utils/readerText';
+import SrsOtherExamples from './SrsOtherExamples';
 
 export interface ClozeReviewCardProps {
   /** Stable identity used to reset the typed answer and hints when the card changes. */
@@ -315,16 +316,7 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
 
           {answerExample && <p className="srs-sentence mb-2">{answerExample}</p>}
 
-          {otherPhrases.length > 0 && (
-            <div className="mt-2 text-start">
-              <small className="text-muted d-block mb-1">Other mined sentences:</small>
-              {otherPhrases.map((phrase) => (
-                <small key={phrase.srsPhraseId} className="srs-other-phrases d-block mb-1">
-                  "{phrase.sentence}"
-                </small>
-              ))}
-            </div>
-          )}
+          <SrsOtherExamples key={cardId} phrases={otherPhrases} />
         </div>
       )}
     </div>

@@ -16,6 +16,7 @@ type Props = {
   wordTranslationProvider?: string;
   dictionaries?: readonly ReaderDictionary[] | null;
   sentenceContext?: string;
+  mode?: 'card' | 'examples' | 'find-example';
   onClose: () => void;
   onSaved: (content: SrsCardContent) => void;
 };
@@ -29,6 +30,11 @@ const maxSentenceLength = 1000;
 
 const messageFrom = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
+const suggestionChoice = (source: 'text' | 'ai', suggestion: SrsExampleSuggestion, index: number): Choice => ({
+  value: `${source}-${index}`,
+  example: { sentence: suggestion.sentence, textId: suggestion.textId },
+});
+
 export default function SrsCardEditor({
   cardId,
   term,
@@ -38,6 +44,7 @@ export default function SrsCardEditor({
   wordTranslationProvider,
   dictionaries,
   sentenceContext,
+  mode = 'card',
   onClose,
   onSaved,
 }: Props) {
@@ -51,6 +58,7 @@ export default function SrsCardEditor({
   const [choice, setChoice] = useState<Choice | null>(null);
   const [manualSentence, setManualSentence] = useState('');
   const [texts, setTexts] = useState<SrsExampleSuggestion[] | null>(null);
+  const [extraIndexes, setExtraIndexes] = useState<Set<number>>(() => new Set());
   const [generated, setGenerated] = useState<SrsExampleSuggestion[]>([]);
   const [lookingUp, setLookingUp] = useState<'texts' | 'ai' | null>(null);
   const [saving, setSaving] = useState(false);
@@ -60,22 +68,44 @@ export default function SrsCardEditor({
 
   useEffect(() => {
     const controller = new AbortController();
-    getSrsCardExamples(cardId, false, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
-      setOptions(result);
-      setTranslation(result.translation ?? '');
-    }).catch(error => {
-      if (!controller.signal.aborted) setLoadError(messageFrom(error, 'Could not load the card.'));
-    });
+    const load = async () => {
+      let searchedTexts = mode === 'find-example';
+      try {
+        const result = await getSrsCardExamples(cardId, searchedTexts, controller.signal).catch(async error => {
+          if (!searchedTexts || controller.signal.aborted) throw error;
+          searchedTexts = false;
+          const basic = await getSrsCardExamples(cardId, false, controller.signal);
+          if (!controller.signal.aborted) setSuggestionError(messageFrom(error, 'Could not search your texts.'));
+          return basic;
+        });
+        if (controller.signal.aborted) return;
+        setOptions(result);
+        setTranslation(result.translation ?? '');
+        if (searchedTexts) {
+          const matches = result.sources ?? [];
+          setTexts(matches);
+          const hasPrimary = !result.exampleSentenceDisabled && (result.selectedExamplePhraseId != null
+            || (currentExampleId != null && result.saved?.some(phrase => phrase.srsPhraseId === currentExampleId)));
+          if (!hasPrimary && matches[0]) setChoice(suggestionChoice('text', matches[0], 0));
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setLoadError(messageFrom(error, 'Could not load the card.'));
+      }
+    };
+    void load();
     return () => controller.abort();
-  }, [cardId]);
+  }, [cardId, currentExampleId, mode]);
 
   const searchTexts = async () => {
     setLookingUp('texts');
     setSuggestionError(null);
     try {
       const result = await getSrsCardExamples(cardId, true);
-      setTexts(result.sources ?? []);
+      const matches = result.sources ?? [];
+      setTexts(matches);
+      if (mode === 'find-example' && currentChoice === 'none' && matches[0]) {
+        setChoice(previous => previous ?? suggestionChoice('text', matches[0], 0));
+      }
     } catch (error) {
       setSuggestionError(messageFrom(error, 'Could not search your texts.'));
     } finally {
@@ -117,9 +147,11 @@ export default function SrsCardEditor({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [retranslateOpen, saving]);
 
-  const savedExampleId = options?.selectedExamplePhraseId ?? currentExampleId;
+  const savedExampleId = options?.selectedExamplePhraseId
+    ?? options?.saved?.find(phrase => phrase.srsPhraseId === currentExampleId)?.srsPhraseId;
   const currentChoice = options?.exampleSentenceDisabled || savedExampleId == null
     ? 'none' : `saved-${savedExampleId}`;
+  const noSavedExamples = currentChoice === 'none' && !options?.exampleSentenceDisabled && !options?.saved?.length;
   const selectedSavedPhraseId = choice ? choice.example.phraseId : savedExampleId;
   const activeSentenceContext = (choice?.value ?? currentChoice) === 'none'
     ? undefined
@@ -129,7 +161,15 @@ export default function SrsCardEditor({
         ?? options?.saved?.find(phrase => phrase.srsPhraseId === selectedSavedPhraseId)?.sentence
         ?? (selectedSavedPhraseId === currentExampleId ? sentenceContext : undefined);
   const translationChanged = options != null && translation !== (options.translation ?? '');
-  const canSave = !saving && options != null && (translationChanged || choice != null)
+  const additionalExamples = texts?.flatMap(({ sentence, textId }, index) =>
+    extraIndexes.has(index) && choice?.value !== `text-${index}` && sentence && textId != null
+      ? [{ sentence, textId }] : []) ?? [];
+  const preservedExample = currentChoice !== 'none' ? { phraseId: savedExampleId }
+    : options?.exampleSentenceDisabled ? {} : undefined;
+  const example = choice?.value === 'manual' ? { sentence: manualSentence.trim() } : choice?.example
+    ?? (additionalExamples.length > 0 ? preservedExample : undefined);
+  const needsPrimary = additionalExamples.length > 0 && example == null;
+  const canSave = !saving && options != null && (translationChanged || example != null) && !needsPrimary
     && (choice?.value !== 'manual' || manualSentence.trim().length > 0);
 
   const save = async (event: FormEvent) => {
@@ -140,13 +180,14 @@ export default function SrsCardEditor({
     try {
       const content = await saveSrsCardContent(cardId, {
         ...(translationChanged ? { translation, expectedTranslation: options.translation ?? '' } : {}),
-        ...(choice ? {
-          example: choice.value === 'manual' ? { sentence: manualSentence.trim() } : choice.example,
+        ...(example ? {
+          example,
           expectedExample: {
             selectedExamplePhraseId: options.selectedExamplePhraseId ?? null,
             exampleSentenceDisabled: options.exampleSentenceDisabled ?? false,
           },
         } : {}),
+        ...(additionalExamples.length > 0 ? { additionalExamples } : {}),
       });
       onSaved(content);
     } catch (error) {
@@ -158,7 +199,7 @@ export default function SrsCardEditor({
   const renderChoice = (value: string, label: ReactNode, example: Choice['example']) => (
     <Form.Check
       key={value}
-      className="mb-2"
+      className="mb-2 text-break"
       type="radio"
       id={`${formId}-${value}`}
       name={`${formId}-example`}
@@ -178,18 +219,65 @@ export default function SrsCardEditor({
           }
           setRetranslateManualContext(seed.trim() || undefined);
         }
-        setChoice(value === currentChoice && value !== 'none' ? null : { value, example });
+        const restoresCurrent = value === currentChoice
+          && (value !== 'none' || noSavedExamples || options?.exampleSentenceDisabled);
+        setChoice(restoresCurrent ? null : { value, example });
       }}
     />
   );
 
-  const renderSuggestion = (source: 'text' | 'ai', suggestion: SrsExampleSuggestion, index: number) =>
-    renderChoice(`${source}-${index}`, (
+  const renderSuggestion = (source: 'text' | 'ai', suggestion: SrsExampleSuggestion, index: number) => {
+    const draft = suggestionChoice(source, suggestion, index);
+    const radio = renderChoice(draft.value, (
       <>
         <span dir="auto">{suggestion.sentence}</span>
         {suggestion.textTitle && <small className="text-muted d-block">{suggestion.textTitle}</small>}
       </>
-    ), { sentence: suggestion.sentence, textId: suggestion.textId });
+    ), draft.example);
+    if (source !== 'text' || suggestion.textId == null) return radio;
+    const isPrimary = choice?.value === draft.value;
+    return (
+      <div key={draft.value} className="mb-3">
+        {radio}
+        {!isPrimary && (
+          <Form.Check
+            className="ms-4 small"
+            id={`${formId}-extra-${index}`}
+            label="Save as another example"
+            aria-label={`Save as another example: ${suggestion.sentence}`}
+            checked={extraIndexes.has(index)}
+            onChange={event => {
+              const checked = event.target.checked;
+              setExtraIndexes(previous => {
+                const next = new Set(previous);
+                if (checked) next.add(index);
+                else next.delete(index);
+                return next;
+              });
+            }}
+          />
+        )}
+      </div>
+    );
+  };
+
+  const firstTextMatch = texts && (
+    <div className="mb-3">
+      {texts.length > 0 ? (
+        <>
+          <h3 className="fs-6">From your texts</h3>
+          {renderSuggestion('text', texts[0], 0)}
+        </>
+      ) : (
+        <small className="text-muted" role="status">
+          {options?.saved?.length ? 'No additional matches in the texts searched.' : 'No matches in your texts.'}
+        </small>
+      )}
+    </div>
+  );
+  const moreTextMatches = texts?.slice(1) ?? [];
+  const selectedMoreMatches = moreTextMatches.reduce((count, _, index) =>
+    count + Number(extraIndexes.has(index + 1) || choice?.value === `text-${index + 1}`), 0);
 
   return (
     <Modal
@@ -202,7 +290,10 @@ export default function SrsCardEditor({
       aria-labelledby={titleId}
     >
       <Modal.Header closeButton={!saving}>
-        <Modal.Title id={titleId}>Edit card <span dir="auto">{term}</span></Modal.Title>
+        <Modal.Title id={titleId}>
+          {mode === 'card' ? 'Edit card' : mode === 'find-example' ? 'Find an example for' : 'Examples for'}{' '}
+          <span dir="auto">{term}</span>
+        </Modal.Title>
       </Modal.Header>
       <Modal.Body>
         {loadError && <Alert variant="danger">{loadError}</Alert>}
@@ -210,7 +301,7 @@ export default function SrsCardEditor({
         {options && (
           <Form id={formId} onSubmit={save}>
             <fieldset disabled={saving}>
-              <Form.Group controlId={`${formId}-translation`} className="mb-4">
+              {mode === 'card' && <Form.Group controlId={`${formId}-translation`} className="mb-4">
                 <div className="d-flex align-items-center justify-content-between gap-2 mb-1">
                   <Form.Label className="mb-0">Translation</Form.Label>
                   {Boolean(sourceLanguageCode?.trim() && term.trim()) && (
@@ -257,10 +348,12 @@ export default function SrsCardEditor({
                     <DictionaryLookup key={term} dictionaries={dictionaries} term={term} />
                   </div>
                 )}
-              </Form.Group>
+              </Form.Group>}
               <fieldset>
-                <legend className="fs-6 fw-semibold">Example sentence</legend>
-                {renderChoice('none', currentChoice === 'none' && !options.exampleSentenceDisabled && !options.saved?.length
+                <legend className="fs-6 fw-semibold">Primary example</legend>
+                <p className="small text-muted mb-3">Used during review and when you re-translate the term.</p>
+                {mode === 'find-example' && firstTextMatch}
+                {renderChoice('none', noSavedExamples
                   ? 'No example' : (
                     <>
                       <span>Hide examples on this card</span>
@@ -291,11 +384,13 @@ export default function SrsCardEditor({
                 )}
 
                 <div className="d-flex flex-wrap align-items-center gap-2 my-3">
-                  <Button type="button" variant="outline-secondary" size="sm"
-                    className="srs-card-editor-action-btn"
-                    onClick={searchTexts} disabled={lookingUp != null || texts != null}>
-                    {lookingUp === 'texts' ? 'Searching texts…' : 'Find in my texts'}
-                  </Button>
+                  {(mode !== 'find-example' || texts == null) && (
+                    <Button type="button" variant="outline-secondary" size="sm"
+                      className="srs-card-editor-action-btn"
+                      onClick={searchTexts} disabled={lookingUp != null || texts != null}>
+                      {lookingUp === 'texts' ? 'Searching texts…' : 'Find in my texts'}
+                    </Button>
+                  )}
                   <Button type="button" variant="outline-secondary" size="sm"
                     className="srs-card-editor-action-btn"
                     onClick={generateExamples} disabled={lookingUp != null}>
@@ -303,18 +398,19 @@ export default function SrsCardEditor({
                   </Button>
                 </div>
                 {suggestionError && <Alert variant="warning">{suggestionError}</Alert>}
-                {texts && (
-                  <div className="mb-3">
-                    {texts.length > 0 ? (
-                      <>
-                        <h3 className="fs-6">From your texts</h3>
-                        {texts.map((example, index) => renderSuggestion('text', example, index))}
-                      </>
-                    ) : (
-                      <small className="text-muted" role="status">No additional matches in the texts searched.</small>
-                    )}
-                  </div>
+                {mode !== 'find-example' && firstTextMatch}
+                {moreTextMatches.length > 0 && (
+                  <details className="mb-3">
+                    <summary className="small">
+                      More matches ({moreTextMatches.length})
+                      {selectedMoreMatches > 0 && ` · ${selectedMoreMatches} selected`}
+                    </summary>
+                    <div className="mt-2">
+                      {moreTextMatches.map((suggestion, index) => renderSuggestion('text', suggestion, index + 1))}
+                    </div>
+                  </details>
                 )}
+                {needsPrimary && <small className="text-muted d-block mb-3" role="status">Choose a primary example before saving the other matches.</small>}
                 {generated.length > 0 && (
                   <div className="mb-3">
                     <h3 className="fs-6">AI suggestions</h3>
@@ -329,7 +425,9 @@ export default function SrsCardEditor({
       </Modal.Body>
       <Modal.Footer>
         <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button>
-        <Button type="submit" form={formId} disabled={!canSave}>{saving ? 'Saving…' : 'Save changes'}</Button>
+        <Button type="submit" form={formId} disabled={!canSave}>
+          {saving ? 'Saving…' : mode === 'card' ? 'Save changes' : 'Save examples'}
+        </Button>
       </Modal.Footer>
     </Modal>
   );

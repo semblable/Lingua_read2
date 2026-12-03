@@ -8123,6 +8123,11 @@ export interface components {
             percentDaysLearned?: number;
             days?: components["schemas"]["SrsHeatmapDayDto"][] | null;
         };
+        SrsCardAdditionalExampleDto: {
+            sentence?: string | null;
+            /** Format: int32 */
+            textId?: number;
+        };
         SrsCardContentDto: {
             translation?: string | null;
             /** Format: int32 */
@@ -8139,6 +8144,7 @@ export interface components {
             expectedTranslation?: string | null;
             example?: components["schemas"]["SrsCardExampleSelectionDto"];
             expectedExample?: components["schemas"]["SrsCardExampleBaselineDto"];
+            additionalExamples?: components["schemas"]["SrsCardAdditionalExampleDto"][] | null;
         };
         SrsCardCountsDto: {
             /** Format: int32 */

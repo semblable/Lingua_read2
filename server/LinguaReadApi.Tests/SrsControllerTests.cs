@@ -959,6 +959,62 @@ public class SrsControllerTests
     }
 
     [Fact]
+    public async Task CardContent_SavesAdditionalExamplesAtomicallyAndKeepsThePrimary()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var dbOptions = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var context = new AppDbContext(dbOptions);
+        await context.Database.EnsureCreatedAsync();
+        var userId = Guid.NewGuid();
+        var otherUserId = Guid.NewGuid();
+        context.Users.AddRange(new User { Id = userId, UserName = "reader" },
+            new User { Id = otherUserId, UserName = "other_reader" });
+        SeedCardWithPhrase(context, userId, 421, "gato", "El gato duerme.", cardType: "cloze");
+        context.Texts.AddRange(
+            new Text { TextId = 12, UserId = userId, LanguageId = 1, Title = "Chapter 1", Content = "El gato salta. El gato juega." },
+            new Text { TextId = 13, UserId = otherUserId, LanguageId = 1, Title = "Private", Content = "Otro gato come." });
+        await context.SaveChangesAsync();
+
+        var card = await context.SrsCardReviews.AsNoTracking().SingleAsync();
+        var original = await context.SrsPhrases.AsNoTracking().SingleAsync();
+        var controller = CreateController(context, userId);
+        var validDraft = new SrsCardAdditionalExampleDto("El gato salta.", 12);
+        var request = new SrsCardContentUpdateDto
+        {
+            Example = new() { PhraseId = original.SrsPhraseId },
+            ExpectedExample = new(null, false),
+            AdditionalExamples = [validDraft, new("Otro gato come.", 13)]
+        };
+
+        Assert.IsType<NotFoundObjectResult>((await controller.UpdateCardContent(card.SrsCardReviewId, request)).Result);
+        Assert.Equal(1, await context.SrsPhrases.CountAsync());
+        Assert.Null((await context.SrsCardReviews.AsNoTracking().SingleAsync()).SelectedExamplePhraseId);
+
+        request.AdditionalExamples = [validDraft, validDraft, new("El gato juega.", 12)];
+        var updated = Assert.IsType<SrsCardContentDto>(Assert.IsType<OkObjectResult>(
+            (await controller.UpdateCardContent(card.SrsCardReviewId, request)).Result).Value);
+        Assert.Equal(original.SrsPhraseId, updated.PrimaryExamplePhraseId);
+        Assert.Equal("El ___ duerme.", updated.ClozeSentence);
+        Assert.Equal(3, updated.Phrases.Count);
+        var alternative = Assert.Single(updated.Phrases, phrase => phrase.Sentence == "El gato salta.");
+        Assert.Equal("Chapter 1", alternative.TextTitle);
+
+        request.ExpectedExample = new(original.SrsPhraseId, false);
+        Assert.IsType<OkObjectResult>((await controller.UpdateCardContent(card.SrsCardReviewId, request)).Result);
+        Assert.Equal(3, await context.SrsPhrases.CountAsync());
+
+        var switched = Assert.IsType<SrsCardContentDto>(Assert.IsType<OkObjectResult>(
+            (await controller.UpdateCardContent(card.SrsCardReviewId, new()
+            {
+                Example = new() { PhraseId = alternative.SrsPhraseId }, ExpectedExample = request.ExpectedExample
+            })).Result).Value);
+        Assert.Equal(alternative.SrsPhraseId, switched.PrimaryExamplePhraseId);
+        Assert.Contains(switched.Phrases, phrase => phrase.SrsPhraseId == original.SrsPhraseId);
+        Assert.Equal(card.NextReviewAt, (await context.SrsCardReviews.AsNoTracking().SingleAsync()).NextReviewAt);
+    }
+
+    [Fact]
     public async Task CardExamples_GenerationReturnsOnlyMatchingSuggestionsUntilTheUserSaves()
     {
         using var context = CreateContext();

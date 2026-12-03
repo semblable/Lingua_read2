@@ -283,6 +283,142 @@ describe('SrsReview', () => {
     expect(reviewCard).toHaveTextContent('Mi gato mira la luna.');
   });
 
+  it('finds and previews examples from the answer, saves several, and switches the primary sentence', async () => {
+    getAllLanguages.mockResolvedValue([{ ...mockLanguages[0], code: 'es' }]);
+    getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: null, phrases: [] }]);
+    const sources = [
+      { sentence: 'El gato duerme.', textId: 19, textTitle: 'Chapter 1' },
+      { sentence: 'Mi gato mira la luna.', textId: 20, textTitle: 'Chapter 2' },
+      { sentence: 'El gato espera en casa.', textId: 20, textTitle: 'Chapter 2' },
+    ];
+    const saved = sources.map((source, index) => ({ ...source, srsPhraseId: 45 + index }));
+    getSrsCardExamples
+      .mockResolvedValueOnce({ translation: 'cat', selectedExamplePhraseId: null, exampleSentenceDisabled: false, saved: [], sources })
+      .mockResolvedValueOnce({ translation: 'cat', selectedExamplePhraseId: 45, exampleSentenceDisabled: false, saved, sources: [] });
+    saveSrsCardContent
+      .mockResolvedValueOnce({ translation: 'cat', selectedExamplePhraseId: 45, primaryExamplePhraseId: 45, phrases: saved })
+      .mockResolvedValueOnce({ translation: 'cat', selectedExamplePhraseId: 46, primaryExamplePhraseId: 46, phrases: saved });
+    translateText.mockResolvedValueOnce({ translatedText: 'cat' });
+    getWordDefinition.mockResolvedValueOnce({ entries: [] });
+
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    const reviewCard = await screen.findByTestId('translation-review-card');
+    expect(screen.queryByRole('button', { name: 'Find an example' })).not.toBeInTheDocument();
+    fireEvent.click(reviewCard);
+    fireEvent.click(screen.getByRole('button', { name: 'Find an example' }));
+
+    const picker = within(await screen.findByRole('dialog', { name: 'Find an example for gato' }));
+    const suggested = await picker.findByRole('radio', { name: /El gato duerme.*Chapter 1/ });
+    expect(suggested).toBeChecked();
+    expect(getSrsCardExamples).toHaveBeenCalledWith(101, true, expect.any(AbortSignal));
+    expect(saveSrsCardContent).not.toHaveBeenCalled();
+    fireEvent.click(picker.getByRole('radio', { name: 'No example' }));
+    expect(picker.getByRole('button', { name: 'Save examples' })).toBeDisabled();
+    fireEvent.click(suggested);
+    const moreMatches = picker.getByText('More matches (2)');
+    expect(moreMatches.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(moreMatches);
+    fireEvent.click(picker.getByRole('checkbox', { name: /Save as another example: Mi gato/ }));
+    fireEvent.click(picker.getByRole('checkbox', { name: /Save as another example: El gato espera/ }));
+    expect(moreMatches).toHaveTextContent('2 selected');
+    fireEvent.click(picker.getByRole('button', { name: 'Save examples' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const [first, ...others] = sources.map(({ sentence, textId }) => ({ sentence, textId }));
+    expect(saveSrsCardContent).toHaveBeenNthCalledWith(1, 101, {
+      example: first, additionalExamples: others,
+      expectedExample: { selectedExamplePhraseId: null, exampleSentenceDisabled: false },
+    });
+    expect(reviewCard).toHaveTextContent('El gato duerme.');
+    expect(screen.getByText('Other examples (2)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change example' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Examples for gato' }));
+    expect(await editor.findByRole('radio', { name: /El gato duerme.*Chapter 1/ })).toBeChecked();
+    expect(getSrsCardExamples).toHaveBeenLastCalledWith(101, false, expect.any(AbortSignal));
+    fireEvent.click(editor.getByRole('radio', { name: /Mi gato mira la luna.*Chapter 2/ }));
+    fireEvent.click(editor.getByRole('button', { name: 'Save examples' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(saveSrsCardContent).toHaveBeenNthCalledWith(2, 101, {
+      example: { phraseId: 46 }, expectedExample: { selectedExamplePhraseId: 45, exampleSentenceDisabled: false },
+    });
+    expect(screen.getByText('Other examples (2)')).toBeInTheDocument();
+    expect(submitSrsReview).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/ }));
+    expect(screen.getByRole('button', { name: 'Change example' }).compareDocumentPosition(screen.getByTestId('srs-retranslate-tray')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await waitFor(() => expect(translateText).toHaveBeenCalledWith('gato', 'es', 'EN', expect.objectContaining({
+      sentenceContext: 'Mi gato mira la luna.',
+    })));
+  });
+
+  it('keeps manual entry available when no matching example is found', async () => {
+    getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: null, phrases: [] }]);
+    getSrsCardExamples.mockResolvedValueOnce({ translation: 'cat', saved: [], sources: [] });
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    fireEvent.click(await screen.findByTestId('translation-review-card'));
+    fireEvent.click(screen.getByRole('button', { name: 'Find an example' }));
+
+    const picker = within(await screen.findByRole('dialog', { name: 'Find an example for gato' }));
+    expect(await picker.findByText('No matches in your texts.')).toBeInTheDocument();
+    expect(picker.getByRole('button', { name: 'Save examples' })).toBeDisabled();
+    fireEvent.click(picker.getByRole('radio', { name: 'Write or edit an example' }));
+    expect(picker.getByRole('textbox', { name: 'Write an example sentence' })).toBeInTheDocument();
+    fireEvent.click(picker.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(saveSrsCardContent).not.toHaveBeenCalled();
+  });
+
+  it('can save another example on a card that deliberately hides them', async () => {
+    getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: null, phrases: [] }]);
+    const option = { sentence: 'El gato vuelve.', textId: 20, textTitle: 'Chapter 2' };
+    const hidden = { translation: 'cat', exampleSentenceDisabled: true, saved: mockCards[0].phrases };
+    getSrsCardExamples.mockResolvedValueOnce({ ...hidden, sources: [] }).mockResolvedValueOnce({ ...hidden, sources: [option] });
+    saveSrsCardContent.mockResolvedValueOnce({ translation: 'cat', selectedExamplePhraseId: null, primaryExamplePhraseId: null, phrases: [] });
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+
+    const editor = within(await screen.findByRole('dialog', { name: 'Edit card gato' }));
+    fireEvent.click(await editor.findByRole('button', { name: 'Find in my texts' }));
+    fireEvent.click(await editor.findByRole('checkbox', { name: /Save as another example: El gato vuelve/ }));
+    expect(editor.getByRole('radio', { name: /Hide examples on this card/ })).toBeChecked();
+    fireEvent.click(editor.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(saveSrsCardContent).toHaveBeenCalledWith(101, {
+      example: {}, additionalExamples: [{ sentence: option.sentence, textId: option.textId }],
+      expectedExample: { selectedExamplePhraseId: null, exampleSentenceDisabled: true },
+    });
+  });
+
+  it('lets the learner retry a failed automatic text search', async () => {
+    getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: null, phrases: [] }]);
+    const empty = { translation: 'cat', saved: [], sources: [] };
+    getSrsCardExamples.mockRejectedValueOnce(new Error('Text search unavailable'))
+      .mockResolvedValueOnce(empty).mockResolvedValueOnce({ ...empty, sources: [
+        { sentence: 'El gato vuelve.', textId: 20, textTitle: 'Chapter 2' },
+      ] });
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    fireEvent.click(await screen.findByTestId('translation-review-card'));
+    fireEvent.click(screen.getByRole('button', { name: 'Find an example' }));
+
+    const picker = within(await screen.findByRole('dialog', { name: 'Find an example for gato' }));
+    expect(await picker.findByRole('alert')).toHaveTextContent('Text search unavailable');
+    fireEvent.click(picker.getByRole('button', { name: 'Find in my texts' }));
+    expect(await picker.findByRole('radio', { name: /El gato vuelve.*Chapter 2/ })).toBeChecked();
+    expect(picker.queryByRole('alert')).not.toBeInTheDocument();
+    expect(saveSrsCardContent).not.toHaveBeenCalled();
+  });
+
   it.each([[2, 'El gato duerme.'], [null, 'gato']])('uses the server primary example %s for the review prompt', async (primaryExamplePhraseId, prompt) => {
     getSrsDueCards.mockResolvedValue([{
       ...mockCards[0],

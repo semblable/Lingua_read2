@@ -19,6 +19,7 @@ namespace LinguaReadApi.Controllers;
 public partial class SrsController
 {
     internal const int MaxExampleLength = 1000;
+    internal const int MaxTextExampleSuggestions = 12;
 
     [HttpGet("cards/{cardId}/examples")]
     public async Task<ActionResult<SrsCardExampleOptionsDto>> GetCardExamples(
@@ -30,7 +31,7 @@ public partial class SrsController
         if (card == null) return NotFound();
 
         var saved = await CardExampleQuery(card.WordId, userId).AsNoTracking().ToListAsync(cancellationToken);
-        var savedSources = await LoadExampleSourcesAsync(card.Word, saved, null, cancellationToken);
+        var savedSources = await LoadExampleSourcesAsync(card.Word, saved, [], cancellationToken);
         saved.RemoveAll(phrase => phrase.SrsPhraseId != card.SelectedExamplePhraseId
             && !SrsMinedSentences.ContainsTerm(phrase.Sentence, card.Word.Term,
                 ExampleSourceLanguage(phrase, card.Word, savedSources) ?? card.Word.Language));
@@ -274,15 +275,29 @@ public partial class SrsController
     }
 
     [HttpPut("cards/{cardId}/content")]
-    public async Task<ActionResult<SrsCardContentDto>> UpdateCardContent(
+    public Task<ActionResult<SrsCardContentDto>> UpdateCardContent(
         int cardId, SrsCardContentUpdateDto request, CancellationToken cancellationToken = default)
     {
         var userId = GetUserId();
+        // A batch can keep the current primary, so the card's concurrency token alone
+        // cannot serialize it with a concurrent editor adding the same sentence.
+        return request.Example != null
+            ? LessonStudyActivity.AtomicAsync(_context, userId,
+                () => UpdateCardContentAsync(cardId, request, userId, cancellationToken))
+            : UpdateCardContentAsync(cardId, request, userId, cancellationToken);
+    }
+
+    private async Task<ActionResult<SrsCardContentDto>> UpdateCardContentAsync(
+        int cardId, SrsCardContentUpdateDto request, Guid userId, CancellationToken cancellationToken)
+    {
         var card = await CardContentQuery(userId)
             .FirstOrDefaultAsync(c => c.SrsCardReviewId == cardId, cancellationToken);
         if (card == null) return NotFound();
 
         var selection = request.Example;
+        var additional = request.AdditionalExamples ?? [];
+        if (additional.Length > 0 && selection == null)
+            return BadRequest(new { Message = "Choose which example to show before saving additional examples." });
         if (selection != null)
         {
             if (request.ExpectedExample is not { } expected)
@@ -294,7 +309,8 @@ public partial class SrsController
 
         var word = card.Word;
         var examples = await CardExampleQuery(word.WordId, userId).ToListAsync(cancellationToken);
-        var sources = await LoadExampleSourcesAsync(word, examples, selection?.TextId, cancellationToken);
+        var requestedSourceIds = additional.Select(example => example?.TextId).Append(selection?.TextId).OfType<int>();
+        var sources = await LoadExampleSourcesAsync(word, examples, requestedSourceIds, cancellationToken);
 
         SrsPhrase? selected = null;
         if (selection is { PhraseId: int phraseId })
@@ -310,27 +326,24 @@ public partial class SrsController
         }
         else if (selection?.Sentence is string rawSentence && !string.IsNullOrWhiteSpace(rawSentence))
         {
-            var source = selection.TextId is int textId ? sources.GetValueOrDefault(textId) : null;
-            if (source == null && selection.TextId.HasValue)
-                return NotFound(new { Message = "Source text not found in the word’s language." });
-            var language = source == null ? word.Language : Tokenizer.ForTextProfile(word.Language, source.SegmentationProfile);
-            var sentence = Tokenizer.NormalizeText(rawSentence, language).Trim();
-            if (!IsValidExample(sentence, word.Term, language))
-                return BadRequest(new { Message = $"Enter a sentence of at most {MaxExampleLength} characters that contains the term." });
-            selected = examples.Find(p => p.TextId == selection.TextId &&
-                Tokenizer.NormalizeText(p.Sentence, language).Trim() == sentence) ?? new SrsPhrase
-                {
-                    WordId = word.WordId,
-                    UserId = userId,
-                    Sentence = sentence,
-                    TextId = source?.TextId,
-                    TextTitle = source?.Title,
-                    CreatedAt = UtcNow
-                };
+            var result = ResolveExampleDraft(rawSentence, selection.TextId, word, examples, sources);
+            if (result.Error != null) return result.Error;
+            selected = result.Phrase;
         }
         else if (selection?.TextId != null)
         {
             return BadRequest(new { Message = "Choose a sentence from the source text." });
+        }
+
+        if (selected is { SrsPhraseId: 0 }) examples.Insert(0, selected);
+        foreach (var draft in additional)
+        {
+            if (draft == null || string.IsNullOrWhiteSpace(draft.Sentence) || draft.TextId <= 0)
+                return BadRequest(new { Message = "Choose an additional sentence from your texts." });
+
+            var result = ResolveExampleDraft(draft.Sentence, draft.TextId, word, examples, sources);
+            if (result.Error != null) return result.Error;
+            if (result.Phrase is { SrsPhraseId: 0 } phrase && !examples.Contains(phrase)) examples.Insert(0, phrase);
         }
 
         if (request.Translation != null &&
@@ -339,12 +352,7 @@ public partial class SrsController
 
         if (selection != null)
         {
-            if (selected is { SrsPhraseId: 0 })
-            {
-                _context.SrsPhrases.Add(selected);
-                examples.Insert(0, selected);
-            }
-
+            _context.SrsPhrases.AddRange(examples.Where(phrase => phrase.SrsPhraseId == 0));
             card.SelectedExamplePhrase = selected;
             // A tracked card is loaded without its selected phrase, so setting a null
             // navigation alone is not enough to clear the existing foreign key.
@@ -387,11 +395,36 @@ public partial class SrsController
 
     private sealed record ExampleSource(int TextId, string Title, string? SegmentationProfile);
 
+    private (SrsPhrase? Phrase, ActionResult? Error) ResolveExampleDraft(string rawSentence, int? textId,
+        Word word, List<SrsPhrase> examples, Dictionary<int, ExampleSource> sources)
+    {
+        var source = textId is int id ? sources.GetValueOrDefault(id) : null;
+        if (source == null && textId.HasValue)
+            return (null, NotFound(new { Message = "Source text not found in the word’s language." }));
+
+        var language = source == null ? word.Language : Tokenizer.ForTextProfile(word.Language, source.SegmentationProfile);
+        var sentence = Tokenizer.NormalizeText(rawSentence, language).Trim();
+        if (!IsValidExample(sentence, word.Term, language))
+            return (null, BadRequest(new { Message = $"Enter a sentence of at most {MaxExampleLength} characters that contains the term." }));
+
+        var phrase = examples.Find(p => p.TextId == textId &&
+            Tokenizer.NormalizeText(p.Sentence, language).Trim() == sentence) ?? new SrsPhrase
+            {
+                WordId = word.WordId,
+                UserId = word.UserId,
+                Sentence = sentence,
+                TextId = source?.TextId,
+                TextTitle = source?.Title,
+                CreatedAt = UtcNow
+            };
+        return (phrase, null);
+    }
+
     private async Task<Dictionary<int, ExampleSource>> LoadExampleSourcesAsync(Word word,
-        List<SrsPhrase> examples, int? additionalSourceId, CancellationToken cancellationToken)
+        List<SrsPhrase> examples, IEnumerable<int> requestedSourceIds, CancellationToken cancellationToken)
     {
         var sourceIds = examples.Where(p => p.TextId.HasValue).Select(p => p.TextId!.Value).ToHashSet();
-        if (additionalSourceId is int id) sourceIds.Add(id);
+        sourceIds.UnionWith(requestedSourceIds);
         if (sourceIds.Count == 0) return [];
 
         return await _context.Texts.AsNoTracking()
@@ -462,7 +495,6 @@ public partial class SrsController
     private async Task<List<SrsExampleSuggestionDto>> FindTextExamplesAsync(
         Word word, List<SrsPhrase> saved, CancellationToken cancellationToken)
     {
-        const int maxSuggestions = 12;
         const int maxTexts = 30;
         var results = new List<SrsExampleSuggestionDto>();
         var seen = saved.Select(p => Tokenizer.NormalizeText(p.Sentence, word.Language).Trim())
@@ -488,7 +520,7 @@ public partial class SrsController
                 var sentence = Tokenizer.NormalizeText(candidate, profile).Trim();
                 if (!IsValidExample(sentence, word.Term, profile) || !seen.Add(sentence)) continue;
                 results.Add(new SrsExampleSuggestionDto(sentence, text.TextId, text.Title));
-                if (results.Count == maxSuggestions) return results;
+                if (results.Count == MaxTextExampleSuggestions) return results;
             }
         }
         return results;
@@ -538,7 +570,13 @@ public sealed class SrsCardContentUpdateDto
     // Null leaves the example alone. An empty selection clears it from the card.
     public SrsCardExampleSelectionDto? Example { get; set; }
     public SrsCardExampleBaselineDto? ExpectedExample { get; set; }
+    [MaxLength(SrsController.MaxTextExampleSuggestions)]
+    public SrsCardAdditionalExampleDto[]? AdditionalExamples { get; set; }
 }
+
+public sealed record SrsCardAdditionalExampleDto(
+    [param: Required, StringLength(SrsController.MaxExampleLength)] string Sentence,
+    [param: Range(1, int.MaxValue)] int TextId);
 
 public sealed class SrsCardExampleSelectionDto
 {

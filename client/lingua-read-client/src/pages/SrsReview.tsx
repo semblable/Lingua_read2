@@ -25,6 +25,7 @@ import {
 import ClozeReviewCard from '../components/srs/ClozeReviewCard';
 import SrsAnswerTools from '../components/srs/SrsAnswerTools';
 import SrsCardEditor from '../components/srs/SrsCardEditor';
+import SrsOtherExamples from '../components/srs/SrsOtherExamples';
 import SrsCardInfoModal from '../components/srs/SrsCardInfoModal';
 import SrsCardDisplaySettings from '../components/srs/SrsCardDisplaySettings';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
@@ -202,7 +203,10 @@ const SrsReview = () => {
   const [sessionComplete, setSessionComplete] = useState(false);
   const [reviewedCount, setReviewedCount] = useState(0);
   const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
-  const [editingCardId, setEditingCardId] = useState<number | null>(null);
+  const [editingCard, setEditingCard] = useState<{
+    id: number;
+    mode: 'card' | 'examples' | 'find-example';
+  } | null>(null);
   const [retranslateTrayOpen, setRetranslateTrayOpen] = useState(false);
   const [savingAnswerTranslation, setSavingAnswerTranslation] = useState(false);
   const [presentationId, setPresentationId] = useState(0);
@@ -214,16 +218,24 @@ const SrsReview = () => {
   const [submitting, setSubmitting] = useState(false);
   const sessionIdRef = useRef(0);
   const gradedCardIdsRef = useRef<Set<number>>(new Set());
+  const exampleShortcutRef = useRef<HTMLButtonElement | null>(null);
+  const restoreExampleFocusRef = useRef(false);
   const cardActionBusy = submitting || savingAnswerTranslation;
 
   useEffect(() => () => {
     sessionIdRef.current++;
   }, []);
 
+  useEffect(() => {
+    if (editingCard || !restoreExampleFocusRef.current) return;
+    restoreExampleFocusRef.current = false;
+    exampleShortcutRef.current?.focus();
+  }, [editingCard]);
+
   const { readDurationMs } = useCardReviewTimer({
     presentationId,
     isActive: sessionStarted && !sessionComplete && currentCard != null,
-    isPaused: inspectedCardId != null || editingCardId != null || showSettingsModal || cardActionBusy || retranslateTrayOpen,
+    isPaused: inspectedCardId != null || editingCard != null || showSettingsModal || cardActionBusy || retranslateTrayOpen,
   });
 
   // Stats
@@ -428,7 +440,7 @@ const SrsReview = () => {
       setReviewedCount(0);
       setSessionDurationMs(0);
       setInspectedCardId(null);
-      setEditingCardId(null);
+      setEditingCard(null);
       setRetranslateTrayOpen(false);
       setSavingAnswerTranslation(false);
       setLastGrade(null);
@@ -478,10 +490,9 @@ const SrsReview = () => {
 
   const otherPhrases = useMemo(() => {
     if (exampleSentenceDisplay === 'hidden' || !currentCard?.phrases?.length) return [];
-    if (!primaryPhrase) return currentCard.phrases.slice(0, 2);
+    if (!primaryPhrase) return currentCard.phrases;
     return currentCard.phrases
-      .filter((phrase) => phrase.srsPhraseId !== primaryPhrase.srsPhraseId)
-      .slice(0, 2);
+      .filter((phrase) => phrase.srsPhraseId !== primaryPhrase.srsPhraseId);
   }, [currentCard, exampleSentenceDisplay, primaryPhrase]);
 
   const patchCardInSession = (cardId: number, patch: Partial<DueCard>) => {
@@ -499,9 +510,15 @@ const SrsReview = () => {
     patchCardInSession(cardId, content);
   };
 
+  const closeCardEditor = () => {
+    restoreExampleFocusRef.current = editingCard != null && editingCard.mode !== 'card';
+    setEditingCard(null);
+  };
+
   const handleCardSaved = (cardId: number, content: SrsCardContent) => {
     applyCardContentUpdate(cardId, content);
-    setEditingCardId(null);
+    if (editingCard?.mode !== 'card') setStatusNotice('Examples saved.');
+    closeCardEditor();
   };
 
   // Handle grading
@@ -640,7 +657,7 @@ const SrsReview = () => {
         e.ctrlKey ||
         e.metaKey ||
         inspectedCardId != null ||
-        editingCardId != null ||
+        editingCard != null ||
         showSettingsModal ||
         retranslateTrayOpen ||
         savingAnswerTranslation ||
@@ -656,7 +673,7 @@ const SrsReview = () => {
 
       if ((e.key === 'e' || e.key === 'E') && !cardActionBusy && currentCard?.srsCardReviewId != null) {
         e.preventDefault();
-        setEditingCardId(currentCard.srsCardReviewId);
+        setEditingCard({ id: currentCard.srsCardReviewId, mode: 'card' });
         return;
       }
 
@@ -678,7 +695,7 @@ const SrsReview = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sessionStarted, sessionComplete, isFlipped, handleGrade, inspectedCardId, editingCardId, showSettingsModal, retranslateTrayOpen, savingAnswerTranslation, cardActionBusy, currentCard?.srsCardReviewId]);
+  }, [sessionStarted, sessionComplete, isFlipped, handleGrade, inspectedCardId, editingCard, showSettingsModal, retranslateTrayOpen, savingAnswerTranslation, cardActionBusy, currentCard?.srsCardReviewId]);
 
   const handleLanguageChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const langId = e.target.value;
@@ -696,7 +713,7 @@ const SrsReview = () => {
     setAnalytics(null);
     setSuspendedCards([]);
     setInspectedCardId(null);
-    setEditingCardId(null);
+    setEditingCard(null);
     setRetranslateTrayOpen(false);
     setSavingAnswerTranslation(false);
     setSubmitting(false);
@@ -731,7 +748,7 @@ const SrsReview = () => {
   // Remove the current card from the session (suspended or buried) and move on
   const removeCardFromSession = (cardId: number) => {
     if (currentCard?.srsCardReviewId !== cardId) return;
-    setEditingCardId(null);
+    setEditingCard(null);
     setInspectedCardId(null);
     setLastGrade(null);
     setUndoVisible(false);
@@ -769,7 +786,7 @@ const SrsReview = () => {
         setRetranslateTrayOpen(false);
         setSavingAnswerTranslation(false);
         setPresentationId(id => id + 1);
-        setEditingCardId(null);
+        setEditingCard(null);
         setInspectedCardId(null);
         setStatusNotice(`Suspended "${suspendingCard.term}" — replaced with "${result.replacementCard.term}".`);
       } else {
@@ -1797,7 +1814,7 @@ const SrsReview = () => {
             gradedCardIdsRef.current.clear();
             setStatusNotice(null);
             setInspectedCardId(null);
-            setEditingCardId(null);
+            setEditingCard(null);
             setRetranslateTrayOpen(false);
             setSavingAnswerTranslation(false);
             setSessionStarted(false);
@@ -1875,7 +1892,7 @@ const SrsReview = () => {
                   variant="outline-secondary"
                   size="sm"
                   className="py-0 px-1"
-                  onClick={() => setEditingCardId(currentCard.srsCardReviewId ?? null)}
+                  onClick={() => currentCard.srsCardReviewId != null && setEditingCard({ id: currentCard.srsCardReviewId, mode: 'card' })}
                   disabled={cardActionBusy || currentCard.srsCardReviewId == null}
                   title="Edit card (E)"
                   aria-label="Edit card"
@@ -1924,26 +1941,40 @@ const SrsReview = () => {
                     mixedModeSessionSeed
                   ));
               const renderCloze = CLOZE_REVIEW_ENABLED && wantCloze && !!currentCard.clozeSentence;
-              const answerTools = isFlipped && currentCard.srsCardReviewId != null ? (
-                <SrsAnswerTools
-                  key={`${currentCard.srsCardReviewId}-${presentationId}`}
-                  cardId={currentCard.srsCardReviewId}
-                  term={currentCard.term ?? ''}
-                  currentTranslation={currentCard.translation ?? ''}
-                  sourceLanguageCode={matchingLanguageCode}
-                  targetLanguageCode={targetLanguageCode}
-                  wordTranslationProvider={wordTranslationProvider}
-                  sentenceContext={primaryPhrase?.sentence ?? undefined}
-                  dictionaries={deckDictionaries}
-                  disabled={submitting}
-                  onTrayOpenChange={setRetranslateTrayOpen}
-                  onSavingChange={setSavingAnswerTranslation}
-                  onRefreshTranslation={(latest) => patchCardInSession(currentCard.srsCardReviewId!, { translation: latest })}
-                  onTranslationSaved={(content) => {
-                    applyCardContentUpdate(currentCard.srsCardReviewId!, content);
-                    setStatusNotice(`Updated translation for "${currentCard.term}".`);
-                  }}
-                />
+              const cardId = currentCard.srsCardReviewId;
+              const answerTools = isFlipped && cardId != null ? (
+                <>
+                  <Button
+                    ref={exampleShortcutRef}
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="p-0 mb-2 srs-answer-tool-link"
+                    disabled={cardActionBusy}
+                    onClick={() => setEditingCard({ id: cardId, mode: primaryPhrase ? 'examples' : 'find-example' })}
+                  >
+                    {primaryPhrase ? 'Change example' : 'Find an example'}
+                  </Button>
+                  <SrsAnswerTools
+                    key={`${cardId}-${presentationId}`}
+                    cardId={cardId}
+                    term={currentCard.term ?? ''}
+                    currentTranslation={currentCard.translation ?? ''}
+                    sourceLanguageCode={matchingLanguageCode}
+                    targetLanguageCode={targetLanguageCode}
+                    wordTranslationProvider={wordTranslationProvider}
+                    sentenceContext={primaryPhrase?.sentence ?? undefined}
+                    dictionaries={deckDictionaries}
+                    disabled={submitting}
+                    onTrayOpenChange={setRetranslateTrayOpen}
+                    onSavingChange={setSavingAnswerTranslation}
+                    onRefreshTranslation={(latest) => patchCardInSession(cardId, { translation: latest })}
+                    onTranslationSaved={(content) => {
+                      applyCardContentUpdate(cardId, content);
+                      setStatusNotice(`Updated translation for "${currentCard.term}".`);
+                    }}
+                  />
+                </>
               ) : null;
 
               if (renderCloze) {
@@ -2012,16 +2043,7 @@ const SrsReview = () => {
                         </p>
                       )}
 
-                      {otherPhrases.length > 0 && (
-                        <div className="mt-2 text-start">
-                          <small className="text-muted d-block mb-1">Other saved examples:</small>
-                          {otherPhrases.map((phrase) => (
-                            <small key={phrase.srsPhraseId} className="srs-other-phrases d-block mb-1">
-                              "{phrase.sentence}"
-                            </small>
-                          ))}
-                        </div>
-                      )}
+                      <SrsOtherExamples key={presentationId} phrases={otherPhrases} />
                     </div>
                   )}
                 </div>
@@ -2050,10 +2072,11 @@ const SrsReview = () => {
         </Card>
       )}
 
-      {editingCardId != null && editingCardId === currentCard?.srsCardReviewId && (
+      {editingCard && editingCard.id === currentCard?.srsCardReviewId && (
         <SrsCardEditor
-          key={editingCardId}
-          cardId={editingCardId}
+          key={editingCard.id}
+          cardId={editingCard.id}
+          mode={editingCard.mode}
           term={currentCard.term ?? ''}
           currentExampleId={primaryPhrase?.srsPhraseId}
           sourceLanguageCode={matchingLanguageCode}
@@ -2061,8 +2084,8 @@ const SrsReview = () => {
           wordTranslationProvider={wordTranslationProvider}
           dictionaries={deckDictionaries}
           sentenceContext={primaryPhrase?.sentence ?? undefined}
-          onClose={() => setEditingCardId(null)}
-          onSaved={content => handleCardSaved(editingCardId, content)}
+          onClose={closeCardEditor}
+          onSaved={content => handleCardSaved(editingCard.id, content)}
         />
       )}
       <SrsCardInfoModal

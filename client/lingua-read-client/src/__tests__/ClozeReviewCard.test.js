@@ -84,7 +84,7 @@ describe('ClozeReviewCard', () => {
     expect(screen.getByTestId('cloze-input')).toHaveValue('');
   });
 
-  test('renders other mined sentences on the back face', () => {
+  test('groups other saved examples in a disclosure on the back face', () => {
     render(
       <ClozeReviewCard
         {...baseProps}
@@ -95,9 +95,10 @@ describe('ClozeReviewCard', () => {
         ]}
       />
     );
-    expect(screen.getByText(/Other mined sentences:/i)).toBeInTheDocument();
-    expect(screen.getByText('"A cat is a cat."')).toBeInTheDocument();
-    expect(screen.getByText('"My cat sleeps."')).toBeInTheDocument();
+    const summary = screen.getByText('Other examples (2)');
+    expect(summary.closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('A cat is a cat.')).toBeInTheDocument();
+    expect(screen.getByText('My cat sleeps.')).toBeInTheDocument();
   });
 
   test('autofocuses the input on the front face', () => {

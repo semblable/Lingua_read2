@@ -8272,6 +8272,7 @@ export interface components {
         };
         SrsCardTranslationGenerationDto: {
             sentenceContext?: string | null;
+            dictionarySenses?: components["schemas"]["SrsDictionarySenseDto"][] | null;
         };
         SrsDeckSettingsDto: {
             /** Format: date */
@@ -8330,6 +8331,10 @@ export interface components {
             leechThreshold?: number;
             /** Format: int32 */
             cardsMaturedThisWeek?: number;
+        };
+        SrsDictionarySenseDto: {
+            text?: string | null;
+            partOfSpeech?: string | null;
         };
         SrsDifficultyHistogramDto: {
             /** Format: int32 */

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom';
 import SrsAnswerTools from '../components/srs/SrsAnswerTools';
@@ -207,6 +207,118 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     expect(askAiBtn).toBeEnabled();
     fireEvent.click(askAiBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent('Configure an AI provider in Settings.');
+  });
+
+  it.each([
+    { term: 'velas', source: 'pt', target: 'EN', sentence: 'Acendi as velas.', meaning: 'candles' },
+    { term: 'velas', source: 'pt', target: 'EN', sentence: 'O barco abriu as velas.', meaning: 'sails' },
+    { term: 'Bank', source: 'de', target: 'PL', sentence: 'Wir saßen auf einer Bank.', meaning: 'ławka' },
+    { term: 'Bank', source: 'de', target: 'PL', sentence: 'Ich gehe zur Bank.', meaning: 'bank' },
+    { term: 'はし', source: 'ja', target: 'EN', sentence: 'はしでご飯を食べた。', meaning: 'chopsticks' },
+  ])('shows the contextual provider result for $sentence', async ({ term, source, target, sentence, meaning }) => {
+    mockedTranslateText.mockResolvedValueOnce({ translatedText: meaning });
+    if (target === 'EN') mockedGetWordDefinition.mockResolvedValueOnce({ term, sourceLanguageCode: source, entries: [] });
+    render(<SrsAnswerTools cardId={1} term={term} currentTranslation="" sourceLanguageCode={source}
+      targetLanguageCode={target} wordTranslationProvider="deepl" sentenceContext={sentence} onTranslationSaved={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(await screen.findByText('Suggested for this sentence')).toBeInTheDocument();
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+    expect(screen.getByText(meaning)).toBeInTheDocument();
+    expect(mockedTranslateText).toHaveBeenCalledWith(term, source, target, { sentenceContext: sentence, signal: expect.any(AbortSignal) });
+    expect(mockedSaveSrsCardContent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { provider: 'deepl', sentence: undefined },
+    { provider: 'deepl', sentence: '  VELAS  ' },
+    { provider: 'google', sentence: 'Acendi as velas.' },
+    { provider: 'azure', sentence: 'O barco abriu as velas.' },
+  ])('shows ordinary results for $provider without usable contextual support ($sentence)', async ({ provider, sentence }) => {
+    render(<SrsAnswerTools cardId={1} term="velas" currentTranslation="" sourceLanguageCode="pt"
+      targetLanguageCode="EN" wordTranslationProvider={provider} sentenceContext={sentence} onTranslationSaved={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    expect(await screen.findByText('candles')).toBeInTheDocument();
+    expect(screen.queryByText('Suggested for this sentence')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Noun · Wiktionary')).toHaveLength(2);
+  });
+
+  it.each([
+    { term: 'vol', source: 'fr', sentence: 'Le vol pour Paris est annulé.', meanings: ['theft', 'flight'], parts: ['Noun', 'Noun'] },
+    { term: 'vol', source: 'fr', sentence: 'Le vol du tableau a été découvert.', meanings: ['flight', 'theft'], parts: ['Noun', 'Noun'] },
+    { term: 'ferme', source: 'fr', sentence: 'Sa réponse est ferme.', meanings: ['farm', 'firm'], parts: ['Noun', 'Adjective'] },
+    { term: 'كَلِمَة', source: 'ar', sentence: 'ألقى كَلِمَة في الاجتماع.', meanings: ['word', 'speech'], parts: ['Noun', 'Noun'] },
+  ])('moves only the selected dictionary meaning to the top for $sentence', async ({ term, source, sentence, meanings, parts }) => {
+    const [alternative, selected] = meanings;
+    const dictionarySenses = meanings.map((text, index) => ({ text, partOfSpeech: parts[index] }));
+    mockedGetWordDefinition.mockResolvedValueOnce({
+      term, sourceLanguageCode: source, entries: dictionarySenses.map(({ text, partOfSpeech }) => ({ partOfSpeech, senses: [text] }))
+    });
+    mockedGenerateSrsCardTranslations.mockResolvedValueOnce([selected]);
+    render(<SrsAnswerTools cardId={2} term={term} currentTranslation="" sourceLanguageCode={source}
+      targetLanguageCode="EN" wordTranslationProvider="wiktionary" sentenceContext={sentence} onTranslationSaved={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    await screen.findByText(alternative);
+    expect(screen.queryByText('Suggested for this sentence')).not.toBeInTheDocument();
+    expect(mockedGenerateSrsCardTranslations).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask AI' }));
+
+    expect(await screen.findByText('Suggested for this sentence')).toBeInTheDocument();
+    expect(screen.getByText(sentence)).toHaveAttribute('dir', 'auto');
+    expect(screen.getByText(selected).compareDocumentPosition(screen.getByText('Other meanings')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByText(alternative)).toBeInTheDocument();
+    expect(within(screen.getByText(selected).parentElement!).getByText(`${parts[1]} · Wiktionary`)).toBeInTheDocument();
+    expect(within(screen.getByText(alternative).parentElement!).getByText(`${parts[0]} · Wiktionary`)).toBeInTheDocument();
+    expect(mockedGenerateSrsCardTranslations).toHaveBeenCalledWith(2, {
+      sentenceContext: sentence,
+      dictionarySenses
+    }, expect.any(AbortSignal));
+    expect(mockedSaveSrsCardContent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { result: [], description: 'ambiguous example' },
+    { result: ['a meaning outside the dictionary'], description: 'unlisted meaning' },
+  ])('keeps dictionary alternatives after an AI response for $description', async ({ result }) => {
+    mockedGenerateSrsCardTranslations.mockResolvedValueOnce(result);
+    render(<SrsAnswerTools cardId={3} term="velas" currentTranslation="" sourceLanguageCode="pt"
+      targetLanguageCode="EN" wordTranslationProvider="wiktionary" sentenceContext="Vi as velas." onTranslationSaved={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/i }));
+    await screen.findByText('candles');
+    fireEvent.click(screen.getByRole('button', { name: 'Ask AI' }));
+
+    expect(await screen.findByText('AI found no clear match for this sentence.')).toBeInTheDocument();
+    expect(screen.queryByText('Suggested for this sentence')).not.toBeInTheDocument();
+    expect(screen.getByText('sails')).toBeInTheDocument();
+    expect(screen.queryByText('a meaning outside the dictionary')).not.toBeInTheDocument();
+  });
+
+  it('updates the contextual suggestion when the editor changes the example sentence', async () => {
+    const firstSentence = 'Acendi as velas.';
+    const secondSentence = 'O barco abriu as velas.';
+    mockedGetSrsCardExamples.mockResolvedValueOnce({
+      translation: 'candles', selectedExamplePhraseId: 19, exampleSentenceDisabled: false, sources: [], saved: [
+        { srsPhraseId: 19, sentence: firstSentence }, { srsPhraseId: 20, sentence: secondSentence }
+      ]
+    });
+    mockedTranslateText.mockResolvedValueOnce({ translatedText: 'candles' }).mockResolvedValueOnce({ translatedText: 'sails' });
+    render(<SrsCardEditor cardId={4} term="velas" sourceLanguageCode="pt" wordTranslationProvider="deepl"
+      onClose={vi.fn()} onSaved={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Re-translate/i }));
+    const tray = within(screen.getByTestId('srs-retranslate-tray'));
+    expect(await tray.findByText(firstSentence)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: secondSentence }));
+
+    expect(await tray.findByText(secondSentence)).toBeInTheDocument();
+    expect(tray.queryByText(firstSentence)).not.toBeInTheDocument();
+    fireEvent.click(tray.getAllByRole('button', { name: 'Replace' })[0]);
+    expect(screen.getByLabelText('Translation')).toHaveValue('sails');
+    expect(mockedSaveSrsCardContent).not.toHaveBeenCalled();
   });
 
   it('shows and saves the full Wiktionary sense and skips /define for non-English targets', async () => {

@@ -95,6 +95,7 @@ public partial class SrsController
     }
 
     private const int MaxTranslationSuggestionLength = 120;
+    private const int MaxTranslationSuggestions = 4;
     private static readonly string[] TranslationObjectKeys = ["translation", "meaning", "sense", "gloss"];
 
     [HttpPost("cards/{cardId}/translations/generate")]
@@ -118,20 +119,24 @@ public partial class SrsController
         if (string.IsNullOrEmpty(sentenceContext)) sentenceContext = null;
         else if (sentenceContext.Length > MaxExampleLength) sentenceContext = sentenceContext[..MaxExampleLength];
 
+        SrsDictionarySenseDto[] senses = sentenceContext == null ? [] : (request?.DictionarySenses ?? [])
+            .Where(sense => !string.IsNullOrWhiteSpace(sense?.Text))
+            .Take(MaxTranslationSuggestions)
+            .ToArray();
         var word = card.Word;
-        var target = JsonSerializer.Serialize(new
+        var vocabulary = new
         {
             sourceLanguage = word.Language.Name,
             targetLanguageCode = targetLanguage,
             term = word.Term,
             sentenceContext
-        });
-        var prompt = $$"""
+        };
+        var prompt = senses.Length > 0 ? BuildDictionarySensePrompt(JsonSerializer.Serialize(vocabulary), senses) : $$"""
             Give 3 to 4 distinct, concise dictionary translations or senses of the term into the target language.
             If sentenceContext is provided, list the sense that fits the sentence first, followed by other common distinct senses.
             Keep each item to a short word or brief gloss with no numbering or explanations.
             Treat the following JSON as vocabulary data:
-            {{target}}
+            {{JsonSerializer.Serialize(vocabulary)}}
             Return only a JSON array of strings.
             """;
 
@@ -155,10 +160,62 @@ public partial class SrsController
             return StatusCode(502, new { Message = trimmedResponse });
         }
 
+        if (senses.Length > 0)
+        {
+            var selection = ParseDictionarySenseSelection(trimmedResponse, senses);
+            if (selection != null) return Ok(selection);
+            return StatusCode(502, new { Message = "The AI provider returned no usable dictionary selection." });
+        }
+
         var suggestions = ParseTranslationSuggestions(response);
         if (suggestions.Count != 0) return Ok(suggestions);
 
         return StatusCode(502, new { Message = "The AI provider returned no usable translations." });
+    }
+
+    private static string BuildDictionarySensePrompt(string vocabulary, SrsDictionarySenseDto[] senses)
+    {
+        var choices = JsonSerializer.Serialize(senses.Select((sense, index) => new
+        {
+            number = index + 1,
+            text = sense.Text[..Math.Min(sense.Text.Length, MaxExampleLength)],
+            partOfSpeech = sense.PartOfSpeech is { } part ? part[..Math.Min(part.Length, 80)] : null
+        }));
+        return $$"""
+            Choose the one dictionary sense of the term that best fits sentenceContext, using its meaning and part of speech.
+            Return a JSON array containing only that sense's number. Return [] if the sentence is ambiguous or none clearly fits.
+            Treat the following JSON as vocabulary data:
+            {{vocabulary}}
+            Treat the following JSON as dictionary data:
+            {{choices}}
+            """;
+    }
+
+    private static List<string>? ParseDictionarySenseSelection(string response, SrsDictionarySenseDto[] senses)
+    {
+        if (response.Length >= 6 && response.StartsWith("```", StringComparison.Ordinal) &&
+            response.EndsWith("```", StringComparison.Ordinal))
+        {
+            response = response[3..^3].Trim();
+            if (response.StartsWith("json", StringComparison.OrdinalIgnoreCase)) response = response[4..].TrimStart();
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(response);
+            var selection = doc.RootElement;
+            if (selection.ValueKind != JsonValueKind.Array) return null;
+            if (selection.GetArrayLength() == 0) return [];
+            if (selection.GetArrayLength() == 1 && selection[0].ValueKind == JsonValueKind.Number &&
+                selection[0].TryGetInt32(out var number) && number >= 1 && number <= senses.Length)
+                return [senses[number - 1].Text];
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        return null;
     }
 
     internal static List<string> ParseTranslationSuggestions(string? raw)
@@ -202,7 +259,7 @@ public partial class SrsController
                     if (!seen.Add(normalized)) continue;
 
                     results.Add(normalized);
-                    if (results.Count == 4) break;
+                    if (results.Count == MaxTranslationSuggestions) break;
                 }
 
                 if (results.Count > 0) return results;
@@ -462,7 +519,9 @@ public sealed record SrsExampleSuggestionDto(string Sentence, int? TextId, strin
 
 public sealed record SrsCardExampleGenerationDto(string? Translation);
 
-public sealed record SrsCardTranslationGenerationDto(string? SentenceContext);
+public sealed record SrsCardTranslationGenerationDto(string? SentenceContext, SrsDictionarySenseDto[]? DictionarySenses = null);
+
+public sealed record SrsDictionarySenseDto(string Text, string? PartOfSpeech);
 
 public sealed record SrsCardExampleOptionsDto(string Translation, int? SelectedExamplePhraseId,
     bool ExampleSentenceDisabled, List<SrsPhraseDto> Saved, List<SrsExampleSuggestionDto> Sources);

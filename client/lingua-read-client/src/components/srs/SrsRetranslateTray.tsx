@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Spinner } from 'react-bootstrap';
 import { getWordDefinition, translateText } from '../../utils/api/translation';
 import { generateSrsCardTranslations } from '../../utils/api/srsCardContent';
@@ -6,6 +6,8 @@ import { generateSrsCardTranslations } from '../../utils/api/srsCardContent';
 export type RetranslateCandidate = {
   text: string;
   source: string;
+  partOfSpeech?: string;
+  sentenceContext?: string;
 };
 
 export type SrsRetranslateTrayProps = {
@@ -104,7 +106,7 @@ export function leadingGloss(text: string): string {
  * prioritizing meanings whose leading gloss is not already shown or repeated.
  */
 export function selectWiktionaryCandidates(
-  entries: Array<{ senses?: string[] }> | undefined,
+  entries: Array<{ senses?: string[]; partOfSpeech?: string | null }> | undefined,
   existingFullTexts: string[],
   deprioritizedTexts: string[] = [],
   limit = MAX_WIKTIONARY_SENSES
@@ -117,6 +119,7 @@ export function selectWiktionaryCandidates(
   const repeated: RetranslateCandidate[] = [];
 
   for (const entry of entries ?? []) {
+    const partOfSpeech = entry.partOfSpeech?.trim();
     for (const raw of entry.senses ?? []) {
       const text = raw.trim();
       if (!text) continue;
@@ -124,7 +127,7 @@ export function selectWiktionaryCandidates(
       if (seenFull.has(key)) continue;
       seenFull.add(key);
       const gloss = leadingGloss(text);
-      const candidate = { text, source: 'Wiktionary' };
+      const candidate = { text, source: 'Wiktionary', ...(partOfSpeech ? { partOfSpeech } : {}) };
       if (seenGlosses.has(gloss)) {
         repeated.push(candidate);
       } else if (knownGlosses.has(gloss)) {
@@ -148,7 +151,7 @@ function mergeCandidates(existing: RetranslateCandidate[], additions: Retranslat
     const key = raw.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    next.push({ text: raw, source: item.source });
+    next.push({ ...item, text: raw });
   }
   return next;
 }
@@ -171,11 +174,17 @@ export default function SrsRetranslateTray({
   const [candidates, setCandidates] = useState<RetranslateCandidate[]>([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [lookupError, setLookupError] = useState<string | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiLoaded, setAiLoaded] = useState(false);
+  const [aiStatus, setAiStatus] = useState<'idle' | 'loading' | 'loaded' | 'no-match'>('idle');
   const [aiError, setAiError] = useState<string | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
   const currentTranslationRef = useRef(currentTranslation);
+  const normalizedProvider = (wordTranslationProvider ?? '').trim().toLowerCase();
+  const isWiktionary = normalizedProvider === 'wiktionary';
+  const isEnglishTarget = isEnglishCode(targetLanguageCode);
+  const trimmedContext = sentenceContext?.trim();
+  const lookupContext = trimmedContext && trimmedContext.toLowerCase() !== term.trim().toLowerCase()
+    ? trimmedContext
+    : undefined;
 
   useEffect(() => {
     currentTranslationRef.current = currentTranslation;
@@ -186,11 +195,7 @@ export default function SrsRetranslateTray({
     const { signal } = controller;
     let active = true;
 
-    const normalizedProvider = (wordTranslationProvider ?? '').trim().toLowerCase();
-    const isWiktionary = normalizedProvider === 'wiktionary';
-    const isEnglishTarget = isEnglishCode(targetLanguageCode);
-    const trimmedContext = sentenceContext?.trim() || undefined;
-    const label = isWiktionary && !isEnglishTarget ? 'Wiktionary (English)' : providerLabel(wordTranslationProvider);
+    const label = isWiktionary && !isEnglishTarget ? 'Wiktionary (English)' : providerLabel(normalizedProvider);
 
     const run = async () => {
       aiAbortRef.current?.abort();
@@ -198,8 +203,7 @@ export default function SrsRetranslateTray({
       setLoadingInitial(true);
       setLookupError(null);
       setCandidates([]);
-      setAiLoading(false);
-      setAiLoaded(false);
+      setAiStatus('idle');
       setAiError(null);
 
       try {
@@ -227,7 +231,7 @@ export default function SrsRetranslateTray({
           term,
           sourceLanguageCode,
           targetLanguageCode,
-          trimmedContext ? { signal, sentenceContext: trimmedContext } : { signal }
+          lookupContext ? { signal, sentenceContext: lookupContext } : { signal }
         );
         const definePromise = isEnglishTarget
           ? getWordDefinition(term, sourceLanguageCode, { signal })
@@ -240,7 +244,7 @@ export default function SrsRetranslateTray({
         if (translateRes.status === 'fulfilled') {
           const text = translateRes.value?.translatedText?.trim();
           if (text) {
-            next.push({ text, source: label });
+            next.push({ text, source: label, sentenceContext: normalizedProvider === 'deepl' ? lookupContext : undefined });
           }
         }
         if (defineRes.status === 'fulfilled') {
@@ -277,33 +281,51 @@ export default function SrsRetranslateTray({
       aiAbortRef.current?.abort();
       aiAbortRef.current = null;
     };
-  }, [cardId, term, sourceLanguageCode, targetLanguageCode, wordTranslationProvider, sentenceContext]);
+  }, [cardId, term, sourceLanguageCode, targetLanguageCode, normalizedProvider, isWiktionary, isEnglishTarget,
+    lookupContext]);
 
   const handleAskAi = async () => {
-    if (loadingInitial || aiLoading || aiLoaded) return;
+    if (loadingInitial || aiStatus !== 'idle') return;
     aiAbortRef.current?.abort();
     const controller = new AbortController();
     aiAbortRef.current = controller;
 
-    setAiLoading(true);
+    setAiStatus('loading');
     setAiError(null);
     try {
+      const dictionarySenses = isWiktionary && isEnglishTarget && lookupContext
+        ? candidates.map(({ text, partOfSpeech }) => ({ text, partOfSpeech }))
+        : [];
       const suggestions = await generateSrsCardTranslations(
         cardId,
-        sentenceContext?.trim() ? { sentenceContext: sentenceContext.trim() } : {},
+        {
+          ...(lookupContext ? { sentenceContext: lookupContext } : {}),
+          ...(dictionarySenses.length > 0 ? { dictionarySenses } : {})
+        },
         controller.signal
       );
       if (controller.signal.aborted) return;
+      if (dictionarySenses.length > 0) {
+        const selected = suggestions?.length === 1
+          ? candidates.find(candidate => candidate.text === suggestions[0])
+          : undefined;
+        if (selected) {
+          setCandidates([{ ...selected, sentenceContext: lookupContext }, ...candidates.filter(candidate => candidate !== selected)]);
+        }
+        setAiStatus(selected ? 'loaded' : 'no-match');
+        return;
+      }
+
       const aiCandidates = (suggestions ?? []).map(text => ({ text, source: 'AI' }));
       setCandidates(prev => mergeCandidates(prev, aiCandidates));
-      setAiLoaded(true);
+      setAiStatus('loaded');
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
       setAiError(messageFrom(err, 'Could not generate AI translations.'));
     } finally {
       if (aiAbortRef.current === controller) {
         aiAbortRef.current = null;
-        setAiLoading(false);
+        setAiStatus(status => status === 'loading' ? 'idle' : status);
       }
     }
   };
@@ -335,46 +357,59 @@ export default function SrsRetranslateTray({
               {savesImmediately && (
                 <p className="small text-muted mb-1">Choosing a suggestion here immediately updates the term’s saved translation.</p>
               )}
-              {candidates.map(candidate => {
+              {candidates.map((candidate, index) => {
                 const isCurrent = trimmedCurrent.length > 0
                   && candidate.text.toLowerCase() === trimmedCurrent.toLowerCase();
                 const combined = trimmedCurrent.length > 0
                   ? appendTranslation(trimmedCurrent, candidate.text)
                   : null;
                 return (
-                  <div key={candidate.text.toLowerCase()} className="srs-retranslate-row">
-                    <div className="srs-retranslate-text">
-                      <span dir="auto">{candidate.text}</span>
-                      <span className="srs-retranslate-source ms-2">{candidate.source}</span>
-                    </div>
-                    <div className="d-flex align-items-center gap-1 flex-shrink-0">
-                      {isCurrent ? (
-                        <span className="text-muted small">(current)</span>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-sm py-0 px-2 srs-retranslate-use-btn"
-                            disabled={busy}
-                            onClick={() => onReplace(candidate.text)}
-                          >
-                            {trimmedCurrent ? 'Replace' : 'Use'}
-                          </button>
-                          {combined && (
+                  <Fragment key={candidate.text.toLowerCase()}>
+                    {candidate.sentenceContext && (
+                      <div className="small">
+                        <div className="fw-semibold">Suggested for this sentence</div>
+                        <div className="text-muted text-break" dir="auto">{candidate.sentenceContext}</div>
+                      </div>
+                    )}
+                    {index === 1 && candidates[0].sentenceContext && (
+                      <div className="small fw-semibold mt-1 pt-2 border-top">Other meanings</div>
+                    )}
+                    <div className="srs-retranslate-row">
+                      <div className="srs-retranslate-text">
+                        <span dir="auto">{candidate.text}</span>
+                        <span className="srs-retranslate-source ms-2">
+                          {candidate.partOfSpeech ? `${candidate.partOfSpeech} · ${candidate.source}` : candidate.source}
+                        </span>
+                      </div>
+                      <div className="d-flex align-items-center gap-1 flex-shrink-0">
+                        {isCurrent ? (
+                          <span className="text-muted small">(current)</span>
+                        ) : (
+                          <>
                             <button
                               type="button"
-                              className="btn btn-sm py-0 px-2 srs-retranslate-add-btn"
+                              className="btn btn-sm py-0 px-2 srs-retranslate-use-btn"
                               disabled={busy}
-                              onClick={() => onAppend(combined)}
-                              title={`Add to "${trimmedCurrent}"`}
+                              onClick={() => onReplace(candidate.text)}
                             >
-                              + Add
+                              {trimmedCurrent ? 'Replace' : 'Use'}
                             </button>
-                          )}
-                        </>
-                      )}
+                            {combined && (
+                              <button
+                                type="button"
+                                className="btn btn-sm py-0 px-2 srs-retranslate-add-btn"
+                                disabled={busy}
+                                onClick={() => onAppend(combined)}
+                                title={`Add to "${trimmedCurrent}"`}
+                              >
+                                + Add
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </Fragment>
                 );
               })}
             </div>
@@ -392,15 +427,18 @@ export default function SrsRetranslateTray({
       {aiError && (
         <div className="small text-danger mt-1" role="alert">{aiError}</div>
       )}
+      {aiStatus === 'no-match' && (
+        <div className="small text-muted mt-1" role="status">AI found no clear match for this sentence.</div>
+      )}
 
       <div className="d-flex align-items-center justify-content-between gap-2 mt-2 pt-1 border-top">
         <button
           type="button"
           className="btn btn-link btn-sm p-0 srs-answer-tool-link"
-          disabled={loadingInitial || aiLoading || aiLoaded || busy}
+          disabled={loadingInitial || aiStatus !== 'idle' || busy}
           onClick={handleAskAi}
         >
-          {aiLoading ? 'Asking AI…' : aiLoaded ? 'AI options loaded' : 'Ask AI'}
+          {aiStatus === 'loading' ? 'Asking AI…' : aiStatus === 'loaded' ? 'AI options loaded' : 'Ask AI'}
         </button>
         <button
           type="button"

@@ -81,6 +81,58 @@ public class SrsCardTranslationsTests
         Assert.Contains("Acendi as velas na sala.", capturedPrompt);
     }
 
+    [Theory]
+    [InlineData("Acendi as velas.", "[1]", "candles")]
+    [InlineData("O barco abriu as velas.", "```json\n[2]\n```", "sails")]
+    [InlineData("Vi as velas.", "[]", null)]
+    public async Task GenerateCardTranslations_SelectsOnlyAnOfferedSenseOrReturnsNoMatch(
+        string sentence, string providerResponse, string? expected)
+    {
+        using var context = CreateContext();
+        var (userId, cardId) = SeedCard(context, "EN");
+        string? capturedPrompt = null;
+        var service = new Mock<IStoryGenerationService>();
+        service.Setup(s => s.GenerateStoryAsync(It.IsAny<string>(), It.IsAny<int>()))
+            .Callback<string, int>((prompt, _) => capturedPrompt = prompt)
+            .ReturnsAsync(providerResponse);
+        var factory = new Mock<IStoryGenerationServiceFactory>();
+        factory.Setup(f => f.GetServiceForUserAsync(userId)).ReturnsAsync(service.Object);
+
+        var result = await CreateController(context, userId, factory.Object).GenerateCardTranslations(
+            cardId, new SrsCardTranslationGenerationDto(sentence, [new("candles", "Noun"), new("sails", "Noun")]));
+
+        var ok = Assert.IsType<OkObjectResult>(result.Result);
+        var items = Assert.IsType<List<string>>(ok.Value);
+        if (expected == null) Assert.Empty(items);
+        else Assert.Equal(expected, Assert.Single(items));
+        Assert.NotNull(capturedPrompt);
+        Assert.Contains(sentence, capturedPrompt);
+        Assert.Contains("\"text\":\"sails\",\"partOfSpeech\":\"Noun\"", capturedPrompt);
+    }
+
+    [Theory]
+    [InlineData("[0]")]
+    [InlineData("[3]")]
+    [InlineData("[1,2]")]
+    [InlineData("[[1],[2]]")]
+    [InlineData("[2] or [1]")]
+    [InlineData("{\"choices\":[2]}")]
+    [InlineData("[\"a meaning outside the dictionary\"]")]
+    public async Task GenerateCardTranslations_RejectsInvalidDictionarySelection(string providerResponse)
+    {
+        using var context = CreateContext();
+        var (userId, cardId) = SeedCard(context, "EN");
+        var service = new Mock<IStoryGenerationService>();
+        service.Setup(s => s.GenerateStoryAsync(It.IsAny<string>(), It.IsAny<int>())).ReturnsAsync(providerResponse);
+        var factory = new Mock<IStoryGenerationServiceFactory>();
+        factory.Setup(f => f.GetServiceForUserAsync(userId)).ReturnsAsync(service.Object);
+
+        var result = await CreateController(context, userId, factory.Object).GenerateCardTranslations(cardId,
+            new SrsCardTranslationGenerationDto("O barco abriu as velas.", [new("candles", "Noun"), new("sails", "Noun")]));
+
+        Assert.Equal(502, Assert.IsType<ObjectResult>(result.Result).StatusCode);
+    }
+
     [Fact]
     public async Task GenerateCardTranslations_ParsesFencedOrObjectJsonFallback()
     {

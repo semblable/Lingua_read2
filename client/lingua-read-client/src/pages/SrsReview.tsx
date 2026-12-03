@@ -43,6 +43,7 @@ type HeatmapEntry = SrsHeatmap[number];
 // What undo needs to put the session back as it was before the last grade.
 type LastGrade = {
   card: DueCard;
+  clozePrompt: string | null;
   queue: SessionQueue<DueCard>;
   clientEventId: string;
   logId: number | null; // null while the grade waits in the offline queue
@@ -198,7 +199,10 @@ const SrsReview = () => {
   const [queue, setQueue] = useState<SessionQueue<DueCard>>({ unseen: [], learning: [] });
   const [currentCard, setCurrentCard] = useState<DueCard | null>(null);
   const [lastGrade, setLastGrade] = useState<LastGrade | null>(null);
-  const [isFlipped, setIsFlipped] = useState(false);
+  // Undefined is the front face. On reveal, keep the prompt the learner answered
+  // through grading even if they edit the card's example from the answer.
+  const [revealedClozePrompt, setRevealedClozePrompt] = useState<string | null | undefined>(undefined);
+  const isFlipped = revealedClozePrompt !== undefined;
   const [sessionStarted, setSessionStarted] = useState(false);
   const [sessionComplete, setSessionComplete] = useState(false);
   const [reviewedCount, setReviewedCount] = useState(0);
@@ -411,13 +415,13 @@ const SrsReview = () => {
     const next = nextCard(q, Date.now());
     setQueue(next ? takeCard(q, next) : q);
     setCurrentCard(next);
-    setIsFlipped(false);
+    setRevealedClozePrompt(undefined);
     setRetranslateTrayOpen(false);
     setSavingAnswerTranslation(false);
     setPresentationId(id => id + 1);
     if (!next) setSessionComplete(true);
     return next;
-  }, [setQueue, setCurrentCard, setIsFlipped, setRetranslateTrayOpen, setSavingAnswerTranslation, setSessionComplete]);
+  }, [setQueue, setCurrentCard, setRetranslateTrayOpen, setSavingAnswerTranslation, setSessionComplete]);
 
   // Start review session
   const startSession = async () => {
@@ -461,6 +465,12 @@ const SrsReview = () => {
   };
 
   const exampleSentenceDisplay = currentCard?.exampleSentenceDisplay ?? settings?.srsExampleSentenceDisplay ?? 'front';
+  const cardType = settings?.srsCardType ?? 'translation';
+  const wantsCloze = cardType === 'cloze' || (cardType === 'mixed' &&
+    shouldRenderClozeForMixedMode(currentCard?.srsCardReviewId ?? 0, mixedModeSessionSeed));
+  const clozePrompt = CLOZE_REVIEW_ENABLED && wantsCloze ? currentCard?.clozeSentence || null : null;
+  const displayedClozePrompt = isFlipped ? revealedClozePrompt : clozePrompt;
+  const revealCard = useCallback(() => setRevealedClozePrompt(clozePrompt), [clozePrompt]);
 
   // The due cards are all in the selected language; its substitutions are part of
   // how terms are keyed, so sentence matching needs them too.
@@ -523,7 +533,7 @@ const SrsReview = () => {
 
   // Handle grading
   const handleGrade = useCallback(async (grade: number) => {
-    if (!currentCard || cardActionBusy) return;
+    if (!currentCard || revealedClozePrompt === undefined || cardActionBusy) return;
     if (currentCard.srsCardReviewId == null) return;
     const activeSessionId = sessionIdRef.current;
     const durationMs = readDurationMs();
@@ -561,6 +571,7 @@ const SrsReview = () => {
 
       setLastGrade({
         card: currentCard,
+        clozePrompt: revealedClozePrompt,
         queue,
         clientEventId: submitted.clientEventId,
         logId: submitted.queued ? null : submitted.result.srsReviewLogId ?? null,
@@ -579,7 +590,7 @@ const SrsReview = () => {
         setSubmitting(false);
       }
     }
-  }, [currentCard, queue, cardActionBusy, loadStats, advance, readDurationMs, setStatusNotice, setError]);
+  }, [currentCard, revealedClozePrompt, queue, cardActionBusy, loadStats, advance, readDurationMs, setStatusNotice, setError]);
 
   const handleUndo = async () => {
     if (cardActionBusy || !lastGrade) return;
@@ -608,7 +619,7 @@ const SrsReview = () => {
       setCurrentCard(lastGrade.card);
       setLastGrade(null);
       setSessionComplete(false);
-      setIsFlipped(true); // Show back of the card they just undid
+      setRevealedClozePrompt(lastGrade.clozePrompt);
       setRetranslateTrayOpen(false);
       setSavingAnswerTranslation(false);
       setPresentationId(id => id + 1);
@@ -680,7 +691,7 @@ const SrsReview = () => {
       if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
         if (!isFlipped) {
-          setIsFlipped(true);
+          revealCard();
         }
       } else if (isFlipped) {
         switch (e.key) {
@@ -695,7 +706,7 @@ const SrsReview = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sessionStarted, sessionComplete, isFlipped, handleGrade, inspectedCardId, editingCard, showSettingsModal, retranslateTrayOpen, savingAnswerTranslation, cardActionBusy, currentCard?.srsCardReviewId]);
+  }, [sessionStarted, sessionComplete, isFlipped, handleGrade, revealCard, inspectedCardId, editingCard, showSettingsModal, retranslateTrayOpen, savingAnswerTranslation, cardActionBusy, currentCard?.srsCardReviewId]);
 
   const handleLanguageChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const langId = e.target.value;
@@ -782,7 +793,7 @@ const SrsReview = () => {
         setLastGrade(null);
         setUndoVisible(false);
         setCurrentCard(result.replacementCard);
-        setIsFlipped(false);
+        setRevealedClozePrompt(undefined);
         setRetranslateTrayOpen(false);
         setSavingAnswerTranslation(false);
         setPresentationId(id => id + 1);
@@ -1926,21 +1937,6 @@ const SrsReview = () => {
 
             {/* Front: Sentence (translation or cloze) */}
             {(() => {
-              // Decide per-card whether to render a cloze view. "translation" (default)
-              // never renders cloze; "cloze" always wants it; "mixed" uses a per-session
-              // seeded hash so the cloze/translation choice is unpredictable across
-              // sessions but stable within one. Cards lacking a server-supplied
-              // clozeSentence (e.g. term not present in any mined phrase) fall back to
-              // the translation view.
-              const cardTypeSetting = settings?.srsCardType ?? 'translation';
-              const wantCloze =
-                cardTypeSetting === 'cloze' ||
-                (cardTypeSetting === 'mixed' &&
-                  shouldRenderClozeForMixedMode(
-                    currentCard.srsCardReviewId ?? 0,
-                    mixedModeSessionSeed
-                  ));
-              const renderCloze = CLOZE_REVIEW_ENABLED && wantCloze && !!currentCard.clozeSentence;
               const cardId = currentCard.srsCardReviewId;
               const answerTools = isFlipped && cardId != null ? (
                 <>
@@ -1977,21 +1973,21 @@ const SrsReview = () => {
                 </>
               ) : null;
 
-              if (renderCloze) {
+              if (displayedClozePrompt) {
                 return (
                   <div
                     className="flex-grow-1 d-flex flex-column justify-content-center align-items-center"
                     style={{ minHeight: '200px' }}
                   >
                     <ClozeReviewCard
-                      key={`${currentCard.srsCardReviewId}-${currentCard.clozeSentence}`}
+                      key={`${presentationId}-${displayedClozePrompt}`}
                       cardId={currentCard.srsCardReviewId ?? 0}
-                      clozeSentence={currentCard.clozeSentence!}
+                      clozeSentence={displayedClozePrompt}
                       term={currentCard.term ?? ''}
                       languageCode={matchingLanguageCode}
                       translation={currentCard.translation ?? ''}
                       isFlipped={isFlipped}
-                      onReveal={() => setIsFlipped(true)}
+                      onReveal={revealCard}
                       answerActions={answerTools}
                       answerExample={exampleSentenceDisplay === 'answer' && primaryPhrase
                         ? renderSentenceWithHighlight(primaryPhrase.sentence, currentCard.term)
@@ -2006,7 +2002,7 @@ const SrsReview = () => {
                 <div
                   className="flex-grow-1 d-flex flex-column justify-content-center align-items-center text-center"
                   style={{ cursor: !isFlipped ? 'pointer' : 'default', minHeight: '200px' }}
-                  onClick={() => !isFlipped && setIsFlipped(true)}
+                  onClick={() => !isFlipped && revealCard()}
                   data-testid="translation-review-card"
                 >
                   {exampleSentenceDisplay === 'front' && primaryPhrase ? (

@@ -3,6 +3,7 @@ import { Dropdown } from 'react-bootstrap';
 import { ApiError } from '../../utils/api/client';
 import { getSrsCardExamples, saveSrsCardContent, type SrsCardContent } from '../../utils/api/srsCardContent';
 import { buildTermDictionaryLinks, type ReaderDictionary } from '../../utils/dictionaries';
+import { hasModalKeyboardOwner } from '../../utils/keyboard';
 import SrsRetranslateTray from './SrsRetranslateTray';
 
 export type SrsAnswerToolsProps = {
@@ -94,7 +95,7 @@ export default function SrsAnswerTools({
   useEffect(() => {
     if (!trayOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || hasModalKeyboardOwner()) return;
       if (e.key === 'Escape' && !saving) {
         e.preventDefault();
         e.stopPropagation();

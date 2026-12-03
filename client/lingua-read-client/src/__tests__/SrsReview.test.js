@@ -374,6 +374,27 @@ describe('SrsReview', () => {
     expect(saveSrsCardContent).not.toHaveBeenCalled();
   });
 
+  it('lets Escape dismiss the example editor without closing the re-translation tray underneath', async () => {
+    getAllLanguages.mockResolvedValue([{ ...mockLanguages[0], code: 'es' }]);
+    getSrsCardExamples.mockResolvedValueOnce({ translation: 'cat', saved: mockCards[0].phrases });
+    translateText.mockResolvedValue({ translatedText: 'cat' });
+    getWordDefinition.mockResolvedValue({ entries: [] });
+    renderComponent();
+    await selectSpanish();
+    fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+    fireEvent.click(await screen.findByTestId('translation-review-card'));
+    fireEvent.click(screen.getByRole('button', { name: /Re-translate/ }));
+    expect(await screen.findByTestId('srs-retranslate-tray')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Change example' }));
+    const editor = await screen.findByRole('dialog', { name: 'Examples for gato' });
+
+    fireEvent.keyDown(editor, { key: 'Escape', code: 'Escape', keyCode: 27 });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByTestId('srs-retranslate-tray')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Change example' })).toHaveFocus();
+  });
+
   it('can save another example on a card that deliberately hides them', async () => {
     getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: null, phrases: [] }]);
     const option = { sentence: 'El gato vuelve.', textId: 20, textTitle: 'Chapter 2' };
@@ -398,13 +419,12 @@ describe('SrsReview', () => {
     });
   });
 
-  it('lets the learner retry a failed automatic text search', async () => {
+  it.each([false, true])('lets the learner retry a failed text search (manual choice: %s)', async (manualChoice) => {
     getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: null, phrases: [] }]);
     const empty = { translation: 'cat', saved: [], sources: [] };
+    let finishSearch;
     getSrsCardExamples.mockRejectedValueOnce(new Error('Text search unavailable'))
-      .mockResolvedValueOnce(empty).mockResolvedValueOnce({ ...empty, sources: [
-        { sentence: 'El gato vuelve.', textId: 20, textTitle: 'Chapter 2' },
-      ] });
+      .mockResolvedValueOnce(empty).mockImplementationOnce(() => new Promise(resolve => { finishSearch = resolve; }));
     renderComponent();
     await selectSpanish();
     fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
@@ -414,7 +434,19 @@ describe('SrsReview', () => {
     const picker = within(await screen.findByRole('dialog', { name: 'Find an example for gato' }));
     expect(await picker.findByRole('alert')).toHaveTextContent('Text search unavailable');
     fireEvent.click(picker.getByRole('button', { name: 'Find in my texts' }));
-    expect(await picker.findByRole('radio', { name: /El gato vuelve.*Chapter 2/ })).toBeChecked();
+    if (manualChoice) {
+      fireEvent.click(picker.getByRole('radio', { name: 'Write or edit an example' }));
+      fireEvent.click(picker.getByRole('radio', { name: 'No example' }));
+    }
+    finishSearch({ ...empty, sources: [{ sentence: 'El gato vuelve.', textId: 20, textTitle: 'Chapter 2' }] });
+    const suggested = await picker.findByRole('radio', { name: /El gato vuelve.*Chapter 2/ });
+    if (manualChoice) {
+      expect(suggested).not.toBeChecked();
+      expect(picker.getByRole('radio', { name: 'No example' })).toBeChecked();
+      expect(picker.getByRole('button', { name: 'Save examples' })).toBeDisabled();
+    } else {
+      expect(suggested).toBeChecked();
+    }
     expect(picker.queryByRole('alert')).not.toBeInTheDocument();
     expect(saveSrsCardContent).not.toHaveBeenCalled();
   });
@@ -1185,6 +1217,72 @@ describe('SrsReview', () => {
       expect(card).not.toHaveTextContent('El gato duerme.');
       fireEvent.keyDown(within(card).getByTestId('cloze-input'), { key: 'Enter' });
       expect(card).toHaveTextContent('El gato duerme.');
+    });
+
+    it('keeps the revealed cloze prompt, typed answer and hints when the primary example changes', async () => {
+      const another = { srsPhraseId: 2, sentence: 'Mi gato corre.' };
+      const phrases = [...clozeCard.phrases, another];
+      getSrsDueCards.mockResolvedValue([{ ...clozeCard, phrases }]);
+      getSrsCardExamples.mockResolvedValueOnce({ translation: 'cat', saved: phrases });
+      saveSrsCardContent.mockResolvedValueOnce({
+        translation: 'cat',
+        selectedExamplePhraseId: 2,
+        primaryExamplePhraseId: 2,
+        phrases,
+        clozeSentence: 'Mi ___ corre.',
+      });
+      submitSrsReview.mockResolvedValueOnce({
+        ...graduated(1),
+        result: { isLearning: true, nextReviewAt: new Date(Date.now() + 60_000).toISOString() },
+      });
+      renderWithCardType('cloze', 'answer');
+      await selectSpanish();
+      fireEvent.click(screen.getByRole('button', { name: 'Start Review' }));
+      const input = await screen.findByTestId('cloze-input');
+      fireEvent.keyDown(input, { key: 'h', altKey: true });
+      fireEvent.change(input, { target: { value: 'gato' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.click(screen.getByRole('button', { name: 'Change example' }));
+
+      const editor = within(await screen.findByRole('dialog', { name: 'Examples for gato' }));
+      fireEvent.click(await editor.findByRole('radio', { name: 'Mi gato corre.' }));
+      fireEvent.click(editor.getByRole('button', { name: 'Save examples' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(screen.getByTestId('cloze-sentence')).toHaveTextContent('El ___ duerme.');
+      expect(screen.getByTestId('cloze-user-answer')).toHaveTextContent('gato');
+      expect(screen.getByTestId('cloze-hint-usage')).toHaveTextContent('1 of 4 letters revealed');
+      expect(screen.getByTestId('cloze-review-card')).toHaveTextContent('Mi gato corre.');
+      fireEvent.click(screen.getByRole('button', { name: /^Again/ }));
+      expect(await screen.findByTestId('cloze-input')).toHaveValue('');
+      expect(screen.getByTestId('cloze-sentence')).toHaveTextContent('Mi ___ corre.');
+    });
+
+    it('starts using a newly available cloze prompt when the card is presented again', async () => {
+      const example = { srsPhraseId: 1, sentence: 'El gato duerme.' };
+      getSrsDueCards.mockResolvedValue([{ ...mockCards[0], phrases: [], clozeSentence: null }]);
+      getSrsCardExamples.mockResolvedValueOnce({ saved: [], sources: [{ sentence: example.sentence, textId: 12 }] });
+      saveSrsCardContent.mockResolvedValueOnce({
+        translation: 'cat', primaryExamplePhraseId: 1, phrases: [example], clozeSentence: 'El ___ duerme.',
+      });
+      submitSrsReview.mockResolvedValueOnce({
+        ...graduated(1),
+        result: { isLearning: true, nextReviewAt: new Date(Date.now() + 60_000).toISOString() },
+      });
+      renderWithCardType('cloze', 'answer');
+      await selectSpanish();
+      fireEvent.click(screen.getByRole('button', { name: 'Start Review' }));
+      fireEvent.click(await screen.findByTestId('translation-review-card'));
+      fireEvent.click(screen.getByRole('button', { name: 'Find an example' }));
+
+      const editor = within(await screen.findByRole('dialog', { name: 'Find an example for gato' }));
+      fireEvent.click(await editor.findByRole('button', { name: 'Save examples' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(screen.getByTestId('translation-review-card')).toHaveTextContent(example.sentence);
+      expect(screen.getByRole('button', { name: 'Change example' })).toHaveFocus();
+      fireEvent.click(screen.getByRole('button', { name: /^Again/ }));
+      expect(await screen.findByTestId('cloze-sentence')).toHaveTextContent('El ___ duerme.');
     });
 
     it('shows a mined sentence that only contains the term once normalized', async () => {

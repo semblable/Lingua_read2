@@ -56,6 +56,7 @@ export default function SrsCardEditor({
   const [retranslateManualContext, setRetranslateManualContext] = useState<string | undefined>(undefined);
   const retranslateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
+  const choseExampleRef = useRef(false);
   const [manualSentence, setManualSentence] = useState('');
   const [texts, setTexts] = useState<SrsExampleSuggestion[] | null>(null);
   const [extraIndexes, setExtraIndexes] = useState<Set<number>>(() => new Set());
@@ -103,7 +104,7 @@ export default function SrsCardEditor({
       const result = await getSrsCardExamples(cardId, true);
       const matches = result.sources ?? [];
       setTexts(matches);
-      if (mode === 'find-example' && currentChoice === 'none' && matches[0]) {
+      if (mode === 'find-example' && currentChoice === 'none' && !choseExampleRef.current && matches[0]) {
         setChoice(previous => previous ?? suggestionChoice('text', matches[0], 0));
       }
     } catch (error) {
@@ -206,6 +207,7 @@ export default function SrsCardEditor({
       label={label}
       checked={(choice?.value ?? currentChoice) === value}
       onChange={() => {
+        choseExampleRef.current = true;
         if (value === 'manual') {
           let seed = manualSentence;
           if (!seed) {

@@ -54,7 +54,8 @@ test('production setup, upload, vocabulary and review persist through reload and
   await context.setOffline(true);
   await translation.fill('cat — edited offline');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
+  // The optimistic save hides the button before IndexedDB has committed the edit.
+  await expect(page.getByRole('status').filter({ hasText: /^gato: Queued offline\.$/ })).toBeAttached();
   // Discard the in-memory app before reconnecting: replay must recover the
   // durable queue. The offline navigation also needs the cached app shell.
   await page.reload({ waitUntil: 'domcontentloaded' });

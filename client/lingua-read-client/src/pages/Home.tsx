@@ -213,6 +213,9 @@ const Home: React.FC = () => {
 
   const languages = useMemo(() => dashboard?.languages ?? [], [dashboard]);
   const recent = recentTexts ?? [];
+  const focusSource = recent.find(text => !text.isFinished || text.nextLesson);
+  const nextLesson = focusSource?.isFinished ? focusSource.nextLesson : null;
+  const focusText = nextLesson ?? focusSource ?? null;
   const isEmpty =
     !loading && languages.length === 0 && recent.length === 0;
 
@@ -301,7 +304,7 @@ const Home: React.FC = () => {
         <QuickAddCard />
       </div>
       <div className="home-focus-grid">
-        <ContinueLearningCard text={recent[0] ?? null} loading={loading && !recentTexts} />
+        <ContinueLearningCard text={focusText} isNextLesson={!!nextLesson} loading={loading && !recentTexts} />
         <SrsDueWidget
           count={srsReviewableCount}
           learningToday={srsLearningToday}
@@ -314,7 +317,7 @@ const Home: React.FC = () => {
           unavailable={!loading && !srsStats}
         />
       </div>
-      <MoreToResumeList texts={recent.slice(1, 5)} />
+      <MoreToResumeList texts={recent.filter(text => text.textId !== focusText?.textId).slice(0, 4)} />
 
       <ResumeAtLevelSection />
 

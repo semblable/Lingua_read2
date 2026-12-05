@@ -154,7 +154,9 @@ export const completeLesson = async (
   skipStats: boolean = false,
   study: { repeat?: boolean; sourceRevision?: string; rereadStartedAt?: string } = {}
 ): Promise<unknown> => {
-  if (!navigator.onLine) throw new Error('Connect to record a completed read. Sentence progress still uses the existing offline queue.');
+  if (!navigator.onLine) throw new Error(skipStats
+    ? 'Connect to mark the lesson complete.'
+    : 'Connect to record a completed read. Sentence progress still uses the existing offline queue.');
   const { rereadStartedAt, ...completion } = study;
   const kind = completion.repeat ? 'read-repeat' : 'read-complete';
   const intentKind = rereadStartedAt ? `${kind}:${rereadStartedAt}` : kind;

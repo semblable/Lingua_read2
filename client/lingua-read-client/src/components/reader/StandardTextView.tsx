@@ -32,6 +32,7 @@ interface StandardTextViewProps {
   setSentenceTtsRate: (value: number | ((prev: number) => number)) => void;
   onSpeakSentence: () => void;
   handleCompleteLesson: () => void;
+  handleCompleteWithoutReading?: () => void;
   completing: boolean;
   /** Offer "Finish Book" instead of "Complete Lesson" (see useReaderState). */
   isLastBookPart?: boolean;
@@ -58,6 +59,7 @@ const StandardTextView = React.memo(({
   setSentenceTtsRate,
   onSpeakSentence,
   handleCompleteLesson,
+  handleCompleteWithoutReading,
   completing,
   isLastBookPart = false,
   rightToLeft
@@ -236,6 +238,11 @@ const StandardTextView = React.memo(({
         >
           {completing ? <Spinner animation="border" size="sm" /> : (isLastBookPart ? 'Finish Book' : 'Complete Lesson')}
         </Button>
+        {handleCompleteWithoutReading && (
+          <Button variant="outline-secondary" className="reader-complete-without-credit" onClick={handleCompleteWithoutReading} disabled={completing}>
+            Complete without reading credit
+          </Button>
+        )}
       </div>
     </div>
   );

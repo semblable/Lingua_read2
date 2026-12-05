@@ -16,12 +16,15 @@ const baseProps = (overrides = {}) => ({
 });
 
 describe('ReaderLessonActions', () => {
-  test('standalone audio lessons use the same completion action without a no-stats alternative', () => {
+  test('the listening-only action invokes its own completion handler', () => {
     const handleCompleteLesson = vi.fn();
-    render(<ReaderLessonActions {...baseProps({ text: { bookId: null }, isAudioLesson: true, handleCompleteLesson })} />);
+    const handleCompleteWithoutReading = vi.fn();
+    render(<ReaderLessonActions {...baseProps({ text: { bookId: null }, isAudioLesson: true, handleCompleteLesson, handleCompleteWithoutReading })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Complete without reading credit' }));
+    expect(handleCompleteWithoutReading).toHaveBeenCalledTimes(1);
+    expect(handleCompleteLesson).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Complete Lesson' }));
     expect(handleCompleteLesson).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('button', { name: /no stats/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Next Text' })).not.toBeInTheDocument();
   });
 

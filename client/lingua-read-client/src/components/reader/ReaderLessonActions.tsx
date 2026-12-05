@@ -13,6 +13,7 @@ interface ReaderLessonActionsProps {
   completing: boolean;
   navigate: NavigateFunction;
   handleCompleteLesson: () => void;
+  handleCompleteWithoutReading?: () => void;
 }
 
 const ReaderLessonActions = React.memo(({
@@ -22,7 +23,8 @@ const ReaderLessonActions = React.memo(({
   isLastBookPart = false,
   completing,
   navigate,
-  handleCompleteLesson
+  handleCompleteLesson,
+  handleCompleteWithoutReading
 }: ReaderLessonActionsProps) => {
   if (!text) return null;
   const showBookNav = !!text.bookId;
@@ -58,6 +60,11 @@ const ReaderLessonActions = React.memo(({
           className={`reader-complete-action${showBookNav ? ' ms-1' : ''}`}
         >
           {completing ? <Spinner animation="border" size="sm" /> : (isLastBookPart ? 'Finish Book' : 'Complete Lesson')}
+        </Button>
+      )}
+      {handleCompleteWithoutReading && (
+        <Button variant="outline-secondary" size="sm" className="reader-complete-without-credit" onClick={handleCompleteWithoutReading} disabled={completing}>
+          Complete without reading credit
         </Button>
       )}
     </div>

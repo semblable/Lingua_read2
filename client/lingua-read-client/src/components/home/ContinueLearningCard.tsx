@@ -9,10 +9,11 @@ import { relativeTime, resumeSummary, resumeTitle } from './resumeSummary';
 
 interface ContinueLearningCardProps {
   text: RecentTexts[number] | null;
+  isNextLesson?: boolean;
   loading?: boolean;
 }
 
-const ContinueLearningCard: React.FC<ContinueLearningCardProps> = ({ text, loading }) => {
+const ContinueLearningCard: React.FC<ContinueLearningCardProps> = ({ text, isNextLesson, loading }) => {
   const [enrichment, setEnrichment] = useState<{ textId: number; data: Text | null } | null>(null);
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const textId = text?.textId;
@@ -58,11 +59,12 @@ const ContinueLearningCard: React.FC<ContinueLearningCardProps> = ({ text, loadi
     ? `${previewSource.slice(0, 180).replace(/\s+\S*$/, '')}…` : previewSource;
   const title = resumeTitle(text);
   const lastOpened = relativeTime(text.lastAccessedAt);
+  const nextLabel = text.isAudioLesson ? 'Open next episode' : 'Open next part';
 
   return (
     <Card className="home-continue-card h-100" data-testid="continue-card">
       <Card.Body>
-        <div className="home-section-label"><i className="bi bi-bookmark" aria-hidden="true" /> Continue learning</div>
+        <div className="home-section-label"><i className="bi bi-bookmark" aria-hidden="true" /> {isNextLesson ? 'Up next' : 'Continue learning'}</div>
         <div className="home-current-text">
           <div className={`home-cover ${text.isAudioLesson ? 'home-cover-audio' : ''}`} aria-hidden="true">
             {text.coverImagePath && failedCover !== text.coverImagePath ? (
@@ -90,7 +92,7 @@ const ContinueLearningCard: React.FC<ContinueLearningCardProps> = ({ text, loadi
           </div>
         </div>
         <div className="home-continue-actions">
-          <LinkContainer to={`/texts/${text.textId}`}><Button variant="primary">Resume <i className="bi bi-arrow-right ms-2" aria-hidden="true" /></Button></LinkContainer>
+          <LinkContainer to={`/texts/${text.textId}`}><Button variant="primary">{isNextLesson ? nextLabel : 'Resume'} <i className="bi bi-arrow-right ms-2" aria-hidden="true" /></Button></LinkContainer>
           <LinkContainer to="/library"><Button variant="outline-secondary">Open library</Button></LinkContainer>
         </div>
       </Card.Body>

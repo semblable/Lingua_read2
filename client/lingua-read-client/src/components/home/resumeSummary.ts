@@ -22,6 +22,9 @@ export const relativeTime = (iso?: string | null): string | null => {
 
 export const resumeSummary = (text: RecentTexts[number]) => {
   if (text.isAudioLesson) {
+    if (text.isFinished) {
+      return { percent: null, label: 'Listening position', position: 'Completed', eta: null };
+    }
     const duration = text.audioDurationSeconds;
     const position = text.audioPositionSeconds;
     const hasPosition = position != null && Number.isFinite(position) && position >= 0;

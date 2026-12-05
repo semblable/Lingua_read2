@@ -201,6 +201,91 @@ public class RecentTextsTests
     }
 
     [Fact]
+    public async Task RecentSummaries_SuggestNextUnfinishedBookPartInCurrentReread()
+    {
+        await using var context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite("Data Source=:memory:").Options);
+        await context.Database.OpenConnectionAsync();
+        await context.Database.EnsureCreatedAsync();
+        var owner = Guid.NewGuid();
+        var reread = DateTime.UtcNow.AddDays(-2);
+        context.Users.Add(new User { Id = owner });
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Portuguese", Code = "pt" });
+        context.Books.Add(new Book { BookId = 1, UserId = owner, LanguageId = 1, Title = "A book", RereadStartedAt = reread });
+        context.Texts.AddRange(
+            new Text { TextId = 1, UserId = owner, LanguageId = 1, BookId = 1, PartNumber = 1, IsFinished = true,
+                LastAccessedAt = reread.AddDays(1), LastCompletedAt = reread.AddDays(1) },
+            new Text { TextId = 2, UserId = owner, LanguageId = 1, BookId = 1, PartNumber = 2, IsFinished = true,
+                LastCompletedAt = reread.AddHours(1) },
+            new Text { TextId = 3, UserId = owner, LanguageId = 1, BookId = 1, PartNumber = 3, IsFinished = true,
+                LastCompletedAt = reread.AddDays(-1), Content = "Um novo capítulo." },
+            new Text { TextId = 4, UserId = owner, LanguageId = 1, BookId = 1, PartNumber = 4 });
+        await context.SaveChangesAsync();
+
+        var recent = Assert.Single((await CreateController(context, owner).GetRecentTexts()).Value!);
+        Assert.True(recent.IsFinished);
+        var next = Assert.IsType<RecentTextDto>(recent.NextLesson);
+        Assert.Equal(3, next.TextId);
+        Assert.Equal("A book", next.BookTitle);
+        Assert.Equal("Um novo capítulo.", next.Preview);
+        Assert.Null(next.LastAccessedAt);
+        Assert.False(next.IsFinished);
+        Assert.Null((await context.Texts.FindAsync(3))!.LastAccessedAt);
+    }
+
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, null)]
+    public async Task RecentSummaries_MatchConsecutiveAudioEpisodesInTheSameFolderAndLanguage(bool ambiguous, int? expected)
+    {
+        await using var context = CreateContext();
+        var owner = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        context.Users.AddRange(new User { Id = owner }, new User { Id = other });
+        context.Languages.AddRange(new Language { LanguageId = 1, Name = "Portuguese", Code = "pt" },
+            new Language { LanguageId = 2, Name = "French", Code = "fr" });
+        context.Folders.AddRange(new Folder { FolderId = 1, UserId = owner, Name = "Episodes" },
+            new Folder { FolderId = 2, UserId = owner, Name = "Other episodes" });
+        context.Texts.AddRange(
+            new Text { TextId = 1, UserId = owner, LanguageId = 1, FolderId = 1, Title = "Ep. 099 — A cidade",
+                IsAudioLesson = true, IsFinished = true, LastAccessedAt = DateTime.UtcNow },
+            new Text { TextId = 2, UserId = owner, LanguageId = 1, FolderId = 1, Title = "Ep. 100 — A viagem",
+                IsAudioLesson = true, IsFinished = true },
+            new Text { TextId = 3, UserId = owner, LanguageId = 1, FolderId = 1, Title = "Episódio 101: O rio", IsAudioLesson = true },
+            new Text { TextId = 4, UserId = owner, LanguageId = 1, FolderId = 2, Title = "Ep. 101 — Outro podcast", IsAudioLesson = true },
+            new Text { TextId = 5, UserId = owner, LanguageId = 2, FolderId = 1, Title = "Episode 101 — Le fleuve", IsAudioLesson = true },
+            new Text { TextId = 6, UserId = other, LanguageId = 1, FolderId = 1, Title = "Ep. 101 — Privado", IsAudioLesson = true });
+        if (ambiguous)
+            context.Texts.Add(new Text { TextId = 7, UserId = owner, LanguageId = 1, FolderId = 1,
+                Title = "Ep. 101 — Outra gravação", IsAudioLesson = true });
+        await context.SaveChangesAsync();
+
+        var recent = Assert.Single((await CreateController(context, owner).GetRecentTexts()).Value!);
+        Assert.Equal(expected, recent.NextLesson?.TextId);
+    }
+
+    [Fact]
+    public async Task RecentSummaries_RequireAnExplicitSharedSeriesForUnfiledEpisodes()
+    {
+        await using var context = CreateContext();
+        var owner = Guid.NewGuid();
+        context.Users.Add(new User { Id = owner });
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Portuguese", Code = "pt" });
+        var finished = new Text { TextId = 1, UserId = owner, LanguageId = 1,
+            Title = "Ep. 101 — Uma viagem", IsAudioLesson = true, IsFinished = true, LastAccessedAt = DateTime.UtcNow };
+        context.Texts.AddRange(finished,
+            new Text { TextId = 2, UserId = owner, LanguageId = 1, Title = "Ep. 102 — Outro podcast", IsAudioLesson = true },
+            new Text { TextId = 3, UserId = owner, LanguageId = 1, Title = "Histórias – Ep. 102 — A segunda viagem", IsAudioLesson = true });
+        await context.SaveChangesAsync();
+        var controller = CreateController(context, owner);
+
+        Assert.Null(Assert.Single((await controller.GetRecentTexts()).Value!).NextLesson);
+        finished.Title = "Histórias – Ep. 101 — Uma viagem";
+        await context.SaveChangesAsync();
+        Assert.Equal(3, Assert.Single((await controller.GetRecentTexts()).Value!).NextLesson?.TextId);
+    }
+
+    [Fact]
     public async Task RecentSummaries_StripCompleteMarkupAndDecodeEntitiesBeforeTruncating()
     {
         await using var context = CreateContext();

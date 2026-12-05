@@ -2489,6 +2489,10 @@ namespace LinguaReadApi.Controllers
                         text.IsFinished = true;
                     }
                     text.LastCompletedAt = now;
+                    if (text.LastAccessedAt == null || text.LastAccessedAt < now)
+                    {
+                        text.LastAccessedAt = now;
+                    }
 
                     var wasFinished = book.IsFinished;
                     int finishedTexts = existingFinished + (partWasFinished ? 0 : 1);

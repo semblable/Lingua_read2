@@ -4986,6 +4986,7 @@ describe('TextDisplay', () => {
       const desktopRender = renderTextDisplay();
       expect(await screen.findByText('Hola')).toBeInTheDocument();
       expect(screen.getByLabelText(/Listened passes:/i)).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Complete without reading credit' })[0]).toBeEnabled();
       expect(screen.queryByText('Audio Player')).not.toBeInTheDocument();
       expect(mockAudiobookPlayer).not.toHaveBeenCalled();
       desktopRender.unmount();

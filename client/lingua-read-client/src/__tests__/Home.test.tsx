@@ -96,6 +96,20 @@ describe('Home (integration)', () => {
     expect(mockedGetGoals).toHaveBeenCalled();
   });
 
+  test('resumes an unfinished recent lesson when a completed one has no successor', async () => {
+    mockedGetRecentTexts.mockResolvedValue([
+      { textId: 7, title: 'Finished episode', isAudioLesson: true, isFinished: true, totalWords: 1200 },
+      { textId: 8, title: 'Unfinished book part', isFinished: false, totalWords: 2000 },
+    ]);
+
+    renderHome();
+
+    const card = await screen.findByTestId('continue-card');
+    expect(within(card).getByRole('heading', { name: 'Unfinished book part' })).toBeVisible();
+    expect(within(card).getByRole('button', { name: 'Resume' })).toHaveAttribute('href', '/texts/8');
+    expect(within(await screen.findByTestId('more-to-resume')).getByText('Completed')).toBeVisible();
+  });
+
   test('renders the command-center sections when the user has languages', async () => {
     mockedGetDashboard.mockResolvedValue({
       totalKnownWords: 5432,

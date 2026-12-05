@@ -510,41 +510,35 @@ namespace LinguaReadApi.Controllers
         {
             var userId = GetUserId();
 
-            var candidates = _context.Texts.AsNoTracking()
-                .Where(t => t.UserId == userId
-                         && t.LastAccessedAt != null
-                         && (t.Book == null || t.Book.RereadStartedAt == null || t.LastAccessedAt >= t.Book.RereadStartedAt)
-                         && t.Tag != "srs-story");
+            var library = _context.Texts.AsNoTracking().Where(t => t.UserId == userId && t.Tag != "srs-story");
+            var candidates = library
+                .Where(t => t.LastAccessedAt != null
+                         && (t.Book == null || t.Book.RereadStartedAt == null || t.LastAccessedAt >= t.Book.RereadStartedAt));
             // Exclude older parts in SQL before limiting metadata to five rows.
             // TextId breaks recency ties consistently within and between books.
-            var recentTexts = await candidates
+            var recentTexts = await RecentTextSummaries(candidates
                 .Where(t => t.BookId == null || !candidates.Any(other => other.BookId == t.BookId &&
                     (other.LastAccessedAt > t.LastAccessedAt ||
                      (other.LastAccessedAt == t.LastAccessedAt && other.TextId > t.TextId))))
                 .OrderByDescending(t => t.LastAccessedAt)
                 .ThenByDescending(t => t.TextId)
-                .Take(MaxRecentTexts)
-                .Select(t => new RecentTextDto
-                {
-                    TextId = t.TextId,
-                    Title = t.Title,
-                    LanguageName = t.Language.Name,
-                    LastAccessedAt = t.LastAccessedAt ?? DateTime.MinValue,
-                    IsAudioLesson = t.IsAudioLesson,
-                    BookId = t.BookId,
-                    BookTitle = t.Book != null ? t.Book.Title : null,
-                    PartNumber = t.PartNumber,
-                    TotalWords = t.TotalWords,
-                    KnownWords = t.KnownWords,
-                    CoverImagePath = t.Book != null ? t.Book.CoverImagePath : t.ImagePath,
-                    IsFinished = t.IsFinished && (t.Book == null || t.Book.RereadStartedAt == null ||
-                        t.LastCompletedAt >= t.Book.RereadStartedAt)
-                })
+                .Take(MaxRecentTexts))
                 .ToListAsync();
 
-            // Enrich only the five visible entries. Opening Home must not call GetText:
-            // that endpoint updates LastAccessedAt and would change the resume order.
-            var ids = recentTexts.Select(t => t.TextId).ToList();
+            var visibleTexts = new List<RecentTextDto>(recentTexts);
+            foreach (var recent in recentTexts)
+            {
+                if (!recent.IsFinished) break;
+                var next = await FindNextRecentLesson(library, recent);
+                if (next == null) continue;
+
+                recent.NextLesson = next;
+                visibleTexts.Add(next);
+                break;
+            }
+
+            // Opening Home must not call GetText: that endpoint updates LastAccessedAt.
+            var ids = visibleTexts.Select(t => t.TextId).ToList();
             var previews = await _context.Texts.AsNoTracking()
                 .Where(t => t.UserId == userId && ids.Contains(t.TextId))
                 .Select(t => new { t.TextId, t.Content, t.SrtContent })
@@ -555,7 +549,7 @@ namespace LinguaReadApi.Controllers
             var audio = await _context.UserAudioLessonProgresses.AsNoTracking()
                 .Where(p => p.UserId == userId && ids.Contains(p.TextId))
                 .ToDictionaryAsync(p => p.TextId);
-            foreach (var text in recentTexts)
+            foreach (var text in visibleTexts)
             {
                 if (previews.TryGetValue(text.TextId, out var source))
                 {
@@ -583,6 +577,92 @@ namespace LinguaReadApi.Controllers
             }
 
             return recentTexts;
+        }
+
+        private static IQueryable<RecentTextDto> RecentTextSummaries(IQueryable<Text> texts) =>
+            texts.Select(t => new RecentTextDto
+            {
+                TextId = t.TextId,
+                Title = t.Title,
+                LanguageName = t.Language.Name,
+                LastAccessedAt = t.LastAccessedAt,
+                LanguageId = t.LanguageId,
+                FolderId = t.FolderId,
+                IsAudioLesson = t.IsAudioLesson,
+                BookId = t.BookId,
+                BookTitle = t.Book != null ? t.Book.Title : null,
+                PartNumber = t.PartNumber,
+                TotalWords = t.TotalWords,
+                KnownWords = t.KnownWords,
+                CoverImagePath = t.Book != null ? t.Book.CoverImagePath : t.ImagePath,
+                IsFinished = t.IsFinished && (t.Book == null || t.Book.RereadStartedAt == null ||
+                    t.LastCompletedAt >= t.Book.RereadStartedAt)
+            });
+
+        // Standalone audio has no series ID. Match consecutive numbers in the same language,
+        // using the folder or an explicit series name to group episodes.
+        private static readonly System.Text.RegularExpressions.Regex EpisodeTitle = new(
+            @"^(?:(?<label>ep(?:isode|isódio)?\.?)\s*#?\s*)?(?<number>[0-9]+)(?:\s*[-–—.:)]|\s|$)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        private static readonly System.Text.RegularExpressions.Regex SeriesEpisodeTitle = new(
+            @"^(?<series>.+?)\s*[-–—:]\s*(?<label>ep(?:isode|isódio)?\.?)\s*#?\s*(?<number>[0-9]+)(?:\s*[-–—.:)]|\s|$)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        private static System.Text.RegularExpressions.Match MatchEpisodeTitle(string title)
+        {
+            var trimmed = title.Trim();
+            var episode = EpisodeTitle.Match(trimmed);
+            return episode.Success ? episode : SeriesEpisodeTitle.Match(trimmed);
+        }
+
+        private static async Task<RecentTextDto?> FindNextRecentLesson(IQueryable<Text> library, RecentTextDto current)
+        {
+            if (current.BookId is { } bookId)
+            {
+                return await RecentTextSummaries(library
+                    .Where(t => t.BookId == bookId &&
+                        (t.PartNumber > current.PartNumber ||
+                         (t.PartNumber == current.PartNumber && t.TextId > current.TextId) ||
+                         (current.PartNumber == null && t.PartNumber != null)) &&
+                        (!t.IsFinished || (t.Book!.RereadStartedAt != null &&
+                            (t.LastCompletedAt == null || t.LastCompletedAt < t.Book.RereadStartedAt))))
+                    .OrderBy(t => t.PartNumber != null)
+                    .ThenBy(t => t.PartNumber)
+                    .ThenBy(t => t.TextId))
+                    .FirstOrDefaultAsync();
+            }
+
+            if (!current.IsAudioLesson) return null;
+            var match = MatchEpisodeTitle(current.Title);
+            var series = match.Groups["series"].Value.Trim();
+            var labeled = match.Groups["label"].Success;
+            if ((current.FolderId == null && series.Length == 0) || !int.TryParse(match.Groups["number"].Value, out var number))
+                return null;
+
+            var episodes = await library
+                .Where(t => t.BookId == null && t.IsAudioLesson && t.LanguageId == current.LanguageId && t.FolderId == current.FolderId)
+                .Select(t => new { t.TextId, t.Title, t.IsFinished })
+                .ToListAsync();
+            var numbered = episodes.Select(episode => (Episode: episode, Match: MatchEpisodeTitle(episode.Title)))
+                .Where(entry => entry.Match.Groups["label"].Success == labeled
+                    && string.Equals(entry.Match.Groups["series"].Value.Trim(), series, StringComparison.OrdinalIgnoreCase))
+                .Select(entry => (entry.Episode, Number: int.TryParse(entry.Match.Groups["number"].Value, out var n) ? n : -1))
+                .Where(entry => entry.Number >= number)
+                .GroupBy(entry => entry.Number)
+                .OrderBy(group => group.Key);
+
+            long expected = number;
+            foreach (var group in numbered)
+            {
+                if (group.Key != expected || group.Count() != 1) return null;
+                var episode = group.Single().Episode;
+                if (episode.TextId != current.TextId && !episode.IsFinished)
+                    return await RecentTextSummaries(library.Where(t => t.TextId == episode.TextId && !t.IsFinished)).FirstOrDefaultAsync();
+                expected++;
+            }
+
+            return null;
         }
 
         // POST: api/texts/admin/relink-all
@@ -1459,7 +1539,7 @@ namespace LinguaReadApi.Controllers
                     .AsNoTracking()
                     .Where(t => t.TextId == textId && t.UserId == userId)
                     .Select(t => new { t.Content, t.Title, t.AudioFilePath, t.LanguageId, t.Language,
-                        t.SegmentationProfile, t.IsAudioLesson, t.IsFinished, t.LastCompletedAt })
+                        t.SegmentationProfile, t.IsAudioLesson, t.IsFinished, t.LastCompletedAt, t.LastAccessedAt })
                     .FirstOrDefaultAsync();
 
                 if (text == null)
@@ -1559,6 +1639,13 @@ namespace LinguaReadApi.Controllers
                     _context.Entry(textToUpdate).Property(t => t.KnownWords).IsModified = true;
                     _context.Entry(textToUpdate).Property(t => t.StatsUpdatedAt).IsModified = true;
                     _context.Entry(textToUpdate).Property(t => t.LastCompletedAt).IsModified = true;
+
+                    // A cached reader view may complete a lesson without a recent access write.
+                    if (text.LastAccessedAt == null || text.LastAccessedAt < now)
+                    {
+                        textToUpdate.LastAccessedAt = now;
+                        _context.Entry(textToUpdate).Property(t => t.LastAccessedAt).IsModified = true;
+                    }
 
                     if (!text.IsFinished)
                     {
@@ -1734,7 +1821,9 @@ namespace LinguaReadApi.Controllers
         public int TextId { get; set; }
         public string Title { get; set; } = string.Empty;
         public string LanguageName { get; set; } = string.Empty;
-        public DateTime LastAccessedAt { get; set; }
+        public DateTime? LastAccessedAt { get; set; }
+        internal int LanguageId { get; set; }
+        internal int? FolderId { get; set; }
         public bool IsAudioLesson { get; set; }
         public int? BookId { get; set; }
         public string? BookTitle { get; set; }
@@ -1747,6 +1836,7 @@ namespace LinguaReadApi.Controllers
         public bool IsFinished { get; set; }
         public double? AudioPositionSeconds { get; set; }
         public double? AudioDurationSeconds { get; set; }
+        public RecentTextDto? NextLesson { get; set; }
     }
 
     public class CreateAudioLessonsBatchDto

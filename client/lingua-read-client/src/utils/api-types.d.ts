@@ -7918,7 +7918,7 @@ export interface components {
             title?: string | null;
             languageName?: string | null;
             /** Format: date-time */
-            lastAccessedAt?: string;
+            lastAccessedAt?: string | null;
             isAudioLesson?: boolean;
             /** Format: int32 */
             bookId?: number | null;
@@ -7938,6 +7938,7 @@ export interface components {
             audioPositionSeconds?: number | null;
             /** Format: double */
             audioDurationSeconds?: number | null;
+            nextLesson?: components["schemas"]["RecentTextDto"];
         };
         ReorderItemDto: {
             /** Format: int32 */

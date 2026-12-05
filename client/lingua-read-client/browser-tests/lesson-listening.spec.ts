@@ -20,6 +20,7 @@ silence.write('data', 36); silence.writeUInt32LE(80000, 40);
 test('played audio refreshes fractional listens and library practice icons', async ({ page, context, baseURL }, info) => {
   const unexpected: string[] = [];
   const errors: string[] = [];
+  const completions: URLSearchParams[] = [];
   const playback: { durationSeconds: number; clientEventId: string; lesson: {
     textId: number; sourceRevision: string; playedSeconds: number; audioDurationSeconds: number;
   } }[] = [];
@@ -55,7 +56,10 @@ test('played audio refreshes fractional listens and library practice icons', asy
           await route.continue(); return;
         }
       }
-      // Only these two authored playback mutations are allowed; nothing reaches an account API.
+      if (request.method() === 'PUT' && url.pathname === '/api/texts/802/complete') {
+        completions.push(url.searchParams);
+        await route.fulfill({ json: {} }); return;
+      }
       if (request.method() === 'PUT' && url.pathname === '/api/activity/audiolessonprogress') {
         await route.fulfill({ json: {} }); return;
       }
@@ -89,6 +93,15 @@ test('played audio refreshes fractional listens and library practice icons', asy
   expect(playback[0].clientEventId).toBeTruthy();
   await expectPageFits(page);
   await page.screenshot({ path: info.outputPath('audio-listened-credit.png'), fullPage: true, animations: 'disabled' });
+
+  const complete = page.getByRole('button', { name: 'Complete without reading credit' });
+  await expect(complete).toBeVisible();
+  await complete.click();
+  await expect(page).toHaveURL(/\/library$/);
+  expect(completions).toHaveLength(1);
+  expect(completions[0].get('skipStats')).toBe('true');
+  expect(completions[0].get('sourceRevision')).toBe(revision);
+  expect(completions[0].has('clientEventId')).toBe(false);
 
   await page.goto('/layout/library');
   await page.evaluate(() => { document.body.className = 'classic-dark-theme'; });

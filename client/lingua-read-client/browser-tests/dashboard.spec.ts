@@ -45,6 +45,34 @@ for (const [name, lesson] of [['audio', audioLesson], ['reading', readingLesson]
   });
 }
 
+test.describe('after completing an episode', () => {
+  const nextEpisode = {
+    ...audioLesson,
+    textId: 799,
+    title: 'Ep. 102 — La prochaine escapade',
+    preview: 'Aujourd’hui, nous suivons la rivière jusqu’au prochain village.',
+    lastAccessedAt: null,
+    audioPositionSeconds: null,
+  };
+  test.use({ primaryLesson: { ...audioLesson, title: 'Ep. 101 — Une balade au bord de la rivière', isFinished: true, nextLesson: nextEpisode } });
+
+  test('the dashboard opens the next episode and keeps the finished one in recent history', async ({ page, openDashboard }, info) => {
+    await openDashboard();
+    await page.evaluate(() => { document.body.classList.add('classic-dark-theme'); });
+    const card = page.getByTestId('continue-card');
+    await expect(card.getByText('Up next', { exact: true })).toBeVisible();
+    await expect(card.getByRole('heading', { name: nextEpisode.title })).toBeVisible();
+    const next = card.getByRole('button', { name: 'Open next episode' });
+    await expect(next).toHaveAttribute('href', '/texts/799');
+    const recent = page.getByTestId('more-to-resume');
+    await expect(recent.getByRole('link', { name: /Completed/ })).toHaveAttribute('href', `/texts/${audioLesson.textId}`);
+    await expectPageFits(page);
+    await page.screenshot({ path: info.outputPath('next-episode.png'), animations: 'disabled' });
+    await next.click();
+    await expect(page.getByTestId('route-destination')).toHaveText('/texts/799');
+  });
+});
+
 test('navigation and Add menus are reachable and follow real routes', async ({ page, openDashboard }) => {
   await openDashboard();
   await unmaskRootOverflow(page);

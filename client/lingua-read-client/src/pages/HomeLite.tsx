@@ -63,6 +63,8 @@ const HomeLite: React.FC = () => {
   }, []);
 
   const recent = texts ?? [];
+  const nextLesson = recent.find(text => text.nextLesson)?.nextLesson;
+  const lessons = nextLesson ? [nextLesson, ...recent.filter(text => text.textId !== nextLesson.textId)] : recent;
   const greeting = user?.username ? `Hi, ${user.username}` : 'Welcome back';
 
   return (
@@ -91,9 +93,8 @@ const HomeLite: React.FC = () => {
         </div>
       ) : (
         <div className="homelite-list">
-          {recent.map((t) => {
-            const lastAccessed = (t as { lastAccessedAt?: string }).lastAccessedAt;
-            const when = relativeTime(lastAccessed);
+          {lessons.map((t) => {
+            const when = relativeTime(t.lastAccessedAt);
             return (
               <Link
                 key={t.textId}
@@ -105,6 +106,7 @@ const HomeLite: React.FC = () => {
                     {formatTitle(t)}
                   </span>
                   <div className="homelite-item-meta">
+                    {t.textId === nextLesson?.textId && <Badge bg="primary" pill>Up next</Badge>}
                     {t.languageName && (
                       <Badge bg="secondary" pill className="homelite-lang-badge">
                         {t.languageName}

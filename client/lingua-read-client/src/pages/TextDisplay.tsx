@@ -2688,7 +2688,7 @@ const TextDisplay = () => {
   };
 
   const completionIntentBusy = useRef(false);
-  const handleCompleteLesson = async () => {
+  const completeReaderLesson = async (skipStats: boolean) => {
     if (!text?.textId || completionIntentBusy.current) return;
     const callingChapter = text;
     const callingTextId = text.textId;
@@ -2704,9 +2704,7 @@ const TextDisplay = () => {
     completionIntentBusy.current = true;
     setCompleting(true);
     try {
-      // Call the correct API endpoint using the imported completeLesson function
-      // Pass bookId if available, otherwise null/undefined (handled by completeLesson in api.js)
-      const textStats = await completeLesson(callingChapter.bookId ?? null, callingTextId, false, {
+      const textStats = await completeLesson(callingChapter.bookId ?? null, callingTextId, skipStats, {
         sourceRevision: callingChapter.studyRevision,
         ...(book?.rereadStartedAt ? { rereadStartedAt: book.rereadStartedAt } : {})
       });
@@ -2731,6 +2729,10 @@ const TextDisplay = () => {
       }
     }
   };
+  const handleCompleteLesson = () => completeReaderLesson(false);
+  const handleCompleteWithoutReading = text?.isAudioLesson && !text.bookId
+    ? () => completeReaderLesson(true)
+    : undefined;
 
   // Sentence boundaries come from readerText in both reading modes.
   const renderSentence = useCallback((content: React.ReactNode, sentenceIndex: number) => (
@@ -2823,6 +2825,7 @@ const TextDisplay = () => {
       completing={completing}
       navigate={navigate}
       handleCompleteLesson={handleCompleteLesson}
+      handleCompleteWithoutReading={handleCompleteWithoutReading}
     />
   );
 
@@ -3106,6 +3109,7 @@ const TextDisplay = () => {
                     setSentenceTtsRate={setSentenceTtsRate}
                     onSpeakSentence={speakCurrentSentence}
                     handleCompleteLesson={handleCompleteLesson}
+                    handleCompleteWithoutReading={handleCompleteWithoutReading}
                     completing={completing}
                     isLastBookPart={isLastBookPart}
                     rightToLeft={languageConfig?.rightToLeft}

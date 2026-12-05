@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom';
 import SrsAnswerTools from '../components/srs/SrsAnswerTools';
 import SrsCardEditor from '../components/srs/SrsCardEditor';
-import { appendTranslation, leadingGloss, selectWiktionaryCandidates } from '../components/srs/SrsRetranslateTray';
+import { appendTranslation, leadingGloss, selectWiktionaryCandidates } from '../components/srs/srsRetranslation';
 import { ApiError } from '../utils/api/client';
 import { buildTermDictionaryLinks } from '../utils/dictionaries';
 import { getWordDefinition, translateText } from '../utils/api/translation';

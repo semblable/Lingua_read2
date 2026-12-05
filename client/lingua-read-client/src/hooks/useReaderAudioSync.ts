@@ -316,7 +316,7 @@ export const useReaderAudioSync = ({
       lastAutoSegmentPlaybackKeyRef.current = '';
       setSegmentPlaybackRequest(null);
     }
-  }, [isSentenceMode]);
+  }, [isSentenceMode, setSegmentPlaybackRequest]);
 
   useEffect(
     () => () => {

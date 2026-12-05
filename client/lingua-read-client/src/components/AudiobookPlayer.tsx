@@ -1,4 +1,4 @@
-import { useContext } from 'react';
+import { useContext, useImperativeHandle, type Ref } from 'react';
 import { Button, Spinner, Alert, ProgressBar } from 'react-bootstrap';
 import { formatTime } from '../utils/helpers';
 import {
@@ -8,9 +8,11 @@ import {
 import { SettingsContext } from '../contexts/SettingsContext';
 import './AudiobookPlayer.css';
 
-export type AudiobookPlayerProps = UseAudiobookPlayerArgs;
+export type AudiobookPlayerProps = UseAudiobookPlayerArgs & {
+  togglePlaybackRef?: Ref<() => void>;
+};
 
-const AudiobookPlayer = (props: AudiobookPlayerProps) => {
+const AudiobookPlayer = ({ togglePlaybackRef, ...props }: AudiobookPlayerProps) => {
   const { settings } = useContext(SettingsContext);
   const autoAdvanceTracks = props.autoAdvanceTracks ?? settings.autoAdvanceAudiobookTracks;
   const {
@@ -35,6 +37,7 @@ const AudiobookPlayer = (props: AudiobookPlayerProps) => {
     changeRate,
     handleVolumeChange
   } = useAudiobookPlayer({ ...props, autoAdvanceTracks });
+  useImperativeHandle(togglePlaybackRef, () => togglePlayPause, [togglePlayPause]);
 
   return (
     <div className="audiobook-player p-1 rounded-2 audiobook-player-custom-bg" style={{ maxWidth: '550px', width: '100%' }}>

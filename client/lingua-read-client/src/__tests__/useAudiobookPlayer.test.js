@@ -12,12 +12,44 @@ vi.mock('../utils/api', () => ({
 import {
   getAudiobookProgress,
   getAudioLessonProgress,
+  updateAudioLessonProgress,
   logListeningActivity
 } from '../utils/api';
+import { getAudioPlaybackIntent } from '../audio/mediaSrc';
 import { useAudiobookPlayer } from '../hooks/useAudiobookPlayer';
 
 const flushEffects = async () => {
   await act(async () => {});
+};
+
+const renderRecoveryPlayer = () => {
+  const audio = document.createElement('audio');
+  Object.defineProperties(audio, {
+    HAVE_METADATA: { configurable: true, value: 1 },
+    HAVE_FUTURE_DATA: { configurable: true, value: 3 }
+  });
+  const media = { currentTime: 0, readyState: 0, paused: true, error: null };
+  for (const property of Object.keys(media)) {
+    Object.defineProperty(audio, property, {
+      configurable: true,
+      get: () => media[property],
+      set: value => { media[property] = value; }
+    });
+  }
+  const emit = (event, changes) => {
+    Object.assign(media, changes);
+    audio.dispatchEvent(new Event(event));
+  };
+  audio.load = vi.fn(() => {
+    Object.assign(media, { paused: true, error: null, currentTime: 0, readyState: 0 });
+  });
+  audio.play = vi.fn(async () => { emit('play', { paused: false }); });
+  audio.pause = vi.fn(() => { emit('pause', { paused: true }); });
+  const audioRef = { current: audio };
+  const result = renderHook(() => useAudiobookPlayer({
+    type: 'lesson', textId: 42, audioSrc: 'https://example.com/lesson.mp3', audioRef
+  }));
+  return { ...result, audio, emit };
 };
 
 describe('useAudiobookPlayer', () => {
@@ -63,6 +95,103 @@ describe('useAudiobookPlayer', () => {
   afterEach(() => {
     vi.useRealTimers();
     localStorage.clear();
+  });
+
+  test('retries a failed stream from the last position on Play even if the element reports playing', async () => {
+    const { result, audio, emit } = renderRecoveryPlayer();
+    await flushEffects();
+    audio.load.mockClear();
+    updateAudioLessonProgress.mockClear();
+    act(() => result.current.changeRate(0.25));
+
+    act(() => emit('error', { currentTime: 37, readyState: 1, paused: false, error: { code: 4 } }));
+    expect(result.current.error).toContain('Press Play to retry');
+    expect(audio.load).not.toHaveBeenCalled();
+
+    act(() => result.current.togglePlayPause());
+    expect(audio.load).toHaveBeenCalledOnce();
+    expect(audio.play).toHaveBeenCalledOnce();
+    expect(audio.defaultPlaybackRate).toBeCloseTo(1.25);
+    act(() => emit('timeupdate'));
+    expect(updateAudioLessonProgress).toHaveBeenLastCalledWith(42, { currentPosition: 37 }, expect.anything());
+
+    act(() => emit('loadedmetadata', { readyState: 1 }));
+    expect(audio.currentTime).toBe(37);
+    act(() => emit('playing', { readyState: 4 }));
+    expect(result.current.error).toBe('');
+    expect(result.current.isPlaying).toBe(true);
+  });
+
+  test('lets short stalls recover normally and reloads a prolonged stall only once without progress', async () => {
+    vi.useFakeTimers();
+    const { result, audio, emit } = renderRecoveryPlayer();
+    await flushEffects();
+    audio.load.mockClear();
+    act(() => {
+      result.current.togglePlayPause();
+      emit('playing', { readyState: 4, currentTime: 20 });
+      emit('waiting', { readyState: 2 });
+      vi.advanceTimersByTime(1000);
+      emit('playing', { readyState: 4 });
+      vi.advanceTimersByTime(12000);
+    });
+    expect(audio.load).not.toHaveBeenCalled();
+
+    act(() => {
+      emit('waiting', { readyState: 2 });
+      vi.advanceTimersByTime(12000);
+    });
+    expect(audio.load).toHaveBeenCalledOnce();
+    act(() => {
+      emit('loadedmetadata', { readyState: 1 });
+      emit('waiting', { readyState: 2 });
+      vi.advanceTimersByTime(12000);
+    });
+    expect(audio.load).toHaveBeenCalledOnce();
+    expect(audio.currentTime).toBe(20);
+    expect(result.current.error).toContain('Press Play to retry');
+    expect(result.current.isPlaying).toBe(false);
+  });
+
+  test('retries a stream that failed offline when connectivity returns', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      const { result, audio, emit } = renderRecoveryPlayer();
+      await flushEffects();
+      audio.load.mockClear();
+      act(() => {
+        result.current.togglePlayPause();
+        emit('playing', { readyState: 4, currentTime: 17 });
+        emit('error', { readyState: 1, paused: true, error: { code: 2 } });
+      });
+      expect(audio.load).not.toHaveBeenCalled();
+
+      online.mockReturnValue(true);
+      act(() => window.dispatchEvent(new Event('online')));
+      expect(audio.load).toHaveBeenCalledOnce();
+      act(() => emit('loadedmetadata', { readyState: 1 }));
+      expect(audio.currentTime).toBe(17);
+    } finally {
+      online.mockRestore();
+    }
+  });
+
+  test('a user pause during buffering cancels automatic recovery on reconnect', async () => {
+    vi.useFakeTimers();
+    const { result, audio, emit } = renderRecoveryPlayer();
+    await flushEffects();
+    audio.load.mockClear();
+
+    act(() => {
+      result.current.togglePlayPause();
+      emit('waiting', { readyState: 2 });
+      result.current.togglePlayPause();
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(15000);
+    });
+    expect(audio.load).not.toHaveBeenCalled();
+    expect(audio.pause).toHaveBeenCalledOnce();
+    expect(getAudioPlaybackIntent(audio)).toBe(false);
   });
 
   test('reports an explicit seek before its time update, while automatic repeat seeks stay internal', async () => {

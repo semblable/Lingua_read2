@@ -100,7 +100,7 @@ describe('audiobook listening playback boundaries', () => {
     emit('seeked', { seeking: false });
     advance(5);
     emit('waiting', { readyState: 2 });
-    advance(30, 0);
+    advance(10, 0);
     emit('playing', { readyState: 4 });
     advance(5);
     pause();

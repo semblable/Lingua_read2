@@ -748,7 +748,7 @@ describe('AudiobookPlayer', () => {
     });
 
     expect(warnSpy).not.toHaveBeenCalledWith('Segment playback failed', abortError);
-    expect(screen.queryByText('Error loading audio.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Audio interrupted. Press Play to retry.')).not.toBeInTheDocument();
   });
 
   // Source-swap abort suppression is covered by unit tests on the
@@ -794,10 +794,11 @@ describe('AudiobookPlayer', () => {
         mediaErrorCode: 4
       })
     );
-    expect(await screen.findByText('Error loading audio.')).toBeInTheDocument();
+    expect(await screen.findByText('Audio interrupted. Press Play to retry.')).toBeInTheDocument();
   });
 
-  test('audio errors stop playback and listening accrual without requiring a pause event', async () => {
+  test('offline audio errors stop playback and listening accrual without requiring a pause event', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { audio } = await renderReadyLessonPlayer();
@@ -809,13 +810,14 @@ describe('AudiobookPlayer', () => {
       });
       now.mockReturnValue(6000);
       act(() => fireEvent.error(audio));
-      expect(await screen.findByText('Error loading audio.')).toBeInTheDocument();
+      expect(await screen.findByText('Audio interrupted. Press Play to retry.')).toBeInTheDocument();
       expect(screen.queryByTitle('Pause')).not.toBeInTheDocument();
       now.mockReturnValue(26000);
       act(() => fireEvent.pause(audio));
       expect(logListeningActivity).toHaveBeenCalledTimes(1);
       expect(logListeningActivity).toHaveBeenCalledWith(5, 5);
     } finally {
+      online.mockRestore();
       errorLog.mockRestore();
       now.mockRestore();
     }

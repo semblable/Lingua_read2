@@ -426,7 +426,6 @@ const TextDisplay = () => {
     audioDrivenSentenceSyncRef,
     lastAutoSegmentPlaybackKeyRef,
     skipInitialAudioLessonSegmentPlaybackRef,
-    toggleAudioPlayback,
     pauseAudioPlayback,
     resetAudioSyncTargets,
     handleAudioPlaybackStateChange,
@@ -444,6 +443,7 @@ const TextDisplay = () => {
     listRef
   });
 
+  const togglePlaybackRef = useRef<(() => void) | null>(null);
   const isAudioPlayingRef = useRef(isAudioPlaying);
   isAudioPlayingRef.current = isAudioPlaying;
   const sentenceAudioRepeatsRef = useRef(sentenceAudioRepeats);
@@ -2946,7 +2946,7 @@ const TextDisplay = () => {
         studyControls={studyControls}
         hasAudio={isAudioLesson || (book?.audiobookTracks?.length ?? 0) > 0}
         isAudioPlaying={isAudioPlaying}
-        toggleAudioPlayback={toggleAudioPlayback}
+        toggleAudioPlayback={() => togglePlaybackRef.current?.()}
       />
       <LessonHeader
         isMobile={isMobile}
@@ -2976,6 +2976,7 @@ const TextDisplay = () => {
         <div className="audio-player-container p-2 border-bottom theme-aware-audio-player-container lesson-audio-bar">
           <AudiobookPlayer
             key="lesson-audio-player-mobile"
+            togglePlaybackRef={togglePlaybackRef}
             type="lesson"
             audioSrc={audioSrc}
             textId={textId}
@@ -2991,13 +2992,12 @@ const TextDisplay = () => {
       )}
 
       {/* Mobile Audiobook Player - book-mode playback for audiobooks on mobile.
-          Shares audioRef + onPlaybackStateChange so the floating Play/Pause FAB
-          in MobileLessonHeader controls audiobook playback the same way it does
-          for audio lessons. */}
+          The floating Play/Pause button uses the same player controls as audio lessons. */}
       {isMobile && !isAudioLesson && (book?.audiobookTracks?.length ?? 0) > 0 && (
         <div className="audio-player-container p-2 border-bottom theme-aware-audio-player-container lesson-audio-bar">
           <AudiobookPlayer
             key="book-audio-player-mobile"
+            togglePlaybackRef={togglePlaybackRef}
             type="book"
             book={book}
             audioRef={audioRef}

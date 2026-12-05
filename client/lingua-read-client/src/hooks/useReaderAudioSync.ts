@@ -49,8 +49,6 @@ export type UseReaderAudioSyncResult = {
   audioDrivenSentenceSyncRef: React.MutableRefObject<boolean>;
   lastAutoSegmentPlaybackKeyRef: React.MutableRefObject<string>;
   skipInitialAudioLessonSegmentPlaybackRef: React.MutableRefObject<boolean>;
-  setAudioPlaybackIntent: (shouldPlay: boolean) => void;
-  toggleAudioPlayback: () => void;
   pauseAudioPlayback: () => void;
   resetAudioSyncTargets: () => void;
   handleAudioPlaybackStateChange: (nextIsPlaying: boolean) => void;
@@ -348,25 +346,11 @@ export const useReaderAudioSync = ({
     }
   }, []);
 
-  const toggleAudioPlayback = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (audio.paused) {
-      setAudioPlaybackIntent(true);
-      audio.play().catch((err: unknown) =>
-        console.error('Mobile audio toggle failed to play:', err)
-      );
-    } else {
-      setAudioPlaybackIntent(false);
-      audio.pause();
-    }
-  }, [setAudioPlaybackIntent]);
-
   const pauseAudioPlayback = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio || audio.paused) return;
+    if (!audio) return;
     setAudioPlaybackIntent(false);
-    audio.pause();
+    if (!audio.paused) audio.pause();
   }, [setAudioPlaybackIntent]);
 
   const handleAudioPlaybackStateChange = useCallback((nextIsPlaying: boolean) => {
@@ -622,8 +606,6 @@ export const useReaderAudioSync = ({
     audioDrivenSentenceSyncRef,
     lastAutoSegmentPlaybackKeyRef,
     skipInitialAudioLessonSegmentPlaybackRef,
-    setAudioPlaybackIntent,
-    toggleAudioPlayback,
     pauseAudioPlayback,
     resetAudioSyncTargets,
     handleAudioPlaybackStateChange,

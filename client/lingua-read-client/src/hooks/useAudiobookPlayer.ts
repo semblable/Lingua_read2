@@ -79,6 +79,8 @@ export type UseAudiobookPlayerResult = {
   handleVolumeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
 };
 
+const AUDIO_STALL_TIMEOUT_MS = 12000;
+
 // --- Hook -------------------------------------------------------------------
 //
 // HOOK ORDER MATTERS. The three sub-hooks are called in a fixed order:
@@ -130,6 +132,9 @@ export const useAudiobookPlayer = ({
   const listeningSuspendedRef = useRef(false);
   const autoAdvanceRef = useRef(autoAdvanceTracks ?? true);
   const pendingAutoAdvanceRef = useRef(false);
+  const needsReloadRef = useRef(false);
+  const lastRecoveryRef = useRef<{ position: number } | null>(null);
+  const playRequestRef = useRef(0);
 
   useEffect(() => {
     autoAdvanceRef.current = autoAdvanceTracks ?? true;
@@ -280,7 +285,10 @@ export const useAudiobookPlayer = ({
     console.warn(context, errorLike);
   }, []);
 
-  const requestAudioPlay = useCallback((context: string, options: { forceIntent?: boolean } = {}) => {
+  const requestAudioPlay = useCallback((context: string, options: {
+    forceIntent?: boolean;
+    onFailure?: () => void;
+  } = {}) => {
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -293,7 +301,11 @@ export const useAudiobookPlayer = ({
       return;
     }
 
-    audio.play().catch((e: unknown) => logPlaybackInterruption(context, e));
+    const requestId = ++playRequestRef.current;
+    audio.play().catch((e: unknown) => {
+      logPlaybackInterruption(context, e);
+      if (requestId === playRequestRef.current && !isAbortLikeError(e)) options.onFailure?.();
+    });
   }, [audioRef, logPlaybackInterruption]);
 
   // --- G1: Progress persistence + cross-device sync ---
@@ -358,6 +370,8 @@ export const useAudiobookPlayer = ({
     justStartedPlayingRef.current = false;
     wasPlayingRef.current = false;
     pendingAutoAdvanceRef.current = false;
+    needsReloadRef.current = false;
+    lastRecoveryRef.current = null;
     setCurrentTrackIndex(0);
     setCurrentTime(0);
     setDuration(0);
@@ -402,10 +416,8 @@ export const useAudiobookPlayer = ({
   // Sets audio.src as soon as we have a currentTrack. Intentionally NOT gated
   // on `isInitialized`: for book mode, isInitialized waits for loadProgress to
   // resolve, which would leave the audio element source-less for the duration
-  // of the API roundtrip. That breaks the mobile floating Play/Pause FAB,
-  // which shares this audioRef and fires `audio.play()` directly — a no-op
-  // when no source is set. If loadProgress later resolves to a different
-  // savedTrackIndex, currentTrack changes and this effect re-runs to swap.
+  // of the API roundtrip. The player needs a source for an early Play tap.
+  // If loadProgress selects a different saved track, this effect swaps the source.
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
@@ -433,6 +445,9 @@ export const useAudiobookPlayer = ({
       nextSrc
     };
 
+    needsReloadRef.current = false;
+    lastRecoveryRef.current = null;
+
     // The next source has to load before it plays; don't credit that time.
     suspendListening();
     setError('');
@@ -448,17 +463,20 @@ export const useAudiobookPlayer = ({
   // --- Audio event handlers ---
   const handleLoadedMetadata = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || (initialSeekRef.current && audio.readyState < audio.HAVE_METADATA)) return;
     sourceSwapRef.current = createEmptySourceSwap();
     setDuration(audio.duration);
     setIsBuffering(false);
     applyInitialSeekIfReady(audio);
-  }, [applyInitialSeekIfReady, audioRef]);
+  }, [applyInitialSeekIfReady, audioRef, initialSeekRef]);
 
   const handleTimeUpdate = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio || audio.seeking) return;
+    if (!audio || audio.seeking || (initialSeekRef.current && audio.readyState < audio.HAVE_METADATA)) return;
     const time = audio.currentTime;
+    if (lastRecoveryRef.current && time >= lastRecoveryRef.current.position + 1) {
+      lastRecoveryRef.current = null;
+    }
     listeningTrackerRef.current.samplePlayback(time, audio.duration);
     setCurrentTime(time);
 
@@ -482,7 +500,7 @@ export const useAudiobookPlayer = ({
     if (onTimeUpdateRef.current) {
       onTimeUpdateRef.current(time);
     }
-  }, [audioRef, handleSegmentBoundary, requestAudioPlay, listeningTrackerRef]);
+  }, [audioRef, handleSegmentBoundary, requestAudioPlay, listeningTrackerRef, initialSeekRef]);
 
   const syncPlaybackState = useCallback((nextIsPlaying: boolean) => {
     isPlayingRef.current = nextIsPlaying;
@@ -515,6 +533,42 @@ export const useAudiobookPlayer = ({
     }
   }, [isBookMode, currentTrackIndex, playlist.length, audioRef, syncPlaybackState, suspendListening]);
 
+  const markPlaybackFailed = useCallback(() => {
+    needsReloadRef.current = true;
+    setError('Audio interrupted. Press Play to retry.');
+    setIsBuffering(false);
+    pendingAutoAdvanceRef.current = false;
+    suspendListening();
+    resetSegmentPlayback();
+    syncPlaybackState(false);
+  }, [suspendListening, resetSegmentPlayback, syncPlaybackState]);
+
+  const reloadPlayback = useCallback((audio: HTMLAudioElement) => {
+    const pendingSeek = initialSeekRef.current;
+    const position = pendingSeek?.trackIndex === currentTrackIndex ? pendingSeek.position : audio.currentTime;
+    const recovery = { position };
+    lastRecoveryRef.current = recovery;
+    needsReloadRef.current = false;
+    suspendListening();
+
+    // Save before load() clears currentTime. Block saves until metadata restores the seek.
+    if (audio.currentTime > 0) saveProgressRef.current?.(true);
+    initialSeekRef.current = { position, trackIndex: currentTrackIndex, initial: false };
+    setError('');
+    setIsBuffering(true);
+    syncPlaybackState(true);
+    audio.load();
+
+    // Keep play() in the tap handler when the retry comes from a user gesture.
+    requestAudioPlay('Audio retry failed', {
+      onFailure: () => {
+        if (lastRecoveryRef.current === recovery && getAudioPlaybackIntent(audio)) {
+          markPlaybackFailed();
+        }
+      }
+    });
+  }, [currentTrackIndex, initialSeekRef, markPlaybackFailed, requestAudioPlay, saveProgressRef, suspendListening, syncPlaybackState]);
+
   const handleError = useCallback((e: Event) => {
     const audio = e?.target as HTMLAudioElement | null;
     const mediaErr = audio?.error ?? null;
@@ -526,7 +580,7 @@ export const useAudiobookPlayer = ({
         mediaErrorCode: mediaErr?.code,
         mediaErrorMessage: mediaErr?.message
       });
-      return;
+      return false;
     }
 
     console.error('Audio Error:', {
@@ -537,20 +591,53 @@ export const useAudiobookPlayer = ({
       mediaErrorCode: mediaErr?.code,
       mediaErrorMessage: mediaErr?.message
     });
-    setError('Error loading audio.');
-    setIsBuffering(false);
-    pendingAutoAdvanceRef.current = false;
-    suspendListening();
-    resetSegmentPlayback();
-    syncPlaybackState(false);
-  }, [suspendListening, resetSegmentPlayback, syncPlaybackState]);
+    return true;
+  }, []);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
     const tracker = listeningTrackerRef.current;
+    let stallTimer: number | undefined;
 
+    const clearStallTimer = () => {
+      window.clearTimeout(stallTimer);
+      stallTimer = undefined;
+    };
+    const isStalled = () => !audio.paused && (audio.seeking || audio.readyState < audio.HAVE_FUTURE_DATA);
+    const canRecover = () => getAudioPlaybackIntent(audio) && !audio.ended && navigator.onLine !== false;
+    const recoverStall = () => {
+      clearStallTimer();
+      if (!canRecover() || !isStalled()) return;
+      if (!lastRecoveryRef.current) {
+        reloadPlayback(audio);
+      } else {
+        markPlaybackFailed();
+        audio.pause();
+      }
+    };
+    const onOnline = () => {
+      if (!canRecover() || lastRecoveryRef.current) return;
+      if (needsReloadRef.current || isStalled()) {
+        clearStallTimer();
+        reloadPlayback(audio);
+      }
+    };
+    const onError = (event: Event) => {
+      if (!handleError(event)) return;
+      clearStallTimer();
+      if (canRecover() && !lastRecoveryRef.current) {
+        reloadPlayback(audio);
+      } else {
+        markPlaybackFailed();
+      }
+    };
+    const onEnded = () => {
+      clearStallTimer();
+      lastRecoveryRef.current = null;
+      handleEnded();
+    };
     const resumeListening = () => {
       listeningSuspendedRef.current = false;
       tracker.markPlaying();
@@ -558,8 +645,12 @@ export const useAudiobookPlayer = ({
       tracker.startPlayback(audio.currentTime);
     };
     const onWaiting = () => {
+      if (needsReloadRef.current) return;
       setIsBuffering(true);
       suspendListening();
+      if (stallTimer === undefined && getAudioPlaybackIntent(audio) && !audio.paused) {
+        stallTimer = window.setTimeout(recoverStall, AUDIO_STALL_TIMEOUT_MS);
+      }
     };
     const onSeeking = () => {
       // Native seeking has already changed currentTime; discard that jump.
@@ -569,6 +660,7 @@ export const useAudiobookPlayer = ({
     const onSeeked = () => {
       if (!isPlayingRef.current || !getAudioPlaybackIntent(audio) ||
         audio.paused || audio.seeking || audio.readyState < audio.HAVE_FUTURE_DATA) return;
+      clearStallTimer();
       setIsBuffering(false);
       resumeListening();
     };
@@ -581,7 +673,9 @@ export const useAudiobookPlayer = ({
       onWaiting();
     };
     const onPlaying = () => {
+      clearStallTimer();
       sourceSwapRef.current = createEmptySourceSwap();
+      setError('');
       setIsBuffering(false);
       if (!isPlayingRef.current || !getAudioPlaybackIntent(audio) || audio.seeking) return;
       resumeListening();
@@ -602,9 +696,11 @@ export const useAudiobookPlayer = ({
     const onPause = () => {
       // Ignore stale queued `pause` events when playback has already resumed
       // (e.g., advancing to the next segment right as the previous segment stopped).
-      if (!audio.paused) {
-        return;
-      }
+      if (!audio.paused || (lastRecoveryRef.current && initialSeekRef.current &&
+        getAudioPlaybackIntent(audio) && !needsReloadRef.current)) return;
+
+      clearStallTimer();
+      setIsBuffering(false);
       // Close the checkpoint at the event, before a seeked/playing event or a
       // React render can run. Repeated pauses then have no elapsed time to add.
       flushListeningActivityRef.current?.(true);
@@ -619,8 +715,8 @@ export const useAudiobookPlayer = ({
     audio.addEventListener('loadedmetadata', handleLoadedMetadata);
     audio.addEventListener('durationchange', handleLoadedMetadata);
     audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('ended', handleEnded);
-    audio.addEventListener('error', handleError);
+    audio.addEventListener('ended', onEnded);
+    audio.addEventListener('error', onError);
     audio.addEventListener('waiting', onWaiting);
     audio.addEventListener('seeking', onSeeking);
     audio.addEventListener('seeked', onSeeked);
@@ -628,17 +724,20 @@ export const useAudiobookPlayer = ({
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
     audio.addEventListener('playing', onPlaying);
+    window.addEventListener('online', onOnline);
 
     if (audio.readyState >= 1) {
       handleLoadedMetadata();
     }
 
     return () => {
+      clearStallTimer();
+      window.removeEventListener('online', onOnline);
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
       audio.removeEventListener('durationchange', handleLoadedMetadata);
       audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('ended', handleEnded);
-      audio.removeEventListener('error', handleError);
+      audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('error', onError);
       audio.removeEventListener('waiting', onWaiting);
       audio.removeEventListener('seeking', onSeeking);
       audio.removeEventListener('seeked', onSeeked);
@@ -647,10 +746,11 @@ export const useAudiobookPlayer = ({
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('playing', onPlaying);
     };
-  }, [audioRef, contentKey, handleLoadedMetadata, handleTimeUpdate, handleEnded, handleError, resetSegmentPlayback, syncPlaybackState, suspendListening, flushListeningActivityRef, listeningTrackerRef, playbackStartedContentKeyRef, segmentPlaybackRef]);
+  }, [audioRef, contentKey, handleLoadedMetadata, handleTimeUpdate, handleEnded, handleError, resetSegmentPlayback, syncPlaybackState, suspendListening, flushListeningActivityRef, listeningTrackerRef, playbackStartedContentKeyRef, segmentPlaybackRef, initialSeekRef, markPlaybackFailed, reloadPlayback]);
 
   useEffect(() => {
     if (audioRef.current) {
+      audioRef.current.defaultPlaybackRate = playbackRate;
       audioRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate, audioRef]);
@@ -732,15 +832,18 @@ export const useAudiobookPlayer = ({
   const togglePlayPause = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    if (audio.paused) {
+    if (needsReloadRef.current || audio.error) {
       playbackStartedContentKeyRef.current = contentKey;
       setAudioPlaybackIntent(audio, true);
-      requestAudioPlay('Play failed');
+      reloadPlayback(audio);
+    } else if (audio.paused && !isPlayingRef.current) {
+      playbackStartedContentKeyRef.current = contentKey;
+      requestAudioPlay('Play failed', { forceIntent: true });
     } else {
       setAudioPlaybackIntent(audio, false);
       audio.pause();
     }
-  }, [audioRef, contentKey, requestAudioPlay, playbackStartedContentKeyRef]);
+  }, [audioRef, contentKey, reloadPlayback, requestAudioPlay, playbackStartedContentKeyRef]);
 
   const seek = useCallback((time: number) => {
     const audio = audioRef.current;

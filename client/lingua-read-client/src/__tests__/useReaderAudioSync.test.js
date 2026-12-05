@@ -73,40 +73,24 @@ describe('useReaderAudioSync', () => {
     expect(result.current.isAudioPlaying).toBe(false);
   });
 
-  test('toggleAudioPlayback plays a paused audio element and sets intent', () => {
-    const play = vi.fn().mockResolvedValue(undefined);
+  test('pauseAudioPlayback pauses a playing element and clears playback intent', () => {
     const pause = vi.fn();
     const { result } = renderAudioSyncHook();
-    result.current.audioRef.current = { paused: true, play, pause };
-    act(() => {
-      result.current.toggleAudioPlayback();
-    });
-    expect(play).toHaveBeenCalled();
-    expect(pause).not.toHaveBeenCalled();
-    expect(result.current.audioRef.current.__lrAllowPlayback).toBe(true);
+    const audio = { paused: false, pause, __lrAllowPlayback: true };
+    result.current.audioRef.current = audio;
+    act(() => result.current.pauseAudioPlayback());
+    expect(pause).toHaveBeenCalledOnce();
+    expect(audio.__lrAllowPlayback).toBe(false);
   });
 
-  test('toggleAudioPlayback pauses a playing audio element', () => {
-    const play = vi.fn().mockResolvedValue(undefined);
+  test('pauseAudioPlayback clears pending playback intent even if already paused', () => {
     const pause = vi.fn();
     const { result } = renderAudioSyncHook();
-    result.current.audioRef.current = { paused: false, play, pause };
-    act(() => {
-      result.current.toggleAudioPlayback();
-    });
-    expect(pause).toHaveBeenCalled();
-    expect(play).not.toHaveBeenCalled();
-    expect(result.current.audioRef.current.__lrAllowPlayback).toBe(false);
-  });
-
-  test('pauseAudioPlayback is a no-op when already paused', () => {
-    const pause = vi.fn();
-    const { result } = renderAudioSyncHook();
-    result.current.audioRef.current = { paused: true, pause };
-    act(() => {
-      result.current.pauseAudioPlayback();
-    });
+    const audio = { paused: true, pause, __lrAllowPlayback: true };
+    result.current.audioRef.current = audio;
+    act(() => result.current.pauseAudioPlayback());
     expect(pause).not.toHaveBeenCalled();
+    expect(audio.__lrAllowPlayback).toBe(false);
   });
 
   test('cancels speech when sentence mode is exited', () => {

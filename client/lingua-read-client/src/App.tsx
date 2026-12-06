@@ -34,6 +34,8 @@ const LanguagesPage = lazy(() => import('./components/settings/LanguagesPage'));
 const BatchAudioCreate = lazy(() => import('./pages/BatchAudioCreate'));
 const TermsPage = lazy(() => import('./pages/TermsPage'));
 const SrsReview = lazy(() => import('./pages/SrsReview'));
+const SrsDecks = lazy(() => import('./pages/SrsDecks'));
+const SrsDeckBrowser = lazy(() => import('./pages/SrsDeckBrowser'));
 const SrsStoryReview = lazy(() => import('./pages/SrsStoryReview'));
 const Library = lazy(() => import('./pages/Library'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -134,6 +136,8 @@ const AuthenticatedApp = () => {
                 <Route path="/statistics" element={<Statistics />} />
                 <Route path="/terms" element={<TermsPage />} />
                 <Route path="/srs" element={<SrsReview />} />
+                <Route path="/srs/decks" element={<SrsDecks />} />
+                <Route path="/srs/decks/:languageId" element={<SrsDeckBrowser />} />
                 <Route path="/srs/story" element={<SrsStoryReview />} />
 
                 <Route path="/settings" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />

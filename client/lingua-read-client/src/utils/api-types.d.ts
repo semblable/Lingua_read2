@@ -3738,6 +3738,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Srs/cards/{cardId}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    cardId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsCardPreviewRequestDto"];
+                    "text/json": components["schemas"]["SrsCardPreviewRequestDto"];
+                    "application/*+json": components["schemas"]["SrsCardPreviewRequestDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsCardPreviewDto"];
+                        "application/json": components["schemas"]["SrsCardPreviewDto"];
+                        "text/json": components["schemas"]["SrsCardPreviewDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/Srs/cards/{cardId}/content": {
         parameters: {
             query?: never;
@@ -4410,7 +4455,11 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "text/plain": components["schemas"]["SrsCardPatchResultDto"];
+                        "application/json": components["schemas"]["SrsCardPatchResultDto"];
+                        "text/json": components["schemas"]["SrsCardPatchResultDto"];
+                    };
                 };
             };
         };
@@ -4780,6 +4829,97 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    timezoneOffsetMinutes?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsDeckSummaryDto"][];
+                        "application/json": components["schemas"]["SrsDeckSummaryDto"][];
+                        "text/json": components["schemas"]["SrsDeckSummaryDto"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    search?: string;
+                    stage?: string;
+                    availability?: string;
+                    tags?: string;
+                    flag?: string;
+                    leech?: boolean;
+                    missingTranslation?: boolean;
+                    exampleState?: string;
+                    sortBy?: string;
+                    page?: number;
+                    pageSize?: number;
+                    timezoneOffsetMinutes?: number;
+                };
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsDeckCardsPageDto"];
+                        "application/json": components["schemas"]["SrsDeckCardsPageDto"];
+                        "text/json": components["schemas"]["SrsDeckCardsPageDto"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8250,6 +8390,42 @@ export interface components {
             /** Format: int32 */
             flag?: number | null;
             tags?: string | null;
+            addTags?: string[] | null;
+            removeTags?: string[] | null;
+        };
+        SrsCardPatchResultDto: {
+            /** Format: int32 */
+            flag?: number;
+            tags?: string | null;
+            isLeech?: boolean;
+        };
+        SrsCardPreviewDto: {
+            /** Format: int32 */
+            srsCardReviewId?: number;
+            /** Format: int32 */
+            wordId?: number;
+            term?: string | null;
+            translation?: string | null;
+            /** Format: int32 */
+            languageId?: number;
+            languageCode?: string | null;
+            characterSubstitutions?: string | null;
+            cardType?: string | null;
+            exampleSentenceDisplay?: components["schemas"]["SrsExampleSentenceDisplay"];
+            exampleSentenceDisabled?: boolean;
+            /** Format: int32 */
+            selectedExamplePhraseId?: number | null;
+            /** Format: int32 */
+            primaryExamplePhraseId?: number | null;
+            primaryExample?: components["schemas"]["SrsPhraseDto"];
+            phrases?: components["schemas"]["SrsPhraseDto"][] | null;
+            clozeSentence?: string | null;
+            fallsBackToTranslation?: boolean;
+        };
+        SrsCardPreviewRequestDto: {
+            translation?: string | null;
+            example?: components["schemas"]["SrsCardExampleSelectionDto"];
+            additionalExamples?: components["schemas"]["SrsCardAdditionalExampleDto"][] | null;
         };
         SrsCardReviewHistoryEntryDto: {
             /** Format: int32 */
@@ -8280,6 +8456,58 @@ export interface components {
         SrsCardTranslationGenerationDto: {
             sentenceContext?: string | null;
             dictionarySenses?: components["schemas"]["SrsDictionarySenseDto"][] | null;
+        };
+        SrsDeckCardRowDto: {
+            /** Format: int32 */
+            srsCardReviewId?: number;
+            /** Format: int32 */
+            wordId?: number;
+            term?: string | null;
+            translation?: string | null;
+            /** Format: int32 */
+            wordStatus?: number;
+            stage?: string | null;
+            isDue?: boolean;
+            isBuried?: boolean;
+            isSuspended?: boolean;
+            suspendReason?: string | null;
+            /** Format: date-time */
+            buriedUntil?: string | null;
+            /** Format: date-time */
+            nextReviewAt?: string;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: int32 */
+            interval?: number;
+            /** Format: int32 */
+            flag?: number;
+            tags?: string | null;
+            isLeech?: boolean;
+            exampleSentenceDisabled?: boolean;
+            /** Format: int32 */
+            savedExampleCount?: number;
+        };
+        SrsDeckCardsPageDto: {
+            /** Format: int32 */
+            languageId?: number;
+            languageName?: string | null;
+            languageCode?: string | null;
+            /** Format: int32 */
+            deckTotalCards?: number;
+            /** Format: int32 */
+            dueCount?: number;
+            /** Format: int32 */
+            availableTodayCount?: number;
+            /** Format: int32 */
+            totalCount?: number;
+            /** Format: int32 */
+            page?: number;
+            /** Format: int32 */
+            pageSize?: number;
+            /** Format: int32 */
+            totalPages?: number;
+            availableTags?: string[] | null;
+            items?: components["schemas"]["SrsDeckCardRowDto"][] | null;
         };
         SrsDeckSettingsDto: {
             /** Format: date */
@@ -8314,6 +8542,18 @@ export interface components {
             todayMaxReviews?: number | null;
             /** Format: date */
             studyDay?: string | null;
+        };
+        SrsDeckSummaryDto: {
+            /** Format: int32 */
+            languageId?: number;
+            languageName?: string | null;
+            languageCode?: string | null;
+            /** Format: int32 */
+            totalCards?: number;
+            /** Format: int32 */
+            dueCount?: number;
+            /** Format: int32 */
+            availableTodayCount?: number;
         };
         SrsDetailedStatsDto: {
             todayDate?: string | null;

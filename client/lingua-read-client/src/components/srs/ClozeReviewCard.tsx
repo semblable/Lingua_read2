@@ -20,6 +20,8 @@ export interface ClozeReviewCardProps {
   answerActions?: React.ReactNode;
   /** Optional callback reporting hint usage when card is flipped or hint is taken. */
   onHintUsed?: (revealedLetters: number, totalLetters: number) => void;
+  /** Whether to autofocus the cloze input and listen to global Alt+H shortcuts (default true). */
+  autoFocus?: boolean;
 }
 
 const isMaskableLetter = (ch: string): boolean => /\p{L}|\p{N}/u.test(ch);
@@ -44,6 +46,7 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
   otherPhrases = [],
   answerActions,
   onHintUsed,
+  autoFocus = true,
 }) => {
   const characters = useMemo(() => splitGraphemes(term), [term]);
   const totalLetters = useMemo(
@@ -70,10 +73,10 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
 
   // Autofocus the input on the front face so the user can start typing right away.
   useEffect(() => {
-    if (!isFlipped && inputRef.current) {
+    if (autoFocus && !isFlipped && inputRef.current) {
       inputRef.current.focus();
     }
-  }, [isFlipped, cardId]);
+  }, [autoFocus, isFlipped, cardId]);
 
   const handleRevealLetter = useCallback(() => {
     if (revealedCount >= totalLetters) return;
@@ -117,7 +120,7 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
 
   // Alt+H reveals a hint; browser Ctrl+H remains available for history.
   useEffect(() => {
-    if (isFlipped) return;
+    if (isFlipped || !autoFocus) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.defaultPrevented ||
@@ -135,7 +138,7 @@ const ClozeReviewCard: React.FC<ClozeReviewCardProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFlipped, handleRevealLetter]);
+  }, [autoFocus, isFlipped, handleRevealLetter]);
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {

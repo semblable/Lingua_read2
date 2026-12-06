@@ -1,0 +1,78 @@
+.srs-decks-page,
+.srs-deck-browser-page {
+  min-width: 0;
+}
+
+.srs-deck-summary-card,
+.srs-deck-detail-card,
+.srs-deck-preview-card {
+  background: var(--theme-surface-bg, var(--bs-body-bg, #fff));
+  border-color: var(--theme-border-color, var(--bs-border-color, #dee2e6));
+  color: var(--theme-text, var(--bs-body-color));
+}
+
+.srs-deck-browser-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (min-width: 992px) {
+  .srs-deck-browser-layout.has-selection {
+    grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
+  }
+
+  .srs-deck-detail-column {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+  }
+}
+
+.srs-deck-list-column,
+.srs-deck-detail-column {
+  min-width: 0;
+}
+
+.srs-deck-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.srs-deck-row-selected {
+  background-color: rgba(13, 110, 253, 0.1) !important;
+}
+
+.srs-deck-row-button {
+  color: inherit;
+  text-decoration: none;
+  text-align: left;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+
+.srs-deck-row-button:hover,
+.srs-deck-row-button:focus-visible {
+  color: var(--link-color, #0d6efd);
+  text-decoration: underline;
+}
+
+.srs-deck-mobile-card {
+  background: var(--theme-surface-bg, var(--bs-body-bg, #fff));
+  border-color: var(--theme-border-color, var(--bs-border-color, #dee2e6));
+  color: var(--theme-text, var(--bs-body-color));
+}
+
+.srs-deck-mobile-card.is-selected {
+  border-color: var(--link-color, #0d6efd);
+}
+
+.srs-inline-card-editor {
+  background: var(--theme-surface-bg, var(--bs-body-bg, #fff));
+  border-color: var(--theme-border-color, var(--bs-border-color, #dee2e6)) !important;
+}

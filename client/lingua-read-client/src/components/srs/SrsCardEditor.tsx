@@ -1,11 +1,16 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Alert, Button, Form, Modal, Spinner } from 'react-bootstrap';
+import { ApiError } from '../../utils/api/client';
 import {
-  generateSrsCardExamples, getSrsCardExamples, saveSrsCardContent,
-  type SrsCardContent, type SrsCardContentUpdate, type SrsCardExampleOptions, type SrsExampleSuggestion,
+  generateSrsCardExamples, getSrsCardExamples, previewSrsCard, saveSrsCardContent,
+  type SrsCardContent, type SrsCardContentUpdate, type SrsCardExampleOptions,
+  type SrsCardPreview as SrsCardPreviewData, type SrsExampleSuggestion,
 } from '../../utils/api/srsCardContent';
+import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard';
 import DictionaryLookup, { type ReaderDictionary } from '../reader/DictionaryLookup';
+import SrsCardPreview from './SrsCardPreview';
 import SrsRetranslateTray from './SrsRetranslateTray';
+import UnsavedChangesModal from './UnsavedChangesModal';
 
 type Props = {
   cardId: number;
@@ -17,8 +22,12 @@ type Props = {
   dictionaries?: readonly ReaderDictionary[] | null;
   sentenceContext?: string;
   mode?: 'card' | 'examples' | 'find-example';
+  variant?: 'modal' | 'inline';
+  onDirtyChange?: (dirty: boolean) => void;
+  dirtyRef?: React.MutableRefObject<boolean>;
+  focusEditorRef?: React.MutableRefObject<(() => void) | null>;
   onClose: () => void;
-  onSaved: (content: SrsCardContent) => void;
+  onSaved: (content: SrsCardContent, meta?: { exampleSentenceDisabled: boolean }) => void;
 };
 
 type Choice = {
@@ -38,6 +47,13 @@ const suggestionChoice = (source: 'text' | 'ai', suggestion: SrsExampleSuggestio
   example: { sentence: suggestion.sentence, textId: suggestion.textId },
 });
 
+const describeSavedExample = (options: SrsCardExampleOptions): string => {
+  if (options.exampleSentenceDisabled) return 'Examples turned off';
+  const selected = options.saved?.find(p => p.srsPhraseId === options.selectedExamplePhraseId);
+  if (selected?.sentence) return selected.sentence;
+  return 'No primary example selected';
+};
+
 export default function SrsCardEditor({
   cardId,
   term,
@@ -48,6 +64,10 @@ export default function SrsCardEditor({
   dictionaries,
   sentenceContext,
   mode = 'card',
+  variant = 'modal',
+  onDirtyChange,
+  dirtyRef,
+  focusEditorRef,
   onClose,
   onSaved,
 }: Props) {
@@ -58,6 +78,8 @@ export default function SrsCardEditor({
   const [retranslateOpen, setRetranslateOpen] = useState(false);
   const [retranslateManualContext, setRetranslateManualContext] = useState<string | undefined>(undefined);
   const retranslateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const translationInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
   const choseExampleRef = useRef(false);
   const [manualSentence, setManualSentence] = useState('');
@@ -69,6 +91,37 @@ export default function SrsCardEditor({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [conflictCurrent, setConflictCurrent] = useState<SrsCardExampleOptions | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const restoreFocusOnDiscardCloseRef = useRef(false);
+
+  // Preview state (card mode only)
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewData, setPreviewData] = useState<SrsCardPreviewData | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewReloadToken, setPreviewReloadToken] = useState(0);
+
+  const focusEditor = useCallback(() => {
+    if (translationInputRef.current) {
+      translationInputRef.current.focus();
+      return;
+    }
+    const firstControl = editorContainerRef.current?.querySelector<HTMLElement>(
+      'textarea, input, button:not([disabled]), select'
+    );
+    firstControl?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!focusEditorRef) return;
+    focusEditorRef.current = focusEditor;
+    return () => {
+      if (focusEditorRef.current === focusEditor) {
+        focusEditorRef.current = null;
+      }
+    };
+  }, [focusEditorRef, focusEditor]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -165,10 +218,15 @@ export default function SrsCardEditor({
         ?? options?.saved?.find(phrase => phrase.srsPhraseId === selectedSavedPhraseId)?.sentence
         ?? (selectedSavedPhraseId === currentExampleId ? sentenceContext : undefined);
   const translationChanged = options != null && translation !== (options.translation ?? '');
-  const additionalExamples = [...extraExamples]
-    .flatMap(([value, example]) => value === choice?.value ? [] : [example]);
-  const preservedExample = currentChoice !== 'none' ? { phraseId: savedExampleId }
-    : options?.exampleSentenceDisabled ? {} : undefined;
+  const additionalExamples = useMemo(
+    () => [...extraExamples].flatMap(([value, example]) => value === choice?.value ? [] : [example]),
+    [extraExamples, choice?.value]
+  );
+  const preservedExample = useMemo(
+    () => (currentChoice !== 'none' ? { phraseId: savedExampleId }
+      : options?.exampleSentenceDisabled ? {} : undefined),
+    [currentChoice, savedExampleId, options?.exampleSentenceDisabled]
+  );
   const example = choice?.value === 'manual' ? { sentence: manualSentence.trim() } : choice?.example
     ?? (additionalExamples.length > 0 ? preservedExample : undefined);
   const needsPrimary = additionalExamples.length > 0 && example == null;
@@ -176,11 +234,129 @@ export default function SrsCardEditor({
   const canSave = !saving && options != null && (translationChanged || example != null) && !needsPrimary && !exceedsExampleLimit
     && (choice?.value !== 'manual' || manualSentence.trim().length > 0);
 
+  const savedPrimarySentence = currentChoice === 'none'
+    ? ''
+    : (options?.saved?.find(phrase => phrase.srsPhraseId === savedExampleId)?.sentence ?? '').trim();
+  const hasManualEdit = choice?.value === 'manual'
+    && manualSentence.trim().length > 0
+    && manualSentence.trim() !== savedPrimarySentence;
+  const hasUnsavedChanges = options != null && (
+    translationChanged ||
+    (choice != null && choice.value !== 'manual') ||
+    hasManualEdit ||
+    extraExamples.size > 0
+  );
+
+  useEffect(() => {
+    if (dirtyRef) {
+      dirtyRef.current = hasUnsavedChanges;
+    }
+    onDirtyChange?.(hasUnsavedChanges);
+  }, [hasUnsavedChanges, dirtyRef, onDirtyChange]);
+
+  useEffect(() => () => {
+    if (dirtyRef) dirtyRef.current = false;
+    onDirtyChange?.(false);
+  }, [dirtyRef, onDirtyChange]);
+
+  useBeforeUnloadGuard(variant === 'modal' && hasUnsavedChanges);
+
+  // Build draft example request for preview (never includes manual empty string)
+  const previewExamplePayload = useMemo(() => {
+    if (choice?.value === 'manual') {
+      const trimmed = manualSentence.trim();
+      return trimmed.length > 0 ? { sentence: trimmed } : undefined;
+    }
+    return choice?.example ?? (additionalExamples.length > 0 ? preservedExample : undefined);
+  }, [choice, manualSentence, additionalExamples.length, preservedExample]);
+
+  const previewAdditionalPayload = useMemo(
+    () => (previewExamplePayload != null && additionalExamples.length > 0 ? additionalExamples : undefined),
+    [previewExamplePayload, additionalExamples]
+  );
+
+  const isManualPreviewDraft = choice?.value === 'manual';
+  const isManualEmptyPreview = isManualPreviewDraft && manualSentence.trim().length === 0;
+
+  useEffect(() => {
+    if (!previewOpen || mode !== 'card' || options == null || isManualEmptyPreview) return;
+    const controller = new AbortController();
+    const runPreview = async () => {
+      setPreviewLoading(true);
+      setPreviewError(null);
+      try {
+        const result = await previewSrsCard(
+          cardId,
+          {
+            ...(previewExamplePayload !== undefined ? { example: previewExamplePayload } : {}),
+            ...(previewAdditionalPayload !== undefined ? { additionalExamples: previewAdditionalPayload } : {}),
+          },
+          controller.signal
+        );
+        if (!controller.signal.aborted) {
+          setPreviewData(result);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setPreviewError(messageFrom(error, 'Could not load preview for this draft.'));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setPreviewLoading(false);
+        }
+      }
+    };
+
+    const delayMs = isManualPreviewDraft ? 250 : 0;
+    const timer = setTimeout(() => {
+      void runPreview();
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    previewOpen,
+    mode,
+    options,
+    cardId,
+    previewExamplePayload,
+    previewAdditionalPayload,
+    isManualPreviewDraft,
+    isManualEmptyPreview,
+    previewReloadToken,
+  ]);
+
+  const requestClose = () => {
+    if (saving) return;
+    if (hasUnsavedChanges) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  const handleConfirmDiscard = () => {
+    restoreFocusOnDiscardCloseRef.current = false;
+    setConfirmDiscardOpen(false);
+    if (dirtyRef) dirtyRef.current = false;
+    onDirtyChange?.(false);
+    onClose();
+  };
+
+  const handleKeepEditing = () => {
+    restoreFocusOnDiscardCloseRef.current = true;
+    setConfirmDiscardOpen(false);
+    setTimeout(() => focusEditor(), 0);
+  };
+
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSave) return;
     setSaving(true);
     setSaveError(null);
+    setConflictCurrent(null);
     try {
       const content = await saveSrsCardContent(cardId, {
         ...(translationChanged ? { translation, expectedTranslation: options.translation ?? '' } : {}),
@@ -193,14 +369,52 @@ export default function SrsCardEditor({
         } : {}),
         ...(additionalExamples.length > 0 ? { additionalExamples } : {}),
       });
-      onSaved(content);
+      const nextExampleSentenceDisabled = example != null
+        ? (example.phraseId == null && (!('sentence' in example) || !example.sentence?.trim()))
+        : (options.exampleSentenceDisabled ?? false);
+      if (dirtyRef) dirtyRef.current = false;
+      onDirtyChange?.(false);
+      onSaved(content, { exampleSentenceDisabled: nextExampleSentenceDisabled });
     } catch (error) {
-      setSaveError(messageFrom(error, 'Could not save the card.'));
+      const isConflict = error instanceof ApiError && error.status === 409;
+      if (isConflict) {
+        setSaveError(messageFrom(error, 'This card changed in another session.'));
+        try {
+          const latest = await getSrsCardExamples(cardId, false);
+          setConflictCurrent(latest);
+        } catch {
+          // If reloading latest fails, keep conflict error visible with draft intact.
+        }
+      } else {
+        const offlineHint = typeof navigator !== 'undefined' && navigator.onLine === false
+          ? ' You appear to be offline; your draft has been kept.'
+          : '';
+        setSaveError(`${messageFrom(error, 'Could not save the card.')}${offlineHint}`);
+      }
       setSaving(false);
     }
   };
 
-  const renderChoice = (value: string, label: ReactNode, example: Choice['example']) => (
+  const handleReloadConflict = () => {
+    if (!conflictCurrent) return;
+    setOptions(conflictCurrent);
+    setTranslation(conflictCurrent.translation ?? '');
+    setChoice(null);
+    setManualSentence('');
+    setExtraExamples(new Map());
+    setConflictCurrent(null);
+    setSaveError(null);
+  };
+
+  const handleKeepDraftOnConflict = () => {
+    if (!conflictCurrent) return;
+    setOptions(conflictCurrent);
+    setConflictCurrent(null);
+    setSaveError(null);
+    setTimeout(() => focusEditor(), 0);
+  };
+
+  const renderChoice = (value: string, label: ReactNode, exampleChoice: Choice['example']) => (
     <Form.Check
       key={value}
       className="mb-2 text-break"
@@ -226,7 +440,7 @@ export default function SrsCardEditor({
         }
         const restoresCurrent = value === currentChoice
           && (value !== 'none' || noSavedExamples || options?.exampleSentenceDisabled);
-        setChoice(restoresCurrent ? null : { value, example });
+        setChoice(restoresCurrent ? null : { value, example: exampleChoice });
       }}
     />
   );
@@ -287,29 +501,44 @@ export default function SrsCardEditor({
     return extraExamples.has(value) || choice?.value === value;
   }).length;
 
-  return (
-    <Modal
-      show
-      onHide={saving ? undefined : onClose}
-      keyboard={!saving && !retranslateOpen}
-      backdrop={saving ? 'static' : true}
-      size="lg"
-      scrollable
-      aria-labelledby={titleId}
-    >
-      <Modal.Header closeButton={!saving}>
-        <Modal.Title id={titleId}>
-          {mode === 'card' ? 'Edit card' : mode === 'find-example' ? 'Find an example for' : 'Examples for'}{' '}
-          <span dir="auto">{term}</span>
-        </Modal.Title>
-      </Modal.Header>
-      <Modal.Body>
-        {loadError && <Alert variant="danger">{loadError}</Alert>}
-        {!loadError && !options && <Spinner animation="border" size="sm" role="status" aria-label="Loading card" />}
-        {options && (
-          <Form id={formId} onSubmit={save}>
-            <fieldset disabled={saving}>
-              {mode === 'card' && <Form.Group controlId={`${formId}-translation`} className="mb-4">
+  const draftExampleSummary = choice?.value === 'manual'
+    ? (manualSentence.trim() || 'Empty manual sentence')
+    : choice?.value === 'none'
+      ? 'Examples turned off'
+      : choice?.example.sentence
+        ?? options?.saved?.find(p => p.srsPhraseId === choice?.example.phraseId)?.sentence
+        ?? (options ? describeSavedExample(options) : '');
+
+  const editorTitle = (
+    <>
+      {mode === 'card' ? 'Edit card' : mode === 'find-example' ? 'Find an example for' : 'Examples for'}{' '}
+      <span dir="auto">{term}</span>
+    </>
+  );
+
+  const editorFooter = (
+    <>
+      <Button type="button" variant="secondary" disabled={saving} onClick={requestClose}>Cancel</Button>
+      <Button type="submit" form={formId} disabled={!canSave}>
+        {saving ? 'Saving…' : mode === 'card' ? 'Save changes' : 'Save examples'}
+      </Button>
+    </>
+  );
+
+  const editorBody = (
+    <div ref={editorContainerRef}>
+      {loadError && <Alert variant="danger">{loadError}</Alert>}
+      {!loadError && !options && <Spinner animation="border" size="sm" role="status" aria-label="Loading card" />}
+      {!options && variant === 'inline' && (
+        <div className="d-flex justify-content-end gap-2 border-top pt-3 mt-3">
+          {editorFooter}
+        </div>
+      )}
+      {options && (
+        <Form id={formId} onSubmit={save}>
+          <fieldset disabled={saving}>
+            {mode === 'card' && (
+              <Form.Group controlId={`${formId}-translation`} className="mb-4">
                 <div className="d-flex align-items-center justify-content-between gap-2 mb-1">
                   <Form.Label className="mb-0">Translation</Form.Label>
                   {Boolean(sourceLanguageCode?.trim() && term.trim()) && (
@@ -331,8 +560,17 @@ export default function SrsCardEditor({
                     </Button>
                   )}
                 </div>
-                <Form.Control as="textarea" rows={2} dir="auto" value={translation}
-                  onChange={event => setTranslation(event.target.value)} />
+                <Form.Control
+                  ref={translationInputRef}
+                  as="textarea"
+                  rows={2}
+                  dir="auto"
+                  value={translation}
+                  onChange={event => setTranslation(event.target.value)}
+                />
+                <Form.Text className="text-muted d-block">
+                  Saving a translation also updates this term in the reader.
+                </Form.Text>
                 {retranslateOpen && Boolean(sourceLanguageCode?.trim() && term.trim()) && (
                   <SrsRetranslateTray
                     cardId={cardId}
@@ -356,90 +594,193 @@ export default function SrsCardEditor({
                     <DictionaryLookup key={term} dictionaries={dictionaries} term={term} />
                   </div>
                 )}
-              </Form.Group>}
-              <fieldset>
-                <legend className="fs-6 fw-semibold">Primary example</legend>
-                <p className="small text-muted mb-3">Used during review and when you re-translate the term.</p>
-                {mode === 'find-example' && firstTextMatch}
-                {renderChoice('none', noSavedExamples
-                  ? 'No example' : (
-                    <>
-                      <span>Hide examples on this card</span>
-                      <small className="text-muted d-block">Saved examples stay available here.</small>
-                    </>
-                  ), {})}
-                {(options.saved ?? []).map(phrase => phrase.srsPhraseId == null ? null :
-                  renderChoice(`saved-${phrase.srsPhraseId}`, (
-                    <>
-                      <span dir="auto">{phrase.sentence}</span>
-                      {phrase.textTitle && <small className="text-muted d-block">{phrase.textTitle}</small>}
-                    </>
-                  ), { phraseId: phrase.srsPhraseId })
-                )}
-                {renderChoice('manual', 'Write or edit an example', {})}
-                {choice?.value === 'manual' && (
-                  <Form.Control
-                    className="mb-3"
-                    as="textarea"
-                    rows={3}
-                    dir="auto"
-                    aria-label="Write an example sentence"
-                    maxLength={maxSentenceLength}
-                    value={manualSentence}
-                    onChange={event => setManualSentence(event.target.value)}
-                    onBlur={event => setRetranslateManualContext(event.target.value.trim() || undefined)}
-                  />
-                )}
+              </Form.Group>
+            )}
+            <fieldset>
+              <legend className="fs-6 fw-semibold">Primary example</legend>
+              <p className="small text-muted mb-3">Used during review and when you re-translate the term.</p>
+              {mode === 'find-example' && firstTextMatch}
+              {renderChoice('none', noSavedExamples
+                ? 'No example' : (
+                  <>
+                    <span>Hide examples on this card</span>
+                    <small className="text-muted d-block">Saved examples stay available here.</small>
+                  </>
+                ), {})}
+              {(options.saved ?? []).map(phrase => phrase.srsPhraseId == null ? null :
+                renderChoice(`saved-${phrase.srsPhraseId}`, (
+                  <>
+                    <span dir="auto">{phrase.sentence}</span>
+                    {phrase.textTitle && <small className="text-muted d-block">{phrase.textTitle}</small>}
+                  </>
+                ), { phraseId: phrase.srsPhraseId })
+              )}
+              {renderChoice('manual', 'Write or edit an example', {})}
+              {choice?.value === 'manual' && (
+                <Form.Control
+                  className="mb-3"
+                  as="textarea"
+                  rows={3}
+                  dir="auto"
+                  aria-label="Write an example sentence"
+                  maxLength={maxSentenceLength}
+                  value={manualSentence}
+                  onChange={event => setManualSentence(event.target.value)}
+                  onBlur={event => setRetranslateManualContext(event.target.value.trim() || undefined)}
+                />
+              )}
 
-                <div className="d-flex flex-wrap align-items-center gap-2 my-3">
-                  {(mode !== 'find-example' || texts == null) && (
-                    <Button type="button" variant="outline-secondary" size="sm"
-                      className="srs-card-editor-action-btn"
-                      onClick={searchTexts} disabled={lookingUp != null || texts != null}>
-                      {lookingUp === 'texts' ? 'Searching texts…' : 'Find in my texts'}
-                    </Button>
-                  )}
+              <div className="d-flex flex-wrap align-items-center gap-2 my-3">
+                {(mode !== 'find-example' || texts == null) && (
                   <Button type="button" variant="outline-secondary" size="sm"
                     className="srs-card-editor-action-btn"
-                    onClick={generateExamples} disabled={lookingUp != null}>
-                    {lookingUp === 'ai' ? 'Generating examples…' : 'Generate with AI'}
+                    onClick={searchTexts} disabled={lookingUp != null || texts != null}>
+                    {lookingUp === 'texts' ? 'Searching texts…' : 'Find in my texts'}
+                  </Button>
+                )}
+                <Button type="button" variant="outline-secondary" size="sm"
+                  className="srs-card-editor-action-btn"
+                  onClick={generateExamples} disabled={lookingUp != null}>
+                  {lookingUp === 'ai' ? 'Generating examples…' : 'Generate with AI'}
+                </Button>
+                {mode === 'card' && (
+                  <Button
+                    type="button"
+                    variant={previewOpen ? 'secondary' : 'outline-primary'}
+                    size="sm"
+                    aria-expanded={previewOpen}
+                    onClick={() => setPreviewOpen(open => !open)}
+                  >
+                    {previewOpen ? 'Hide preview' : 'Preview'}
+                  </Button>
+                )}
+              </div>
+              {suggestionError && <Alert variant="warning">{suggestionError}</Alert>}
+              {mode === 'card' && previewOpen && (
+                <div className="mb-3">
+                  {isManualEmptyPreview ? (
+                    <Alert variant="light" className="border small mb-0">
+                      Type an example sentence above to preview it.
+                    </Alert>
+                  ) : (
+                    <SrsCardPreview
+                      preview={previewData}
+                      loading={previewLoading}
+                      error={previewError}
+                      translationOverride={translation}
+                      onRetry={() => setPreviewReloadToken(token => token + 1)}
+                    />
+                  )}
+                </div>
+              )}
+              {mode !== 'find-example' && firstTextMatch}
+              {moreTextMatches.length > 0 && (
+                <details className="mb-3">
+                  <summary className="small">
+                    More matches ({moreTextMatches.length})
+                    {selectedMoreMatches > 0 && ` · ${selectedMoreMatches} selected`}
+                  </summary>
+                  <div className="mt-2">
+                    {moreTextMatches.map((suggestion, index) => renderSuggestion('text', suggestion, index + 1))}
+                  </div>
+                </details>
+              )}
+              {generated.length > 0 && (
+                <div className="mb-3">
+                  <h3 className="fs-6">AI suggestions</h3>
+                  {generated.map((item, index) => renderSuggestion('ai', item, index))}
+                </div>
+              )}
+              {needsPrimary && <small className="text-muted d-block mb-3" role="status">Choose a primary example before saving the other examples.</small>}
+              {exceedsExampleLimit && (
+                <Alert variant="warning">Choose up to {maxAdditionalExamples} additional examples per save.</Alert>
+              )}
+            </fieldset>
+            {saveError && !conflictCurrent && <Alert variant="danger">{saveError}</Alert>}
+            {conflictCurrent && (
+              <Alert variant="warning" data-testid="srs-editor-conflict-alert">
+                <div className="fw-semibold mb-1">{saveError || 'This card changed while you were editing.'}</div>
+                <div className="small mb-2">
+                  <div><strong>Current saved translation:</strong> {conflictCurrent.translation || <em>Empty</em>}</div>
+                  <div><strong>Your draft translation:</strong> {translation || <em>Empty</em>}</div>
+                  <div className="mt-1"><strong>Current saved example:</strong> {describeSavedExample(conflictCurrent)}</div>
+                  <div><strong>Your draft example:</strong> {draftExampleSummary}</div>
+                </div>
+                <div className="d-flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="outline-dark" onClick={handleReloadConflict}>
+                    Reload current values
+                  </Button>
+                  <Button type="button" size="sm" variant="warning" onClick={handleKeepDraftOnConflict}>
+                    Keep my draft &amp; retry
                   </Button>
                 </div>
-                {suggestionError && <Alert variant="warning">{suggestionError}</Alert>}
-                {mode !== 'find-example' && firstTextMatch}
-                {moreTextMatches.length > 0 && (
-                  <details className="mb-3">
-                    <summary className="small">
-                      More matches ({moreTextMatches.length})
-                      {selectedMoreMatches > 0 && ` · ${selectedMoreMatches} selected`}
-                    </summary>
-                    <div className="mt-2">
-                      {moreTextMatches.map((suggestion, index) => renderSuggestion('text', suggestion, index + 1))}
-                    </div>
-                  </details>
-                )}
-                {generated.length > 0 && (
-                  <div className="mb-3">
-                    <h3 className="fs-6">AI suggestions</h3>
-                    {generated.map((example, index) => renderSuggestion('ai', example, index))}
-                  </div>
-                )}
-                {needsPrimary && <small className="text-muted d-block mb-3" role="status">Choose a primary example before saving the other examples.</small>}
-                {exceedsExampleLimit && (
-                  <Alert variant="warning">Choose up to {maxAdditionalExamples} additional examples per save.</Alert>
-                )}
-              </fieldset>
-              {saveError && <Alert variant="danger">{saveError}</Alert>}
-            </fieldset>
-          </Form>
-        )}
-      </Modal.Body>
-      <Modal.Footer>
-        <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button>
-        <Button type="submit" form={formId} disabled={!canSave}>
-          {saving ? 'Saving…' : mode === 'card' ? 'Save changes' : 'Save examples'}
-        </Button>
-      </Modal.Footer>
-    </Modal>
+              </Alert>
+            )}
+          </fieldset>
+          {variant === 'inline' && (
+            <div className="d-flex justify-content-end gap-2 border-top pt-3 mt-3">
+              {editorFooter}
+            </div>
+          )}
+        </Form>
+      )}
+    </div>
+  );
+
+  if (variant === 'inline') {
+    return (
+      <>
+        <div className="srs-inline-card-editor border rounded p-3" data-testid="srs-inline-card-editor">
+          <div className="d-flex align-items-center justify-content-between gap-2 border-bottom pb-2 mb-3">
+            <h3 className="fs-5 mb-0" id={titleId}>{editorTitle}</h3>
+          </div>
+          {editorBody}
+        </div>
+        <UnsavedChangesModal
+          show={confirmDiscardOpen}
+          onKeepEditing={handleKeepEditing}
+          onDiscard={handleConfirmDiscard}
+          onExited={() => {
+            if (restoreFocusOnDiscardCloseRef.current) {
+              restoreFocusOnDiscardCloseRef.current = false;
+              focusEditor();
+            }
+          }}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Modal
+        show
+        onHide={requestClose}
+        keyboard={!saving && !retranslateOpen && !confirmDiscardOpen}
+        backdrop={saving ? 'static' : true}
+        size="lg"
+        scrollable
+        aria-labelledby={titleId}
+      >
+        <Modal.Header closeButton={!saving}>
+          <Modal.Title id={titleId}>
+            {editorTitle}
+          </Modal.Title>
+        </Modal.Header>
+        <Modal.Body>{editorBody}</Modal.Body>
+        <Modal.Footer>{editorFooter}</Modal.Footer>
+      </Modal>
+      <UnsavedChangesModal
+        show={confirmDiscardOpen}
+        onKeepEditing={handleKeepEditing}
+        onDiscard={handleConfirmDiscard}
+        onExited={() => {
+          if (restoreFocusOnDiscardCloseRef.current) {
+            restoreFocusOnDiscardCloseRef.current = false;
+            focusEditor();
+          }
+        }}
+      />
+    </>
   );
 }

@@ -29,6 +29,10 @@ export type SrsDeckSettingsUpdate = Omit<
 };
 export type SrsDetailedStats = ResponseOf<'/api/Srs/stats/detailed', 'get'>;
 export type SrsCardInfo = ResponseOf<'/api/Srs/cards/{cardId}/info', 'get'>;
+export type SrsDeckSummary = ResponseOf<'/api/Srs/decks', 'get'>[number];
+export type SrsDeckCardsPage = ResponseOf<'/api/Srs/decks/{languageId}/cards', 'get'>;
+export type SrsDeckCardRow = NonNullable<SrsDeckCardsPage['items']>[number];
+export type SrsCardPatchResult = ResponseOf<'/api/Srs/cards/{cardId}', 'patch'>;
 export type SrsSimulationRequest = RequestBodyOf<'/api/Srs/stats/simulate', 'post'>;
 export type SrsSimulationResult = ResponseOf<'/api/Srs/stats/simulate', 'post'>;
 
@@ -126,6 +130,44 @@ export const getSrsStats = async (
   return await fetchApi<SrsStats>(srsUrl('stats', params));
 };
 
+export type SrsDeckCardFilters = {
+  search?: string;
+  stage?: string[];
+  availability?: string;
+  tags?: string[];
+  flag?: string;
+  leech?: boolean;
+  missingTranslation?: boolean;
+  exampleState?: string;
+  sortBy?: string;
+  page?: number;
+  pageSize?: number;
+};
+
+export const getSrsDecks = async (signal?: AbortSignal): Promise<SrsDeckSummary[]> => {
+  return await fetchApi<SrsDeckSummary[]>(srsUrl('decks'), { signal });
+};
+
+export const getSrsDeckCards = async (
+  languageId: number | string,
+  filters: SrsDeckCardFilters = {},
+  signal?: AbortSignal
+): Promise<SrsDeckCardsPage> => {
+  const params = new URLSearchParams();
+  if (filters.search?.trim()) params.set('search', filters.search.trim());
+  if (filters.stage && filters.stage.length > 0) params.set('stage', filters.stage.join(','));
+  if (filters.availability) params.set('availability', filters.availability);
+  if (filters.tags && filters.tags.length > 0) params.set('tags', filters.tags.join(','));
+  if (filters.flag) params.set('flag', filters.flag);
+  if (filters.leech) params.set('leech', 'true');
+  if (filters.missingTranslation) params.set('missingTranslation', 'true');
+  if (filters.exampleState) params.set('exampleState', filters.exampleState);
+  if (filters.sortBy) params.set('sortBy', filters.sortBy);
+  if (filters.page && filters.page > 1) params.set('page', String(filters.page));
+  if (filters.pageSize) params.set('pageSize', String(filters.pageSize));
+  return await fetchApi<SrsDeckCardsPage>(srsUrl(`decks/${languageId}/cards`, params), { signal });
+};
+
 export const getSrsDeckSettings = (languageId: number): Promise<SrsDeckSettings> =>
   fetchApi<SrsDeckSettings>(srsUrl(`decks/${languageId}/settings`));
 
@@ -218,16 +260,20 @@ export type UpdateSrsCardInput = {
   flag?: number | string | null;
   /** Comma-separated, as stored on the card. */
   tags?: RequestBodyOf<'/api/Srs/cards/{cardId}', 'patch'>['tags'];
+  addTags?: string[];
+  removeTags?: string[];
 };
 
 export const updateSrsCard = async (
   cardId: number | string,
-  { flag, tags }: UpdateSrsCardInput = {}
-): Promise<unknown> => {
+  { flag, tags, addTags, removeTags }: UpdateSrsCardInput = {}
+): Promise<SrsCardPatchResult> => {
   const body: Record<string, unknown> = {};
   if (flag !== undefined) body.flag = flag;
   if (tags !== undefined) body.tags = tags;
-  return await fetchApi(`/srs/cards/${cardId}`, {
+  if (addTags !== undefined) body.addTags = addTags;
+  if (removeTags !== undefined) body.removeTags = removeTags;
+  return await fetchApi<SrsCardPatchResult>(`/srs/cards/${cardId}`, {
     method: 'PATCH',
     body: JSON.stringify(body)
   });

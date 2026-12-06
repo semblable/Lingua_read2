@@ -5,6 +5,7 @@ import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, Progres
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { getAllLanguages, getSrsDueCards, submitSrsReview, getSrsStats, updateUserSettings, undoSrsReview, cancelQueuedSrsReview, getSrsForecast, suspendSrsCard, unsuspendSrsCard, burySrsCard, updateSrsCard, getSrsHeatmap, getSrsAnalytics, getSrsSuspendedCards } from '../utils/api';
+import { ApiError } from '../utils/api/client';
 import type { Language } from '../utils/api/languages';
 import type { SrsExampleSentenceDisplay } from '../utils/api/settings';
 import type { SrsDueCards, SrsStats, SrsForecast, SrsHeatmap, SrsAnalytics, SrsSuspendedCards } from '../utils/api/srs';
@@ -22,17 +23,16 @@ import {
   WORD_STATUS_VARIANTS as STATUS_VARIANTS,
   type WordStatus
 } from '../types/wordStatus';
-import ClozeReviewCard from '../components/srs/ClozeReviewCard';
+import SrsCardFace from '../components/srs/SrsCardFace';
 import SrsAnswerTools from '../components/srs/SrsAnswerTools';
 import SrsCardEditor from '../components/srs/SrsCardEditor';
-import SrsOtherExamples from '../components/srs/SrsOtherExamples';
 import SrsCardInfoModal from '../components/srs/SrsCardInfoModal';
 import SrsCardDisplaySettings from '../components/srs/SrsCardDisplaySettings';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
 import ChartDataTable from '../components/statistics/ChartDataTable';
 import { useCardReviewTimer } from '../hooks/useCardReviewTimer';
 import { formatDurationMs } from '../utils/srsStatistics';
-import { sentenceContainsTerm, splitSentenceAroundTerm } from '../utils/readerText';
+import { sentenceContainsTerm } from '../utils/readerText';
 import type { SrsCardContent } from '../utils/api/srsCardContent';
 import './SrsReview.css';
 
@@ -118,10 +118,13 @@ const SrsReview = () => {
   const [mixedModeSessionSeed, setMixedModeSessionSeed] = useState(nextMixedModeSeed);
 
   // Setup state
+  const urlLanguageId = searchParams.get('languageId');
   const [languages, setLanguages] = useState<Language[]>([]);
+  const [languagesLoaded, setLanguagesLoaded] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState(() =>
-    localStorage.getItem('srsSelectedLanguage') || ''
+    urlLanguageId ? '' : (localStorage.getItem('srsSelectedLanguage') || '')
   );
+  const [syncedUrlLanguageKey, setSyncedUrlLanguageKey] = useState<string | null>(null);
   // Include Known (5): stats count all due SRS cards; excluding 5 hid due "Known" words from sessions.
   const [statusFilter, setStatusFilter] = useState<number[]>([1, 2, 3, 4, 5]);
   const [onlyOneTarget, setOnlyOneTarget] = useState(false);
@@ -132,12 +135,36 @@ const SrsReview = () => {
       try {
         const data = await getAllLanguages();
         setLanguages(data);
+        setLanguagesLoaded(true);
       } catch (err) {
         console.error('Failed to load languages:', err);
       }
     };
     fetchLanguages();
   }, []);
+
+  const urlSyncKey = languagesLoaded ? (urlLanguageId ?? '') : null;
+  if (urlSyncKey !== null && syncedUrlLanguageKey !== urlSyncKey) {
+    setSyncedUrlLanguageKey(urlSyncKey);
+    if (urlLanguageId) {
+      const isUrlValid = languages.some(lang => String(lang.languageId) === urlLanguageId);
+      const nextLanguage = isUrlValid
+        ? urlLanguageId
+        : (() => {
+            const saved = storage.getItem('srsSelectedLanguage') || '';
+            return languages.some(lang => String(lang.languageId) === saved) ? saved : '';
+          })();
+      if (selectedLanguage !== nextLanguage) {
+        setSelectedLanguage(nextLanguage);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (languagesLoaded && urlLanguageId && selectedLanguage === urlLanguageId) {
+      storage.setItem('srsSelectedLanguage', urlLanguageId);
+    }
+  }, [languagesLoaded, urlLanguageId, selectedLanguage]);
 
   // Settings
   const { settings, updateSetting } = React.useContext(SettingsContext);
@@ -536,6 +563,16 @@ const SrsReview = () => {
     closeCardEditor();
   };
 
+  // Remove the current card from the session (suspended or buried) and move on
+  const removeCardFromSession = useCallback((cardId: number) => {
+    if (currentCard?.srsCardReviewId !== cardId) return;
+    setEditingCard(null);
+    setInspectedCardId(null);
+    setLastGrade(null);
+    setUndoVisible(false);
+    if (!advance(queue)) loadStats();
+  }, [currentCard?.srsCardReviewId, advance, queue, loadStats]);
+
   // Handle grading
   const handleGrade = useCallback(async (grade: number) => {
     if (!currentCard || revealedClozePrompt === undefined || cardActionBusy) return;
@@ -588,14 +625,27 @@ const SrsReview = () => {
       if (!advance(nextQueue)) loadStats();
     } catch (err: unknown) {
       if (sessionIdRef.current === activeSessionId) {
-        setError(`Failed to submit review: ${(err as Error)?.message}`);
+        const errorCode = err instanceof ApiError && typeof err.body === 'object' && err.body !== null && 'code' in err.body
+          ? (err.body as { code?: unknown }).code
+          : undefined;
+        if (errorCode === 'card_suspended') {
+          const term = currentCard.term;
+          removeCardFromSession(currentCard.srsCardReviewId);
+          setStatusNotice(`"${term}" was suspended in another session and skipped.`);
+        } else if (errorCode === 'card_buried') {
+          const term = currentCard.term;
+          removeCardFromSession(currentCard.srsCardReviewId);
+          setStatusNotice(`"${term}" was buried in another session and skipped.`);
+        } else {
+          setError(`Failed to submit review: ${(err as Error)?.message}`);
+        }
       }
     } finally {
       if (sessionIdRef.current === activeSessionId) {
         setSubmitting(false);
       }
     }
-  }, [currentCard, revealedClozePrompt, queue, cardActionBusy, loadStats, advance, readDurationMs, setStatusNotice, setError]);
+  }, [currentCard, revealedClozePrompt, queue, cardActionBusy, loadStats, advance, readDurationMs, removeCardFromSession, setStatusNotice, setError]);
 
   const handleUndo = async () => {
     if (cardActionBusy || !lastGrade) return;
@@ -722,6 +772,12 @@ const SrsReview = () => {
     setSelectedLanguage(langId);
     setLoading(false);
     storage.setItem('srsSelectedLanguage', langId);
+    if (searchParams.has('languageId') || langId) {
+      const nextParams = new URLSearchParams(searchParams);
+      if (langId) nextParams.set('languageId', langId);
+      else nextParams.delete('languageId');
+      setSearchParams(nextParams, { replace: true });
+    }
     setStats(null);
     setStatsLoading(false);
     setForecast([]);
@@ -747,29 +803,9 @@ const SrsReview = () => {
     );
   };
 
-  // Highlight target word in sentence (both normalized, see splitSentenceAroundTerm)
-  const renderSentenceWithHighlight = (sentence: string | null | undefined, term: string | null | undefined): React.ReactNode => {
-    if (!sentence || !term) return sentence;
-    return splitSentenceAroundTerm(sentence, term, languageSubstitutions, matchingLanguageCode).map((part, i: number) =>
-      part.isTerm
-        ? <span key={i} className="srs-term-highlight">{part.text}</span>
-        : part.text
-    );
-  };
-
   // The server previews what each grade would do, so labels always match the scheduler.
   const getIntervalLabel = (grade: number, card: DueCard | null): string =>
     formatInterval(card?.nextIntervals?.[grade]);
-
-  // Remove the current card from the session (suspended or buried) and move on
-  const removeCardFromSession = (cardId: number) => {
-    if (currentCard?.srsCardReviewId !== cardId) return;
-    setEditingCard(null);
-    setInspectedCardId(null);
-    setLastGrade(null);
-    setUndoVisible(false);
-    if (!advance(queue)) loadStats();
-  };
 
   // Suspend card handler
   const handleSuspend = async (cardId: number) => {
@@ -1321,9 +1357,17 @@ const SrsReview = () => {
         <Card className="shadow-sm srs-setup-card">
           <Card.Body>
             <Form.Group className="mb-3" controlId="srs-review-language">
-              <div className="d-flex align-items-center justify-content-between mb-1">
+              <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-1">
                 <Form.Label className="mb-0">Language</Form.Label>
-                <SrsDeckOptions language={selectedDeck} onSaved={loadStats} />
+                <div className="d-flex align-items-center gap-2">
+                  <Link
+                    to={selectedLanguage ? `/srs/decks/${selectedLanguage}` : '/srs/decks'}
+                    className="btn btn-outline-secondary btn-sm"
+                  >
+                    Browse cards
+                  </Link>
+                  <SrsDeckOptions language={selectedDeck} onSaved={loadStats} />
+                </div>
               </div>
               <Form.Select value={selectedLanguage} onChange={handleLanguageChange}>
                 <option value="">-- Select Language --</option>
@@ -1981,76 +2025,22 @@ const SrsReview = () => {
                 </>
               ) : null;
 
-              if (displayedClozePrompt) {
-                return (
-                  <div
-                    className="flex-grow-1 d-flex flex-column justify-content-center align-items-center"
-                    style={{ minHeight: '200px' }}
-                  >
-                    <ClozeReviewCard
-                      key={`${presentationId}-${displayedClozePrompt}`}
-                      cardId={currentCard.srsCardReviewId ?? 0}
-                      clozeSentence={displayedClozePrompt}
-                      term={currentCard.term ?? ''}
-                      languageCode={matchingLanguageCode}
-                      translation={currentCard.translation ?? ''}
-                      isFlipped={isFlipped}
-                      onReveal={revealCard}
-                      answerActions={answerTools}
-                      answerExample={exampleSentenceDisplay === 'answer' && primaryPhrase
-                        ? renderSentenceWithHighlight(primaryPhrase.sentence, currentCard.term)
-                        : undefined}
-                      otherPhrases={otherPhrases}
-                    />
-                  </div>
-                );
-              }
-
               return (
-                <div
-                  className="flex-grow-1 d-flex flex-column justify-content-center align-items-center text-center"
-                  style={{ cursor: !isFlipped ? 'pointer' : 'default', minHeight: '200px' }}
-                  onClick={() => !isFlipped && revealCard()}
-                  data-testid="translation-review-card"
-                >
-                  {exampleSentenceDisplay === 'front' && primaryPhrase ? (
-                    <div>
-                      <p className="srs-sentence mb-2">
-                        {renderSentenceWithHighlight(primaryPhrase.sentence, currentCard.term)}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="mb-2" style={{ fontSize: '1.5rem' }}>
-                      <span className="srs-term-highlight">{currentCard.term}</span>
-                    </p>
-                  )}
-
-                  {!isFlipped && (
-                    <div className="mt-3 srs-reveal-hint">
-                      Click or press <kbd>Space</kbd> to reveal
-                    </div>
-                  )}
-
-                  {/* Back: Translation & Details */}
-                  {isFlipped && (
-                    <div className="srs-answer-area mt-3 pt-3 border-top w-100">
-                      <h4 className="mb-1">{currentCard.term}</h4>
-                      <p className="srs-translation mb-2">
-                        {currentCard.translation || <em className="text-muted">No translation</em>}
-                      </p>
-
-                      {answerTools}
-
-                      {exampleSentenceDisplay === 'answer' && primaryPhrase && (
-                        <p className="srs-sentence mb-2">
-                          {renderSentenceWithHighlight(primaryPhrase.sentence, currentCard.term)}
-                        </p>
-                      )}
-
-                      <SrsOtherExamples key={presentationId} phrases={otherPhrases} />
-                    </div>
-                  )}
-                </div>
+                <SrsCardFace
+                  cardId={currentCard.srsCardReviewId ?? 0}
+                  presentationKey={presentationId}
+                  term={currentCard.term ?? ''}
+                  translation={currentCard.translation ?? ''}
+                  languageCode={matchingLanguageCode}
+                  characterSubstitutions={languageSubstitutions}
+                  exampleSentenceDisplay={exampleSentenceDisplay}
+                  primarySentence={primaryPhrase?.sentence}
+                  otherPhrases={otherPhrases}
+                  clozeSentence={displayedClozePrompt}
+                  isFlipped={isFlipped}
+                  onReveal={revealCard}
+                  answerActions={answerTools}
+                />
               );
             })()}
 

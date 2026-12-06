@@ -201,6 +201,7 @@ local state = {
   menu_rows = {},
   menu_draft = nil,
   menu_rect = nil,
+  menu_hover_row = nil,
   menu_hover_part = nil, -- "prev" | "next" | nil
 
   saved_sub_vis = nil,
@@ -2684,6 +2685,8 @@ local function start_or_resync_session(draft)
       state.menu_status = nil
       state.menu_error = nil
       state.menu_confirm_resync = false
+      state.menu_hover_row = nil
+      state.menu_hover_part = nil
       if state.paused_by_menu then
         mp.set_property_native("pause", false)
         state.paused_by_menu = false
@@ -2763,6 +2766,8 @@ local function start_or_resync_session(draft)
       state.menu_status = nil
       state.menu_error = nil
       state.menu_confirm_resync = false
+      state.menu_hover_row = nil
+      state.menu_hover_part = nil
       if state.paused_by_menu then
         mp.set_property_native("pause", false)
         state.paused_by_menu = false
@@ -3014,6 +3019,7 @@ function menu.close()
   state.menu_error = nil
   state.menu_status = nil
   state.menu_confirm_resync = false
+  state.menu_hover_row = nil
   state.menu_hover_part = nil
   if state.paused_by_menu then
     mp.set_property_native("pause", false)
@@ -3069,6 +3075,8 @@ local function activate_menu_row(idx)
     end
   elseif row.id == "stop_session" then
     state.menu_open = false
+    state.menu_hover_row = nil
+    state.menu_hover_part = nil
     state.paused_by_menu = false
     stop_session("LinguaRead session stopped.")
   end
@@ -3174,6 +3182,11 @@ function menu.open()
   state.menu_error = nil
   state.menu_status = nil
   state.menu_confirm_resync = false
+  state.hover_cue_idx = nil
+  state.hover_tok_idx = nil
+  state.hover_in_sub_zone = false
+  state.hover_button_idx = nil
+  state.menu_hover_row = nil
   state.menu_hover_part = nil
   set_osc_suppressed(true, true)
   init_menu_draft()
@@ -3845,6 +3858,8 @@ end
 local function render_menu()
   if not state.menu_open then
     state.menu_rect = nil
+    state.menu_hover_row = nil
+    state.menu_hover_part = nil
     overlay_menu.data = ""
     overlay_menu:update()
     return
@@ -3852,7 +3867,7 @@ local function render_menu()
 
   build_menu_rows()
   local rows = state.menu_rows
-  local box_w = math.min(860, state.res_x - 80)
+  local box_w = math.max(200, math.min(860, state.res_x - 80))
   local row_h = 46
   local pad = 28
   local header_h = state.active and 92 or 66
@@ -3897,17 +3912,33 @@ local function render_menu()
   end
 
   cy = cy + 8
+  local inner_w = box_w - pad * 2
+  local row_x1 = box_x0 + box_w - pad
+  local btn_w = inner_w >= 340 and 32 or 26
+  local btn_gap = 6
+  local right_pad = 10
+  local min_label_col = math.floor(inner_w * 0.46)
+  local avail_ctrl = inner_w - min_label_col - 34
+  local shared_val_w = math.max(52, math.min(324, avail_ctrl - btn_w * 2 - btn_gap * 2))
+  local next_x1 = row_x1 - right_pad
+  local next_x0 = next_x1 - btn_w
+  local prev_x1 = next_x0 - btn_gap - shared_val_w - btn_gap
+  local prev_x0 = prev_x1 - btn_w
+  local val_cx = (prev_x1 + next_x0) / 2
+  local live_hover_row = nil
+  local live_hover_part = nil
+
   for i = 1, #rows do
     local r = rows[i]
     local selected = (i == state.menu_cursor)
     local ry0 = cy
     local ry1 = cy + row_h - 6
-    r.rect = { x0 = cx, y0 = ry0, x1 = box_x0 + box_w - pad, y1 = ry1 }
+    r.rect = { x0 = cx, y0 = ry0, x1 = row_x1, y1 = ry1 }
 
     if selected then
-      events[#events + 1] = ass_rounded_rect(cx, ry0, box_x0 + box_w - pad, ry1, 8, "342F28", "14", "6A604E", "58")
+      events[#events + 1] = ass_rounded_rect(cx, ry0, row_x1, ry1, 8, "342F28", "14", "6A604E", "58")
     elseif r.kind == "action" then
-      events[#events + 1] = ass_rounded_rect(cx, ry0, box_x0 + box_w - pad, ry1, 8, "242026", "28", "3A3544", "68")
+      events[#events + 1] = ass_rounded_rect(cx, ry0, row_x1, ry1, 8, "242026", "28", "3A3544", "68")
     end
 
     local text_color = selected and "FFE58F" or (r.kind == "action" and "FFFFFF" or "DCE0E5")
@@ -3918,43 +3949,47 @@ local function render_menu()
     end
 
     if r.kind == "cycle" then
-      local label_txt = (selected and "> " or "  ") .. r.label
-      local label_x = cx + 12
-      local label_w = math.floor(utf8x.measure_px(label_txt, 24) + 12)
+      local raw_label = (selected and "> " or "  ") .. tostring(r.label or "")
+      local max_label_w = math.max(40, (prev_x0 - 14) - (cx + 12))
+      local display_label = raw_label
+      local max_label_cps = utf8x.len(display_label)
+      while max_label_cps > 4 and (utf8x.measure_px(display_label, 24) * 1.12) > max_label_w do
+        max_label_cps = max_label_cps - 2
+        display_label = utf8x.truncate(raw_label, max_label_cps)
+      end
       events[#events + 1] = string.format(
         "{\\an7\\pos(%d,%d)\\q2\\fn%s\\fs24\\bord0\\shad0\\1c&H%s&}%s",
-        label_x, ry0 + 7, opts.font_name, text_color, ass_escape(label_txt)
+        cx + 12, ry0 + 7, opts.font_name, text_color, ass_escape(display_label)
       )
 
-      local row_x1 = box_x0 + box_w - pad
-      local btn_w = 32
-      local btn_gap = 6
       local btn_y0 = ry0 + 4
       local btn_y1 = ry1 - 4
-      local next_x1 = row_x1 - 10
-      local next_x0 = next_x1 - btn_w
-      local max_val_w = math.max(96, (next_x0 - btn_gap) - (label_x + label_w + btn_w + btn_gap + 12))
-      local val_str = tostring(r.value)
-      local min_val_w = (r.id == "sub_delay" or r.id == "ref_sub_delay") and 112 or 96
-      local measured_val_w = math.floor(utf8x.measure_px(val_str, 24) * 1.12 + 16)
-      local val_w = math.min(max_val_w, math.max(min_val_w, measured_val_w))
-      local prev_x1 = next_x0 - btn_gap - val_w - btn_gap
-      local prev_x0 = prev_x1 - btn_w
-      local val_cx = (prev_x1 + next_x0) / 2
-
+      local val_str = tostring(r.value or "")
       local display_val = val_str
-      local max_text_w = math.max(60, val_w - 8)
+      local max_text_w = math.max(36, shared_val_w - 8)
       local max_val_cps = utf8x.len(display_val)
-      while max_val_cps > 6 and (utf8x.measure_px(display_val, 24) * 1.12) > max_text_w do
+      while max_val_cps > 3 and (utf8x.measure_px(display_val, 24) * 1.12) > max_text_w do
         max_val_cps = max_val_cps - 2
         display_val = utf8x.truncate(val_str, max_val_cps)
       end
 
-      r.prev_rect = { x0 = prev_x0 - 8, y0 = ry0, x1 = val_cx, y1 = ry1 }
+      r.prev_rect = { x0 = math.max(cx, prev_x0 - 8), y0 = ry0, x1 = val_cx, y1 = ry1 }
       r.next_rect = { x0 = val_cx, y0 = ry0, x1 = row_x1, y1 = ry1 }
 
-      local hover_prev = selected and state.menu_hover_part == "prev"
-      local hover_next = selected and state.menu_hover_part == "next"
+      local hover_prev = false
+      local hover_next = false
+      if state.mouse_in_window then
+        if point_in_rect(state.mouse_vx, state.mouse_vy, r.prev_rect) then
+          hover_prev = true
+          live_hover_row = i
+          live_hover_part = "prev"
+        elseif point_in_rect(state.mouse_vx, state.mouse_vy, r.next_rect) then
+          hover_next = true
+          live_hover_row = i
+          live_hover_part = "next"
+        end
+      end
+
       local btn_cy = (btn_y0 + btn_y1) / 2
       local prev_color = hover_prev and "FFFFFF" or (selected and "FFE58F" or "9EA4B0")
       local next_color = hover_next and "FFFFFF" or (selected and "FFE58F" or "9EA4B0")
@@ -3987,12 +4022,15 @@ local function render_menu()
       r.next_rect = nil
       events[#events + 1] = string.format(
         "{\\an7\\pos(%d,%d)\\q2\\fn%s\\fs24\\b1\\bord0\\shad0\\1c&H%s&}%s%s",
-        cx + 12, ry0 + 7, opts.font_name, text_color, selected and "> " or "  ", ass_escape(r.label)
+        cx + 12, ry0 + 7, opts.font_name, text_color, selected and "> " or "  ", ass_escape(tostring(r.label or ""))
       )
     end
 
     cy = cy + row_h
   end
+
+  state.menu_hover_row = live_hover_row
+  state.menu_hover_part = live_hover_part
 
   if state.menu_error then
     events[#events + 1] = string.format(
@@ -4297,7 +4335,7 @@ local MODAL_BINDINGS = {
       end
     end },
   { "MBTN_LEFT", "lr-modal-click", function() on_mouse_click(false) end },
-  { "MBTN_LEFT_DBL", "lr-modal-dblclick", function() on_mouse_click(false) end },
+  { "MBTN_LEFT_DBL", "lr-modal-dblclick", function() end },
   { "BS", "lr-modal-bs", function()
       if state.menu_busy or not state.menu_draft then return end
       local row = state.menu_rows[state.menu_cursor]
@@ -4581,10 +4619,9 @@ local function on_mouse_pos(_, mpos)
       end
       return
     end
-    if state.menu_open and state.menu_hover_part ~= nil then
-      state.menu_hover_part = nil
-      render_menu()
-    end
+    local menu_hover_cleared = (state.menu_open and (state.menu_hover_row ~= nil or state.menu_hover_part ~= nil))
+    state.menu_hover_row = nil
+    state.menu_hover_part = nil
     local had_drag = (state.drag ~= nil)
     state.drag = nil
     if had_drag or state.hover_tok_idx or state.hover_in_sub_zone or state.hover_button_idx then
@@ -4597,6 +4634,8 @@ local function on_mouse_pos(_, mpos)
       end
       update_keybindings()
       render_all()
+    elseif menu_hover_cleared then
+      render_menu()
     end
     return
   end
@@ -4607,6 +4646,7 @@ local function on_mouse_pos(_, mpos)
 
   if state.menu_open then
     local new_cursor = state.menu_cursor
+    local new_hover_row = nil
     local new_part = nil
     for i = 1, #state.menu_rows do
       local r = state.menu_rows[i]
@@ -4614,16 +4654,19 @@ local function on_mouse_pos(_, mpos)
         new_cursor = i
         if r.kind == "cycle" then
           if point_in_rect(state.mouse_vx, state.mouse_vy, r.prev_rect) then
+            new_hover_row = i
             new_part = "prev"
           elseif point_in_rect(state.mouse_vx, state.mouse_vy, r.next_rect) then
+            new_hover_row = i
             new_part = "next"
           end
         end
         break
       end
     end
-    if new_cursor ~= state.menu_cursor or new_part ~= state.menu_hover_part then
+    if new_cursor ~= state.menu_cursor or new_hover_row ~= state.menu_hover_row or new_part ~= state.menu_hover_part then
       state.menu_cursor = new_cursor
+      state.menu_hover_row = new_hover_row
       state.menu_hover_part = new_part
       render_menu()
     end

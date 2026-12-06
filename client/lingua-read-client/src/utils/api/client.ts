@@ -5,6 +5,7 @@
 
 import { clearOfflineCaches } from '../offline/cleanup';
 import { notifyOfflineEvent } from '../offline/events';
+import { forgetOfflineAccount } from '../storage';
 
 // Dynamically set API URL based on platform.
 //
@@ -25,6 +26,7 @@ export const API_URL = isWeb ? WEB_API_BASE_URL : MOBILE_API_BASE_URL;
 // Clear cached pages, but retain pending mutations for replay after re-auth.
 // Only explicit logout may discard offline work.
 export const handleUnauthorized = (): void => {
+  forgetOfflineAccount();
   if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
     void clearOfflineCaches();
     const returnPath = window.location.pathname + (window.location.search || '') + (window.location.hash || '');
@@ -214,6 +216,7 @@ export const fetchApi = async <T = unknown>(
     const response = await fetch(fullUrl.toString(), requestConfig);
 
     if (response.status === 401) {
+      forgetOfflineAccount();
       if (suppressAuthRedirect) notifyOfflineEvent('auth-required');
       else handleUnauthorized();
       throw new ApiError('Authentication required', 401);

@@ -18,13 +18,30 @@ export type AuthStatus = {
   user?: AuthUser | null;
 };
 
+export class AuthStatusUnavailable extends Error {}
+
 export const authStatus = async (): Promise<AuthStatus> => {
-  const res = await fetch(API_URL + '/auth/status', {
-    credentials: 'include',
-    headers: { Accept: 'application/json' }
-  });
-  if (!res.ok) throw new Error('Failed to check auth status');
-  return res.json();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(API_URL + '/auth/status', {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' }
+    });
+    if (res.status === 401 || res.status === 403) return { authenticated: false };
+    if ([502, 503, 504].includes(res.status)) throw new AuthStatusUnavailable();
+    if (!res.ok) throw new Error('Failed to check auth status');
+    const status: AuthStatus = await res.json();
+    if (typeof status?.authenticated !== 'boolean') throw new Error('Invalid auth status');
+    return status;
+  } catch (error) {
+    if (controller.signal.aborted || error instanceof TypeError) throw new AuthStatusUnavailable();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 };
 
 export const authLogin = (password: string, recoveryToken?: string): Promise<Response> => {

@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { authStatus, authLogin, authLogout, authSetup } from './api';
-import { ensureLoginSucceeded, type AuthUser } from './api/auth';
+import { AuthStatusUnavailable, ensureLoginSucceeded, type AuthStatus, type AuthUser } from './api/auth';
 import { clearOfflineState } from './offline/cleanup';
-import storage, { LAST_AUTH_USER_KEY } from './storage';
+import { notifyOfflineEvent } from './offline/events';
+import storage, { forgetOfflineAccount, isLocallySignedOut, LAST_AUTH_USER_KEY, markSignedOut, readOfflineAccount, rememberOfflineAccount } from './storage';
 
 export function normalizeAuthUserId(value: unknown): string | null {
   if (typeof value === 'string') {
@@ -20,17 +21,28 @@ export async function syncAuthenticatedUserScope(
   const normalizedNext = normalizeAuthUserId(nextUserId);
   if (!normalizedNext) return false;
   const previousUserId =
-    normalizeAuthUserId(currentUserId) ?? normalizeAuthUserId(storage.getItem(LAST_AUTH_USER_KEY));
+    normalizeAuthUserId(storage.getItem(LAST_AUTH_USER_KEY)) ?? normalizeAuthUserId(currentUserId);
   let userChanged = false;
   if (previousUserId && previousUserId !== normalizedNext) {
-    await clearOfflineState();
+    useAuthStore.setState({ isAuthenticated: false, user: null, isLoading: true, offlineAccess: false });
+    await clearOfflineState(previousUserId);
     userChanged = true;
   }
   storage.setItem(LAST_AUTH_USER_KEY, normalizedNext);
   return userChanged;
 }
 
+export function offlineAccountFromStatus(status: AuthStatus): void {
+  const id = status.authenticated && normalizeAuthUserId(status.user?.id);
+  if (id) rememberOfflineAccount(id, status.localMode ?? false);
+  else forgetOfflineAccount();
+}
+
 // --- Auth Store ---
+
+let authRevision = 0;
+let statusRequest: Promise<void> | null = null;
+let logoutRequest: Promise<void> | null = null;
 
 export type AuthState = {
   isAuthenticated: boolean;
@@ -38,8 +50,9 @@ export type AuthState = {
   isLoading: boolean;
   needsSetup: boolean;
   localMode: boolean;
+  offlineAccess: boolean;
   logoutWarning: string | null;
-  checkAuth: () => Promise<void>;
+  checkAuth: (options?: { background?: boolean; keepReader?: boolean }) => Promise<void>;
   login: (password: string, recoveryToken?: string) => Promise<void>;
   logout: () => Promise<void>;
   setup: (password: string, setupToken?: string) => Promise<void>;
@@ -51,75 +64,145 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   isLoading: true,
   needsSetup: false,
   localMode: false,
+  offlineAccess: false,
   logoutWarning: null,
-  checkAuth: async () => {
-    set({ isLoading: true });
-    try {
-      const data = await authStatus();
-      if (data.authenticated) {
-        await syncAuthenticatedUserScope(data.user?.id, get().user?.id);
+  checkAuth: ({ background = false, keepReader = false } = {}) => {
+    if (logoutRequest) return logoutRequest;
+    if (statusRequest) return statusRequest;
+    const revision = authRevision;
+    if (!background) set({ isLoading: true });
+    const check = async () => {
+      try {
+        const data = await authStatus();
+        if (revision !== authRevision) return;
+        if (data.authenticated && (!isLocallySignedOut() || data.localMode)) {
+          await syncAuthenticatedUserScope(data.user?.id, get().user?.id);
+        }
+        if (revision !== authRevision) return;
+        if (isLocallySignedOut() && !data.localMode) {
+          set({ isAuthenticated: false, isLoading: false, user: null, offlineAccess: false,
+            localMode: false, needsSetup: data.needsSetup ?? false });
+          return;
+        }
+        offlineAccountFromStatus(data);
+        if (!data.authenticated && keepReader && get().isAuthenticated && !get().offlineAccess) {
+          // Keep the mounted online reader available for in-place reauthentication.
+          notifyOfflineEvent('auth-required');
+          return;
+        }
+        set({
+          isAuthenticated: data.authenticated,
+          needsSetup: data.needsSetup ?? false,
+          localMode: data.localMode ?? false,
+          offlineAccess: false,
+          user: data.authenticated ? data.user ?? null : null,
+          isLoading: false
+        });
+      } catch (error) {
+        if (revision !== authRevision) return;
+        const account = error instanceof AuthStatusUnavailable && !isLocallySignedOut() ? readOfflineAccount() : null;
+        if (!(error instanceof AuthStatusUnavailable)) forgetOfflineAccount();
+        set({
+          isAuthenticated: !!account,
+          isLoading: false,
+          needsSetup: false,
+          localMode: account?.localMode ?? false,
+          offlineAccess: !!account,
+          user: account ? (normalizeAuthUserId(get().user?.id) === account.id ? get().user : { id: account.id }) : null,
+        });
       }
-      set({
-        isAuthenticated: data.authenticated,
-        needsSetup: data.needsSetup ?? false,
-        localMode: data.localMode ?? false,
-        user: data.user || null,
-        isLoading: false
-      });
-    } catch {
-      set({ isAuthenticated: false, user: null, isLoading: false, needsSetup: false, localMode: false });
-    }
+    };
+    const request = check().finally(() => { if (statusRequest === request) statusRequest = null; });
+    statusRequest = request;
+    return request;
   },
   login: async (...credentials) => {
+    const revision = ++authRevision;
+    statusRequest = null;
     await ensureLoginSucceeded(await authLogin(...credentials), 'Login failed.');
     // After successful login, re-check auth status to get user info
     const status = await authStatus();
+    if (revision !== authRevision) return;
     if (status.authenticated) {
       await syncAuthenticatedUserScope(status.user?.id, get().user?.id);
     }
+    if (revision !== authRevision) return;
+    offlineAccountFromStatus(status);
     set({
       isAuthenticated: status.authenticated,
       user: status.user || null,
+      isLoading: false,
       needsSetup: false,
       localMode: status.localMode ?? false,
+      offlineAccess: false,
       logoutWarning: null
     });
   },
   logout: async () => {
     // Local mode has no session to revoke; never erase offline work for a
     // misleading sign-out action if an old UI invokes this after a mode change.
+    if (logoutRequest) return logoutRequest;
     if (get().localMode) return;
-    let logoutWarning: string | null = null;
-    try {
-      const response = await authLogout();
-      if (!response.ok) throw new Error('Logout failed');
-    } catch {
-      logoutWarning = 'Server logout could not be confirmed. Local offline data was cleared, but sessions may still be valid. Reconnect, sign in, and log out again to revoke them.';
-    }
-    // Wipe SW caches + offline queue so the next user on this browser
-    // can't read User A's cached texts/audio or replay their queued
-    // mutations under a new auth context.
-    await clearOfflineState();
-    set({ isAuthenticated: false, user: null, localMode: false, logoutWarning });
+    const owner = normalizeAuthUserId(get().user?.id) ?? storage.getItem(LAST_AUTH_USER_KEY);
+    ++authRevision;
+    statusRequest = null;
+    markSignedOut();
+    set({ isAuthenticated: false, user: null, isLoading: false, localMode: false, offlineAccess: false });
+    const clear = clearOfflineState(owner);
+    logoutRequest = (async () => {
+      try {
+        const response = await authLogout();
+        if (!response.ok) throw new Error('Logout failed');
+      } catch {
+        set({ logoutWarning: 'Server logout could not be confirmed. Local offline data was cleared, but sessions may still be valid. Reconnect, sign in, and log out again to revoke them.' });
+      } finally {
+        await clear;
+        logoutRequest = null;
+      }
+    })();
+    return logoutRequest;
   },
   setup: async (password, setupToken) => {
+    const revision = ++authRevision;
+    statusRequest = null;
     const res = await authSetup(password, setupToken);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.message || 'Setup failed.');
     }
     const status = await authStatus();
+    if (revision !== authRevision) return;
     if (status.authenticated) {
       await syncAuthenticatedUserScope(status.user?.id, get().user?.id);
     }
+    if (revision !== authRevision) return;
+    offlineAccountFromStatus(status);
     set({
       isAuthenticated: status.authenticated,
       user: status.user || null,
+      isLoading: false,
       needsSetup: false,
-      localMode: status.localMode ?? false
+      localMode: status.localMode ?? false,
+      offlineAccess: false
     });
   }
 }));
+
+export function lockOfflineSession(): void {
+  ++authRevision;
+  statusRequest = null;
+  useAuthStore.setState({ isAuthenticated: false, isLoading: false, user: null, localMode: false, offlineAccess: false });
+}
+
+export async function verifySyncSession(): Promise<boolean> {
+  const owner = normalizeAuthUserId(useAuthStore.getState().user?.id);
+  if (!owner) return false;
+  const inReader = /^\/texts\/\d+$/.test(window.location.pathname);
+  await useAuthStore.getState().checkAuth({ background: true, keepReader: inReader });
+  const state = useAuthStore.getState();
+  return state.isAuthenticated && !state.offlineAccess && readOfflineAccount()?.id === owner &&
+    normalizeAuthUserId(state.user?.id) === owner;
+}
 
 // --- Texts ---
 

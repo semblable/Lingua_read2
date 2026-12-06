@@ -1,342 +1,150 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, ProgressBar, Spinner } from 'react-bootstrap';
+import { useEffect, useRef, useState } from 'react';
+import { Button, ProgressBar } from 'react-bootstrap';
+import { Link } from 'react-router-dom';
+import { ApiError, handleUnauthorized } from '../../utils/api/client';
+import { getAudioLessonProgress } from '../../utils/api/audiobook';
+import { getTextSrt } from '../../utils/api/texts';
+import { getDownloadedLesson, saveDownloadedLesson, type DownloadedLesson } from '../../utils/offline/audioLessons';
+import { subscribeOfflineEvent } from '../../utils/offline/events';
+import { parseSrtContent } from '../../utils/srtParser';
+import { normalizeAuthUserId, useAuthStore, verifySyncSession } from '../../utils/store';
 import './DownloadForOfflineButton.css';
 
-interface DownloadForOfflineButtonProps {
-  /** Cache name to store the assets under. */
-  cacheName: string;
-  /** URLs to pre-fetch and cache (text content + audio tracks for a lesson). */
-  urls: string[];
-  /** Label for the button. */
-  label?: string;
-  /**
-   * Total-bytes threshold above which the user gets a "this is X MB, continue?"
-   * confirmation before download starts. Defaults to 100 MB on regular
-   * connections; we drop to 50 MB when navigator.connection reports cellular
-   * or data-saver mode (see effectiveThreshold()).
-   */
-  sizeWarningBytes?: number;
+type LessonDetails = Pick<DownloadedLesson, 'textId' | 'title' | 'languageName' | 'languageCode' | 'transcript'>;
+
+type DownloadForOfflineButtonProps = {
+  lesson: LessonDetails;
+  audioSrc: string;
+  hasTranscript: boolean;
+};
+
+async function downloadAudio(
+  url: string,
+  signal: AbortSignal,
+  onProgress: (received: number, total: number) => void,
+): Promise<Blob> {
+  const response = await fetch(url, { credentials: 'include', cache: 'no-store', signal });
+  if (response.status === 401) handleUnauthorized();
+  const type = response.headers.get('Content-Type') ?? '';
+  if (response.status !== 200 || response.headers.has('Content-Range') ||
+      !(type.startsWith('audio/') || /^(application\/(octet-stream|ogg)|video\/mp4)\b/i.test(type))) {
+    throw new Error('The server did not send a complete audio file.');
+  }
+
+  const encoding = response.headers.get('Content-Encoding');
+  const total = !encoding || encoding === 'identity' ? Number(response.headers.get('Content-Length')) || 0 : 0;
+  let received = 0;
+  const body = response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      onProgress(received, total);
+      controller.enqueue(chunk);
+    },
+  }));
+  const audio = body ? await new Response(body, { headers: { 'Content-Type': type } }).blob() : await response.blob();
+  if (!audio.size || (total > 0 && audio.size !== total)) throw new Error('The audio download ended early.');
+  return audio;
 }
 
-type State =
-  | 'idle'
-  | 'sizing'           // HEAD requests in flight to compute total
-  | 'awaiting-confirm' // Total exceeds threshold — waiting for user OK
-  | 'in-flight'        // Actively downloading
-  | 'cached'           // Everything already in the cache
-  | 'unavailable'      // Cache Storage API missing (Safari private mode)
-  | 'error';
+export default function DownloadForOfflineButton({ lesson, audioSrc, hasTranscript }: DownloadForOfflineButtonProps) {
+  const owner = useAuthStore(state => normalizeAuthUserId(state.user?.id));
+  const offlineAccess = useAuthStore(state => state.offlineAccess);
+  const [ready, setReady] = useState(false);
+  const [progress, setProgress] = useState<{ received: number; total: number } | null>(null);
+  const [error, setError] = useState('');
+  const active = useRef<AbortController | null>(null);
+  const textId = lesson.textId;
 
-const DEFAULT_THRESHOLD_BYTES = 100 * 1024 * 1024; // 100 MB
-const METERED_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
-
-function isMeteredConnection(): boolean {
-  // navigator.connection is non-standard; only Chrome/Edge surface it reliably.
-  const conn = (navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string; type?: string };
-  }).connection;
-  if (!conn) return false;
-  if (conn.saveData) return true;
-  if (conn.type === 'cellular') return true;
-  if (conn.effectiveType === '2g' || conn.effectiveType === '3g') return true;
-  return false;
-}
-
-function effectiveThreshold(override?: number): number {
-  if (typeof override === 'number') return override;
-  return isMeteredConnection() ? METERED_THRESHOLD_BYTES : DEFAULT_THRESHOLD_BYTES;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-interface SizeMap {
-  total: Map<string, number>;
-  received: Map<string, number>;
-}
-
-const DownloadForOfflineButton: React.FC<DownloadForOfflineButtonProps> = ({
-  cacheName,
-  urls,
-  label = 'Download for offline',
-  sizeWarningBytes,
-}) => {
-  const [state, setState] = useState<State>('idle');
-  const [sizes, setSizes] = useState<SizeMap>({ total: new Map(), received: new Map() });
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-
-  // Detect whether the Cache Storage API is even available.
   useEffect(() => {
-    if (typeof caches === 'undefined') setState('unavailable');
-  }, []);
+    if (!owner) return;
+    let mounted = true;
+    const stop = subscribeOfflineEvent('session-ended', () => active.current?.abort());
+    getDownloadedLesson(owner, textId).then(
+      saved => { if (mounted && saved) setReady(true); },
+      () => { if (mounted) setError('Download storage is unavailable on this device.'); },
+    );
+    return () => {
+      mounted = false;
+      stop();
+      active.current?.abort();
+    };
+  }, [owner, textId]);
 
-  // On mount, check whether everything is already cached so we can show a
-  // "Cached" badge instead of the download CTA.
-  useEffect(() => {
-    if (state !== 'idle' || urls.length === 0) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        if (typeof caches === 'undefined') return;
-        const cache = await caches.open(cacheName);
-        const results = await Promise.all(urls.map((u) => cache.match(u)));
-        if (!cancelled && results.every((r) => r != null)) setState('cached');
-      } catch {
-        // Best-effort — stay idle.
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [cacheName, urls, state]);
-
-  const beginDownload = useCallback(async (totals: Map<string, number>) => {
-    abortRef.current = new AbortController();
-    const { signal } = abortRef.current;
-    setState('in-flight');
-    setSizes({ total: new Map(totals), received: new Map(urls.map((u) => [u, 0])) });
-    setErrorMessage(null);
-
-    // Track per-session puts so we can roll them back if the download is
-    // aborted or fails partway through. Without this, a 5-URL book cancelled
-    // after URL #2 would leave URLs #1 and #2 in the cache, and the mount-
-    // time check would mistakenly report the book as "Available offline".
-    //
-    // Only track URLs that were NOT already in the cache before this run.
-    // cache.put() overwrites, and the same cacheName is shared across all
-    // DownloadForOfflineButton instances (lr-audio for BookDetail + TextDisplay)
-    // — rolling back an entry that an earlier successful download owned would
-    // silently un-cache that other lesson's asset.
-    const cachedThisSession: string[] = [];
-    let cache: Cache | undefined;
-
+  const begin = async () => {
+    if (!owner || active.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.current = controller;
+    setError('');
+    setProgress({ received: 0, total: 0 });
     try {
-      cache = await caches.open(cacheName);
-      for (const url of urls) {
-        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-        const response = await fetch(url, { credentials: 'include', signal });
-        if (!response.ok) throw new Error(`${url} responded ${response.status}`);
-
-        // Stream body chunks so the progress bar moves smoothly within a file
-        // and memory pressure is bounded (we still need to assemble a Blob for
-        // cache.put, but at least the user sees real-time feedback and we
-        // never hold two copies in memory).
-        const total = Number(response.headers.get('Content-Length')) ||
-                      totals.get(url) || 0;
-        const body = response.body;
-        let blob: Blob;
-
-        if (!body) {
-          // Some test fakes don't expose body — fall back to the simple path.
-          blob = await response.blob();
-          setSizes((prev) => {
-            const next = new Map(prev.received);
-            next.set(url, blob.size);
-            return { total: prev.total, received: next };
-          });
-        } else {
-          const reader = body.getReader();
-          const chunks: Uint8Array[] = [];
-          let received = 0;
-          while (true) {
-            if (signal.aborted) {
-              try { await reader.cancel(); } catch { /* ignore */ }
-              throw new DOMException('Cancelled', 'AbortError');
-            }
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value) {
-              chunks.push(value);
-              received += value.byteLength;
-              setSizes((prev) => {
-                const next = new Map(prev.received);
-                next.set(url, received);
-                // If Content-Length was missing, surface the partial total so
-                // the progress bar at least shows monotonic growth.
-                const totalsNext = prev.total.get(url)
-                  ? prev.total
-                  : new Map(prev.total).set(url, Math.max(received, total));
-                return { total: totalsNext, received: next };
-              });
-            }
-          }
-          // The chunk type from response.body.getReader() is
-          // Uint8Array<ArrayBufferLike>, which strict TS won't pass directly
-          // as BlobPart[] (the union excludes SharedArrayBuffer-backed views).
-          // Cast is safe in practice — fetch always returns ArrayBuffer-backed
-          // Uint8Arrays, never SharedArrayBuffer ones.
-          blob = new Blob(chunks as BlobPart[]);
+      if (import.meta.env.PROD) {
+        const registration = await navigator.serviceWorker?.getRegistration();
+        if (registration?.active?.state !== 'activated') {
+          setError('Offline access is still being set up. Wait a moment and try again.');
+          return;
         }
-
-        // Reconstruct a Response with headers preserved so the
-        // RangeRequestsPlugin can serve seek requests against the cached body.
-        const headers = new Headers(response.headers);
-        if (!headers.has('Accept-Ranges')) headers.set('Accept-Ranges', 'bytes');
-        headers.set('Content-Length', String(blob.size));
-        const cacheable = new Response(blob, {
-          status: response.status,
-          statusText: response.statusText,
-          headers,
-        });
-        const preExisting = await cache.match(url);
-        await cache.put(url, cacheable);
-        if (!preExisting) cachedThisSession.push(url);
       }
-      setState('cached');
-    } catch (err) {
-      // Roll back any entries we put in the cache during this aborted/failed
-      // run so the next mount doesn't see a partial set as "Available offline".
-      if (cache && cachedThisSession.length > 0) {
-        const c = cache;
-        await Promise.all(
-          cachedThisSession.map((u) => c.delete(u).catch(() => undefined))
-        );
+      if (!await verifySyncSession()) throw new Error('Reconnect to download this lesson.');
+      if (signal.aborted) return;
+      const transcript = hasTranscript && !lesson.transcript.length
+        ? getTextSrt(textId, signal).then(parseSrtContent).catch(error => {
+          if (error instanceof ApiError && error.status === 404) return [];
+          throw error;
+        })
+        : Promise.resolve(lesson.transcript);
+      const [audio, cues, savedProgress] = await Promise.all([
+        downloadAudio(audioSrc, signal, (received, total) => setProgress({ received, total })),
+        transcript,
+        getAudioLessonProgress(textId, { signal }).catch(() => null),
+      ]);
+      const position = savedProgress?.currentPosition;
+      const timestamp = Date.parse(savedProgress?.updatedAt ?? '');
+      await saveDownloadedLesson({
+        ...lesson, owner, audio, transcript: cues, savedAt: Date.now(),
+        initialProgress: typeof position === 'number' && Number.isFinite(position) && position >= 0
+          ? { position, timestamp: Number.isFinite(timestamp) ? timestamp : 0 }
+          : undefined,
+      }, signal);
+      setReady(true);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+        setError('There is not enough space to save this lesson. Remove a download and try again.');
+      } else {
+        setError('Could not save this lesson. Check your connection and device storage, then try again.');
       }
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setState('idle');
-        setSizes({ total: new Map(), received: new Map() });
-        return;
-      }
-      setState('error');
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      controller.abort();
     } finally {
-      abortRef.current = null;
-    }
-  }, [cacheName, urls]);
-
-  const handleClick = useCallback(async () => {
-    if (urls.length === 0) return;
-    setState('sizing');
-    setErrorMessage(null);
-    abortRef.current = new AbortController();
-    const { signal } = abortRef.current;
-
-    // HEAD each URL in parallel to learn the byte total. Failed HEADs (server
-    // doesn't allow them, or network glitch) get 0 — they just won't be
-    // counted against the threshold; the actual GET still happens later.
-    const totalsArr = await Promise.all(urls.map(async (url) => {
-      try {
-        const r = await fetch(url, { method: 'HEAD', credentials: 'include', signal });
-        if (!r.ok) return [url, 0] as const;
-        return [url, Number(r.headers.get('Content-Length')) || 0] as const;
-      } catch {
-        return [url, 0] as const;
+      if (active.current === controller) {
+        active.current = null;
+        setProgress(null);
       }
-    }));
-    abortRef.current = null;
-
-    const totals = new Map<string, number>(totalsArr);
-    const totalBytes = totalsArr.reduce((acc, [, n]) => acc + n, 0);
-    const threshold = effectiveThreshold(sizeWarningBytes);
-
-    if (totalBytes > 0 && totalBytes > threshold) {
-      setSizes({ total: totals, received: new Map() });
-      setState('awaiting-confirm');
-      return;
     }
+  };
 
-    await beginDownload(totals);
-  }, [urls, beginDownload, sizeWarningBytes]);
+  if (!owner) return null;
+  if (ready) return <Link className="offline-status" to={`/downloads/${textId}`}>
+    <i className="bi bi-check-circle-fill" aria-hidden="true" />Available offline
+  </Link>;
 
-  const handleConfirm = useCallback(() => {
-    void beginDownload(sizes.total);
-  }, [beginDownload, sizes.total]);
-
-  const handleCancel = useCallback(() => {
-    setSizes({ total: new Map(), received: new Map() });
-    setState('idle');
-  }, []);
-
-  const handleAbort = useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
-
-  if (state === 'unavailable') return null;
-
-  if (state === 'cached') {
-    // A status, not an action: plain text reads clearly where a disabled button looks faded.
+  if (progress) {
+    const percent = progress.total > 0 ? Math.min(100, Math.round(100 * progress.received / progress.total)) : null;
     return (
-      <span
-        className="offline-status"
-        title="Saved on this device — plays without a connection"
-        data-testid="download-offline-button"
-        data-download-state="cached"
-      >
-        <i className="bi bi-check-circle-fill" aria-hidden="true" /> Available offline
-      </span>
-    );
-  }
-
-  if (state === 'sizing') {
-    return (
-      <span className="d-inline-flex align-items-center gap-2" data-testid="download-offline-sizing">
-        <Spinner animation="border" size="sm" />
-        <small className="text-muted">Checking download size…</small>
-      </span>
-    );
-  }
-
-  if (state === 'awaiting-confirm') {
-    const totalBytes = Array.from(sizes.total.values()).reduce((a, b) => a + b, 0);
-    return (
-      <div className="d-inline-flex align-items-center gap-2" data-testid="download-offline-confirm">
-        <small>This will download <strong>{formatBytes(totalBytes)}</strong>.</small>
-        <Button variant="primary" size="sm" onClick={handleConfirm} data-testid="download-offline-confirm-go">
-          Download
-        </Button>
-        <Button variant="outline-secondary" size="sm" onClick={handleCancel}>
-          Cancel
-        </Button>
-      </div>
-    );
-  }
-
-  if (state === 'in-flight') {
-    const total = Array.from(sizes.total.values()).reduce((a, b) => a + b, 0);
-    const received = Array.from(sizes.received.values()).reduce((a, b) => a + b, 0);
-    const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0;
-    return (
-      <div className="d-inline-flex align-items-center gap-2" data-testid="download-offline-progress">
-        <div style={{ minWidth: 160 }}>
-          <ProgressBar
-            now={percent}
-            label={total > 0 ? `${percent}%` : `${formatBytes(received)}`}
-            data-testid="download-offline-progress-bar"
-            data-percent={percent}
-          />
-        </div>
-        <small className="text-muted" data-testid="download-offline-bytes">
-          {formatBytes(received)}{total > 0 ? ` / ${formatBytes(total)}` : ''}
-        </small>
-        <Button variant="outline-danger" size="sm" onClick={handleAbort} data-testid="download-offline-abort">
-          Cancel
-        </Button>
+      <div className="d-flex align-items-center flex-wrap gap-2">
+        {percent !== null && <ProgressBar className="flex-grow-1" style={{ minWidth: 90 }} now={percent} aria-label="Audio download progress" />}
+        <small role="status">{percent == null ? 'Downloading…' : `Downloading… ${percent}%`}</small>
+        <Button size="sm" variant="outline-secondary" onClick={() => active.current?.abort()}>Cancel download</Button>
       </div>
     );
   }
 
   return (
-    <>
-      <Button
-        variant="outline-primary"
-        size="sm"
-        onClick={handleClick}
-        disabled={urls.length === 0}
-        data-testid="download-offline-button"
-        data-download-state={state}
-      >
-        <i className="bi bi-cloud-download me-1" /> {label}
+    <div className="d-flex align-items-center flex-wrap gap-2">
+      <Button size="sm" variant="outline-primary" onClick={() => void begin()} disabled={offlineAccess}>
+        <i className="bi bi-cloud-download me-1" aria-hidden="true" />Download for offline
       </Button>
-      {state === 'error' && errorMessage && (
-        <small className="text-danger ms-2" data-testid="download-offline-error">
-          {errorMessage}
-        </small>
-      )}
-    </>
+      {error && <small className="text-danger" role="alert">{error}</small>}
+    </div>
   );
-};
-
-export default DownloadForOfflineButton;
+}

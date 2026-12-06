@@ -10,9 +10,10 @@ import './AudiobookPlayer.css';
 
 export type AudiobookPlayerProps = UseAudiobookPlayerArgs & {
   togglePlaybackRef?: Ref<() => void>;
+  ref?: Ref<{ seek: (time: number) => void }>;
 };
 
-const AudiobookPlayer = ({ togglePlaybackRef, ...props }: AudiobookPlayerProps) => {
+const AudiobookPlayer = ({ togglePlaybackRef, ref, ...props }: AudiobookPlayerProps) => {
   const { settings } = useContext(SettingsContext);
   const autoAdvanceTracks = props.autoAdvanceTracks ?? settings.autoAdvanceAudiobookTracks;
   const {
@@ -38,6 +39,7 @@ const AudiobookPlayer = ({ togglePlaybackRef, ...props }: AudiobookPlayerProps) 
     handleVolumeChange
   } = useAudiobookPlayer({ ...props, autoAdvanceTracks });
   useImperativeHandle(togglePlaybackRef, () => togglePlayPause, [togglePlayPause]);
+  useImperativeHandle(ref, () => ({ seek }), [seek]);
 
   return (
     <div className="audiobook-player p-1 rounded-2 audiobook-player-custom-bg" style={{ maxWidth: '550px', width: '100%' }}>

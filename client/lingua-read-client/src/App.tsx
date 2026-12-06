@@ -1,8 +1,8 @@
-import { safeLocalStorageSetItem } from './utils/storage';
+import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, readOfflineAccount, safeLocalStorageSetItem } from './utils/storage';
 import { loginReturnPath } from './utils/helpers';
 import React, { useContext, useEffect, useRef, Suspense, lazy } from 'react';
 import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { useAuthStore } from './utils/store';
+import { lockOfflineSession, normalizeAuthUserId, useAuthStore, verifySyncSession } from './utils/store';
 import './App.css';
 import { getInitialSettings, SettingsContext } from './contexts/SettingsContext';
 import { SettingsProvider } from './contexts/SettingsProvider';
@@ -15,6 +15,7 @@ import OfflineIndicator from './components/offline/OfflineIndicator';
 import { productionSyncHandlers } from './utils/offline/handlers';
 import { registerServiceWorker } from './utils/offline/registerServiceWorker';
 import { migrateLegacyBookmarks } from './utils/bookmarkSync';
+import { subscribeOfflineEvent } from './utils/offline/events';
 
 // Pages needed on initial render (eager)
 import Home from './pages/Home';
@@ -38,6 +39,7 @@ const Library = lazy(() => import('./pages/Library'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Goals = lazy(() => import('./pages/Goals'));
 const HomeLite = lazy(() => import('./pages/HomeLite'));
+const Downloads = lazy(() => import('./pages/Downloads'));
 
 // Simple loading component
 const Loading = () => <div className="d-flex justify-content-center align-items-center vh-100">Loading...</div>;
@@ -53,14 +55,14 @@ const ProtectedRoute = ({ isAuthenticated, isLoading }: { isAuthenticated: boole
 // Inner component that has access to SettingsContext (only rendered when authenticated)
 const AuthenticatedApp = () => {
   const location = useLocation();
-  const { isAuthenticated, isLoading } = useAuthStore();
+  const { isAuthenticated, isLoading, offlineAccess } = useAuthStore();
   const settingsContext = useContext(SettingsContext);
   const offlineIndicatorRef = useRef<HTMLDivElement>(null);
 
   // Bookmarks used to live only in this browser; upload them once so they sync.
   useEffect(() => {
-    if (isAuthenticated) void migrateLegacyBookmarks();
-  }, [isAuthenticated]);
+    if (isAuthenticated && !offlineAccess) void migrateLegacyBookmarks();
+  }, [isAuthenticated, offlineAccess]);
 
   // Apply line spacing from settings
   useEffect(() => {
@@ -100,16 +102,19 @@ const AuthenticatedApp = () => {
     <div className="App">
       <Navigation />
       <div className="app-offline-indicator" ref={offlineIndicatorRef}>
-        <OfflineIndicator handlers={productionSyncHandlers} />
+        <OfflineIndicator handlers={productionSyncHandlers} verifySession={verifySyncSession} />
       </div>
       <div className="app-route-content">
         <ErrorBoundary key={location.pathname}>
           <Suspense fallback={<Loading />}>
             <Routes>
-              <Route path="/" element={settingsContext.settings.minimalHome ? <HomeLite /> : <Home />} />
+              <Route path="/" element={offlineAccess ? <Navigate to="/downloads" replace /> :
+                settingsContext.settings.minimalHome ? <HomeLite /> : <Home />} />
               <Route path="/login" element={<Navigate to={loginReturnPath(location.search)} replace />} />
 
               <Route element={<ProtectedRoute isAuthenticated={isAuthenticated} isLoading={isLoading} />}>
+                <Route path="/downloads" element={<Downloads />} />
+                <Route path="/downloads/:textId" element={<Downloads />} />
                 <Route path="/library" element={<Library />} />
                 <Route path="/library/:folderId" element={<Library />} />
 
@@ -146,10 +151,44 @@ const AuthenticatedApp = () => {
 
 // Top-level component: gates auth, wraps authenticated content with SettingsProvider
 function App() {
-  const { isAuthenticated, isLoading, needsSetup, checkAuth } = useAuthStore();
+  const { isAuthenticated, isLoading, needsSetup, offlineAccess, user, checkAuth } = useAuthStore();
 
   useEffect(() => {
     checkAuth();
+  }, [checkAuth]);
+
+  useEffect(() => {
+    const recheck = () => {
+      const keepReader = /^\/texts\/\d+$/.test(window.location.pathname);
+      void checkAuth({ background: true, keepReader });
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === SIGNED_OUT_KEY && event.newValue === '1') {
+        lockOfflineSession();
+        return;
+      }
+      if (event.key !== OFFLINE_ACCOUNT_KEY && event.key !== null) return;
+      const owner = readOfflineAccount()?.id;
+      const activeOwner = normalizeAuthUserId(useAuthStore.getState().user?.id);
+      if (owner === activeOwner) return;
+      if (activeOwner) lockOfflineSession();
+      if (owner) recheck();
+    };
+    const stop = subscribeOfflineEvent('auth-required', () => {
+      if (useAuthStore.getState().offlineAccess || /^\/downloads(?:\/|$)/.test(window.location.pathname)) recheck();
+    });
+    const onVisible = () => {
+      if (!document.hidden && useAuthStore.getState().offlineAccess && navigator.onLine) recheck();
+    };
+    window.addEventListener('online', recheck);
+    window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stop();
+      window.removeEventListener('online', recheck);
+      window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [checkAuth]);
 
   // Register the PWA service worker once on mount. Safe in tests — the
@@ -181,7 +220,7 @@ function App() {
   }
 
   return (
-    <SettingsProvider>
+    <SettingsProvider key={normalizeAuthUserId(user?.id)} loadRemote={!offlineAccess}>
       <AuthenticatedApp />
     </SettingsProvider>
   );

@@ -1,7 +1,8 @@
 import { useAuthStore } from '../utils/store';
 import { authStatus, authLogin, authLogout, authSetup } from '../utils/api';
 import { clearOfflineState } from '../utils/offline/cleanup';
-import { LAST_AUTH_USER_KEY } from '../utils/storage';
+import { AuthStatusUnavailable } from '../utils/api/auth';
+import { LAST_AUTH_USER_KEY, markSignedOut, rememberOfflineAccount } from '../utils/storage';
 
 vi.mock('../utils/api', () => ({
   authStatus: vi.fn(),
@@ -19,12 +20,13 @@ const initialState = {
   user: null,
   isLoading: true,
   needsSetup: false,
+  offlineAccess: false,
   logoutWarning: null
 };
 
 describe('useAuthStore', () => {
   beforeEach(() => {
-    localStorage.removeItem(LAST_AUTH_USER_KEY);
+    localStorage.clear();
     useAuthStore.setState(initialState);
     vi.clearAllMocks();
   });
@@ -79,6 +81,46 @@ describe('useAuthStore', () => {
     expect(state.user).toBeNull();
     expect(state.isLoading).toBe(false);
     expect(state.needsSetup).toBe(false);
+  });
+
+  test('only an unreachable auth endpoint can restore the saved offline account', async () => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'u1');
+    rememberOfflineAccount('u1', false);
+    authStatus.mockRejectedValueOnce(new AuthStatusUnavailable());
+    await useAuthStore.getState().checkAuth();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, offlineAccess: true, user: { id: 'u1' } });
+
+    authStatus.mockResolvedValueOnce({ authenticated: false });
+    await useAuthStore.getState().checkAuth({ background: true });
+    authStatus.mockRejectedValueOnce(new AuthStatusUnavailable());
+    await useAuthStore.getState().checkAuth();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, offlineAccess: false, user: null });
+  });
+
+  test('offline sign-out survives reconnect even if the cookie was not revoked', async () => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'u1');
+    rememberOfflineAccount('u1', false);
+    useAuthStore.setState({ isAuthenticated: true, user: { id: 'u1' }, offlineAccess: true });
+    authLogout.mockRejectedValue(new TypeError('Failed to fetch'));
+    await useAuthStore.getState().logout();
+
+    authStatus.mockResolvedValue({ authenticated: true, user: { id: 'u1' } });
+    await useAuthStore.getState().checkAuth();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  test('a sign-out during a background scope change prevents restoring offline access', async () => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'u1');
+    rememberOfflineAccount('u1', false);
+    authStatus.mockResolvedValue({ authenticated: true, user: { id: 'u2' } });
+    let finishCleanup;
+    clearOfflineState.mockImplementationOnce(() => new Promise(resolve => { finishCleanup = resolve; }));
+    const status = useAuthStore.getState().checkAuth({ background: true });
+    await vi.waitFor(() => expect(finishCleanup).toBeTypeOf('function'));
+    markSignedOut();
+    finishCleanup();
+    await status;
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, offlineAccess: false, user: null });
   });
 
   // --- login ---

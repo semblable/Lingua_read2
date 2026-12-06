@@ -99,9 +99,11 @@ export type AudioLessonProgressInput = {
 export const updateAudioLessonProgress = async (
   textId: number | string,
   progressData: AudioLessonProgressInput,
-  options: ProgressFetchOptions = {}
+  { downloadOwner, clientUpdatedAt = nowIso(), ...options }: ProgressFetchOptions & {
+    downloadOwner?: string;
+    clientUpdatedAt?: string;
+  } = {}
 ): Promise<unknown> => {
-  const clientUpdatedAt = nowIso();
   const parsedTextId = parseInt(String(textId), 10);
   const payload = {
     textId: parsedTextId,
@@ -114,7 +116,8 @@ export const updateAudioLessonProgress = async (
       payload: {
         textId: parsedTextId,
         position: progressData.currentPosition,
-        clientUpdatedAt
+        clientUpdatedAt,
+        ...(downloadOwner ? { owner: downloadOwner } : {})
       }
     },
     () => fetchApi('/activity/audiolessonprogress', {
@@ -124,14 +127,15 @@ export const updateAudioLessonProgress = async (
       body: JSON.stringify(payload)
     }),
     `audioLessonProgress:lesson:${parsedTextId}`,
-    { queueOnUnauthorized: true }
+    { queueOnUnauthorized: true, queueOnly: !!downloadOwner }
   );
 };
 
 export const getAudioLessonProgress = async (
-  textId: number | string
+  textId: number | string,
+  options: ProgressFetchOptions = {}
 ): Promise<AudioLessonProgress> => {
-  return await fetchApi<AudioLessonProgress>(`/activity/audiolessonprogress/${textId}`, { suppressAuthRedirect: true });
+  return await fetchApi<AudioLessonProgress>(`/activity/audiolessonprogress/${textId}`, { ...options, suppressAuthRedirect: true });
 };
 
 export const logListeningActivity = async (

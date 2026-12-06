@@ -1,4 +1,4 @@
-import { fetchApi, uploadWithProgress, API_URL, handleUnauthorized } from './client';
+import { fetchApi, uploadWithProgress, API_URL, ApiError, handleUnauthorized } from './client';
 import type { FetchApiOptions, UploadProgressCallback } from './client';
 import type { ResponseOf } from '../fetchApi';
 
@@ -20,18 +20,19 @@ export const getText = (textId: number | string, options?: FetchApiOptions): Pro
   return options ? fetchApi<Text>(`/texts/${textId}`, options) : fetchApi<Text>(`/texts/${textId}`);
 };
 
-export const getTextSrt = async (textId: number | string): Promise<string> => {
+export const getTextSrt = async (textId: number | string, signal?: AbortSignal): Promise<string> => {
   const fullUrl = API_URL + `/texts/${textId}/srt`;
   const response = await fetch(fullUrl, {
     headers: { 'X-Requested-With': 'XMLHttpRequest' },
     credentials: 'include',
+    signal,
     mode: 'cors'
   });
   if (response.status === 401) {
     handleUnauthorized();
     throw new Error('Authentication required');
   }
-  if (!response.ok) throw new Error(`HTTP error! Status: ${response.status}`);
+  if (!response.ok) throw new ApiError(`HTTP error! Status: ${response.status}`, response.status);
   return response.text();
 };
 

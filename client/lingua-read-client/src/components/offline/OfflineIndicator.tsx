@@ -6,7 +6,9 @@ import { WORD_STATUS_LABELS, type WordStatus } from '../../types/wordStatus';
 import { drain, pending, listWordConflicts, resolveWordConflict, type SyncHandlers, type WordConflict } from '../../utils/offline/syncQueue';
 import { notifyOfflineEvent, offlineSessionRevision, subscribeOfflineEvent } from '../../utils/offline/events';
 import { clearLanguageVocabularyCache } from '../../utils/readerLanguageVocabularyCache';
-import { normalizeAuthUserId, syncAuthenticatedUserScope, useAuthStore } from '../../utils/store';
+import { normalizeAuthUserId, offlineAccountFromStatus, syncAuthenticatedUserScope, useAuthStore } from '../../utils/store';
+import { pendingDownloadPositions } from '../../utils/offline/downloadProgress';
+import { updateAudioLessonProgress } from '../../utils/api/audiobook';
 
 interface OfflineIndicatorProps {
   /**
@@ -17,11 +19,13 @@ interface OfflineIndicatorProps {
   handlers: SyncHandlers;
   /** Polling interval for the pending count when online. Defaults to 5s. */
   pollIntervalMs?: number;
+  verifySession?: () => Promise<boolean>;
 }
 
 const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   handlers,
   pollIntervalMs = 5000,
+  verifySession,
 }) => {
   const [pendingCount, setPendingCount] = useState(0);
   const [draining, setDraining] = useState(false);
@@ -78,18 +82,35 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       const session = offlineSessionRevision();
       const [count, conflicts] = await Promise.all([pending(), listWordConflicts()]);
       if (session !== offlineSessionRevision()) return;
-      setPendingCount(count);
+      const owner = verifySession && normalizeAuthUserId(useAuthStore.getState().user?.id);
+      setPendingCount(Math.max(count, owner ? pendingDownloadPositions(owner).length : 0));
       setWordConflicts(conflicts);
       if (conflicts.length === 0) setShowWordConflicts(false);
     } catch {
       // No-op: count is best-effort UI.
     }
-  }, []);
+  }, [verifySession]);
 
   const handleDrainNow = useCallback(async () => {
     if (draining || authRequiredRef.current || signingInRef.current || Date.now() < nextAttemptAt.current) return;
     setDraining(true);
     try {
+      if (verifySession && !await verifySession()) {
+        nextAttemptAt.current = Date.now() + retryDelay.current;
+        retryDelay.current = Math.min(60000, retryDelay.current * 2);
+        return;
+      }
+      const owner = verifySession && normalizeAuthUserId(useAuthStore.getState().user?.id);
+      if (owner) {
+        const session = offlineSessionRevision();
+        for (const progress of pendingDownloadPositions(owner)) {
+          if (session !== offlineSessionRevision()) return;
+          await updateAudioLessonProgress(progress.textId, { currentPosition: progress.position }, {
+            downloadOwner: owner,
+            clientUpdatedAt: progress.clientUpdatedAt,
+          });
+        }
+      }
       const result = await drain(handlers);
       if (result?.succeeded && result.succeeded > 0) {
         clearLanguageVocabularyCache();
@@ -115,7 +136,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       await refreshCount();
       setRetryAt(nextAttemptAt.current || Date.now() + 1000);
     }
-  }, [handlers, draining, refreshCount]);
+  }, [handlers, draining, refreshCount, verifySession]);
 
   const online = useOnlineStatus({ onReconnect: handleDrainNow });
 
@@ -133,20 +154,25 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     setSigningIn(true);
     setLoginError('');
     try {
+      const session = offlineSessionRevision();
       const token = recoveryToken.trim();
       const response = await (token ? authLogin(password, token) : authLogin(password));
       await ensureLoginSucceeded(response, 'Sign in failed.');
       const status = await authStatus();
+      if (session !== offlineSessionRevision()) return;
       const nextUserId = normalizeAuthUserId(status?.user?.id);
       if (status?.authenticated !== true || !nextUserId) {
         throw new Error('Sign in failed.');
       }
       const userChanged = await syncAuthenticatedUserScope(nextUserId, useAuthStore.getState().user?.id);
+      offlineAccountFromStatus(status);
       useAuthStore.setState({
         isAuthenticated: true,
+        isLoading: false,
         user: status.user || null,
         needsSetup: false,
         localMode: status.localMode ?? false,
+        offlineAccess: false,
         logoutWarning: null,
       });
       setPassword('');

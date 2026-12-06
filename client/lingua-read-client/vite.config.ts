@@ -62,6 +62,7 @@ export default defineConfig({
         // Static assets are precached by Workbox. Increase the size cap so the
         // larger React bundle from the migration fits.
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html}', '**/bootstrap-icons-*.woff2'],
         // No NavigationRoute to the precached index.html (the plugin's default). With it, the
         // first page load after a deploy always started the previous build, and the page
         // reloaded itself seconds later once the new service worker took over. Page loads now
@@ -146,10 +147,8 @@ export default defineConfig({
             },
           },
           {
-            // Offline audio is paused: bypass the lr-audio cache, including
-            // previously downloaded tracks, and let the server handle ranges.
-            // DownloadForOfflineButton is also unmounted in both reader and
-            // book detail. Re-enable these together after fixing HTTP 206 caching.
+            // Streamed media uses server ranges. Explicit lesson downloads store
+            // complete files in IndexedDB and play from a local Blob URL.
             urlPattern: /^.*\/(audio_lessons|audiobooks)\/.*$/,
             handler: 'NetworkOnly',
           },

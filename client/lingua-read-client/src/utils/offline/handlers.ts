@@ -2,13 +2,14 @@
 // is kept handler-agnostic so the unit tests can supply mocks; this file is the
 // single place where the real API helpers are imported.
 
-import { fetchApi as request, type FetchApiOptions } from '../api/client';
+import { ApiError, fetchApi as request, type FetchApiOptions } from '../api/client';
 import { queuedWordEditTime, type SyncHandlers } from './syncQueue';
 import { notifyStudyChange } from '../studyIntent';
 import type { SentenceProgress } from '../api/audiobook';
 import { queuedSentenceCursorTime, rememberSentenceProgress } from '../sentenceProgress';
 import { offlineSessionRevision } from './events';
 import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
+import { readOfflineAccount } from '../storage';
 
 const fetchApi = (endpoint: string, options: FetchApiOptions) =>
   request(endpoint, { ...options, suppressAuthRedirect: true });
@@ -89,6 +90,9 @@ export const productionSyncHandlers: SyncHandlers = {
     });
   },
   audioLessonProgress: async ({ payload }) => {
+    const owner = readOfflineAccount()?.id;
+    if (payload.owner && !owner) throw new ApiError('Authentication required', 401);
+    if (payload.owner && owner !== payload.owner) return;
     await fetchApi('/activity/audiolessonprogress', {
       method: 'PUT',
       body: JSON.stringify({

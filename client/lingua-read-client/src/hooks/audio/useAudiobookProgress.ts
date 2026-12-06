@@ -9,6 +9,9 @@ import {
 import { isLifecycleNetworkError } from '../../audio/mediaSrc';
 import type { AudioElementRef, AudiobookBookLike, AudiobookTrackLike } from '../useAudiobookPlayer';
 import type { ListeningActivityTracker } from '../../audio/listeningActivity';
+import type { DownloadedLesson } from '../../utils/offline/audioLessons';
+import { readOfflineAccount } from '../../utils/storage';
+import { rememberDownloadPosition } from '../../utils/offline/downloadProgress';
 
 export type LatestPlaybackStateSnapshot = {
   isBookMode: boolean;
@@ -22,6 +25,7 @@ export type LatestPlaybackStateSnapshot = {
 
 export type UseAudiobookProgressArgs = {
   isBookMode: boolean;
+  downloadedLesson?: Pick<DownloadedLesson, 'owner' | 'initialProgress'>;
   book: AudiobookBookLike | null | undefined;
   textId: number | string | null | undefined;
   contentKey: string;
@@ -56,6 +60,7 @@ export type UseAudiobookProgressResult = {
 };
 
 export const useAudiobookProgress = ({
+  downloadedLesson,
   isBookMode,
   book,
   textId,
@@ -138,7 +143,16 @@ export const useAudiobookProgress = ({
         let hasServerPosition = false;
         let serverUpdateTime: number | null = null;
 
-        if (isBookMode && book?.bookId) {
+        if (downloadedLesson) {
+          // Let the player finish resetting for the new source before seeking.
+          await Promise.resolve();
+          const progress = downloadedLesson.initialProgress;
+          if (progress) {
+            savedPosition = progress.position;
+            serverUpdateTime = progress.timestamp;
+            hasServerPosition = true;
+          }
+        } else if (isBookMode && book?.bookId) {
           setIsLoading(true);
           const progress = await getAudiobookProgress(book.bookId);
           if (progress?.currentAudiobookTrackId) {
@@ -178,7 +192,7 @@ export const useAudiobookProgress = ({
               const localData = JSON.parse(localRaw);
               const localPosition = Number(localData.position);
               const localTimestamp = Number(localData.timestamp) || 0;
-              const localIsFresher = serverUpdateTime != null && localTimestamp > serverUpdateTime + 2000;
+              const localIsFresher = serverUpdateTime != null && localTimestamp > serverUpdateTime + (downloadedLesson ? 0 : 2000);
               const shouldUseLocal = !hasServerPosition || localIsFresher;
 
               if (Number.isFinite(localPosition) && localPosition >= 0 && shouldUseLocal) {
@@ -241,7 +255,7 @@ export const useAudiobookProgress = ({
     return () => {
       mounted = false;
     };
-  }, [book?.bookId, contentKey, isBookMode, positionStorageKey, queueInitialSeek, sourceTracks, textId, setCurrentTrackIndex, setIsInitialized, setIsLoading]);
+  }, [book?.bookId, contentKey, downloadedLesson, isBookMode, positionStorageKey, queueInitialSeek, sourceTracks, textId, setCurrentTrackIndex, setIsInitialized, setIsLoading]);
 
   const saveProgress = useCallback(async (force = false) => {
     const audio = audioRef.current || latestAudioElementRef.current;
@@ -259,6 +273,8 @@ export const useAudiobookProgress = ({
     if (!force && audio.paused && !isPlayingSnapshot) return;
 
     const currentPos = audio.currentTime;
+    if (downloadedLesson && (readOfflineAccount()?.id !== downloadedLesson.owner ||
+        (playbackStartedContentKeyRef.current !== contentKey && userPositionIntentContentKeyRef.current !== contentKey))) return;
     // Lifecycle/StrictMode cleanup may run for a player that was only opened.
     // Preserve an intentional rewind or playback start at zero, but don't send
     // an untouched zero that could replace progress saved on another device.
@@ -268,15 +284,22 @@ export const useAudiobookProgress = ({
     const track = playlistSnapshot[currentTrackIndexSnapshot];
     if (!track) return;
 
+    const timestamp = Date.now();
+    const clientUpdatedAt = new Date(timestamp).toISOString();
     if (positionStorageKey) {
       try {
         localStorage.setItem(positionStorageKey, JSON.stringify({
           position: currentPos,
           trackId: track.trackId,
           trackIndex: currentTrackIndexSnapshot,
-          timestamp: Date.now()
+          timestamp
         }));
       } catch { /* quota exceeded or unavailable */ }
+    }
+    if (downloadedLesson && textIdSnapshot != null) {
+      // Synchronous so the latest intent survives if the tab closes before
+      // the queue's IndexedDB transaction completes.
+      rememberDownloadPosition(downloadedLesson.owner, textIdSnapshot, { position: currentPos, clientUpdatedAt });
     }
 
     // Mark the local snapshot before issuing the PUT, including while offline.
@@ -295,7 +318,8 @@ export const useAudiobookProgress = ({
         await updateAudioLessonProgress(textIdSnapshot, {
           currentPosition: currentPos
         }, {
-          keepalive: isPageLifecycleSave
+          keepalive: isPageLifecycleSave,
+          ...(downloadedLesson ? { downloadOwner: downloadedLesson.owner, clientUpdatedAt } : {})
         });
       }
     } catch (e) {
@@ -305,7 +329,7 @@ export const useAudiobookProgress = ({
       }
       console.error('Save progress failed', e);
     }
-  }, [audioRef, contentKey, latestAudioElementRef, latestPlaybackStateRef, lifecycleSaveRef, positionStorageKey]);
+  }, [audioRef, contentKey, downloadedLesson, latestAudioElementRef, latestPlaybackStateRef, lifecycleSaveRef, positionStorageKey]);
 
   useEffect(() => {
     saveProgressRef.current = saveProgress;
@@ -325,7 +349,7 @@ export const useAudiobookProgress = ({
 
   // Cross-device sync: poll for newer remote progress while paused.
   useEffect(() => {
-    if (isPlaying || !isInitialized) return;
+    if (downloadedLesson || isPlaying || !isInitialized) return;
 
     const checkRemoteProgress = async () => {
       if (document.hidden) return;
@@ -400,7 +424,7 @@ export const useAudiobookProgress = ({
       clearInterval(pollInterval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [audioRef, book?.bookId, contentKey, currentTrackIndex, isBookMode, isInitialized, isPlaying, sourceTracks, textId, setCurrentTime, setCurrentTrackIndex, queueInitialSeek]);
+  }, [audioRef, book?.bookId, contentKey, currentTrackIndex, downloadedLesson, isBookMode, isInitialized, isPlaying, sourceTracks, textId, setCurrentTime, setCurrentTrackIndex, queueInitialSeek]);
 
   return {
     saveProgress,

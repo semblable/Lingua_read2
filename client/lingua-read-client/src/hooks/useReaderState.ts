@@ -238,7 +238,7 @@ export const useReaderState = ({
         setWords(data.words || []);
         if (data.wordLinkingStatus === 'processing') startWordLinkingPoll();
         let srtPromise: Promise<unknown> | null = null;
-        if (data.isAudioLesson && data.audioFilePath && data.hasSrtContent) {
+        if (data.isAudioLesson && data.audioFilePath) {
           if (!isAudioLessonRef.current) setIsAudioLesson(true);
 
           const newAudioSrc = `/${data.audioFilePath}`;
@@ -260,7 +260,8 @@ export const useReaderState = ({
             setSubtitlesUnavailable(!usable);
           };
           retrySubtitlesRef.current = loadSubtitles;
-          srtPromise = loadSubtitles();
+          if (data.hasSrtContent) srtPromise = loadSubtitles();
+          else setSubtitlesUnavailable(true);
 
           if (displayModeRef.current !== 'audio') setDisplayMode('audio');
 

@@ -52,3 +52,35 @@ export default storage;
 export const safeLocalStorageSetItem = storage.setItem;
 
 export const LAST_AUTH_USER_KEY = 'linguaReadLastAuthUserId';
+export const OFFLINE_ACCOUNT_KEY = 'linguaReadOfflineAccount';
+export const SIGNED_OUT_KEY = 'linguaReadSignedOut';
+
+type OfflineAccount = { id: string; localMode: boolean };
+
+export function readOfflineAccount(): OfflineAccount | null {
+  if (isLocallySignedOut()) return null;
+  try {
+    const account = JSON.parse(storage.getItem(OFFLINE_ACCOUNT_KEY) ?? 'null') as OfflineAccount | null;
+    return account?.id && account.id === storage.getItem(LAST_AUTH_USER_KEY) ? account : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberOfflineAccount(id: string, localMode: boolean): void {
+  storage.removeItem(SIGNED_OUT_KEY);
+  storage.setItem(OFFLINE_ACCOUNT_KEY, JSON.stringify({ id, localMode }));
+}
+
+export function forgetOfflineAccount(): void {
+  storage.removeItem(OFFLINE_ACCOUNT_KEY);
+}
+
+export function markSignedOut(): void {
+  storage.setItem(SIGNED_OUT_KEY, '1');
+  forgetOfflineAccount();
+}
+
+export function isLocallySignedOut(): boolean {
+  return storage.getItem(SIGNED_OUT_KEY) === '1';
+}

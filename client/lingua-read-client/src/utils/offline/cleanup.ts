@@ -3,7 +3,8 @@ import { clearCachedBookmarks } from '../bookmarks';
 import { clearCachedSentenceProgress } from '../sentenceProgress';
 import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 import { notifyOfflineEvent } from './events';
-import storage, { LAST_AUTH_USER_KEY } from '../storage';
+import storage, { forgetOfflineAccount, LAST_AUTH_USER_KEY } from '../storage';
+import { clearDownloadedLessons } from './audioLessons';
 
 export { LAST_AUTH_USER_KEY };
 
@@ -29,7 +30,8 @@ export async function clearOfflineCaches(): Promise<void> {
   try {
     if (typeof caches !== 'undefined') {
       const names = await caches.keys();
-      await Promise.all(names.map((n) => caches.delete(n).catch(() => undefined)));
+      // The service worker's precache contains the public app shell and build assets.
+      await Promise.all(names.filter(n => n.startsWith('lr-')).map(n => caches.delete(n).catch(() => undefined)));
     }
   } catch {
     /* swallow — best effort */
@@ -37,13 +39,19 @@ export async function clearOfflineCaches(): Promise<void> {
 }
 
 /** Explicit logout discards queued mutations; session expiry must preserve them. */
-export async function clearOfflineState(): Promise<void> {
+export async function clearOfflineState(owner = storage.getItem(LAST_AUTH_USER_KEY)): Promise<void> {
   // Invalidate pending reader coordinators before awaiting cache/queue cleanup.
   // Late failures must not enqueue work into a subsequent user's session.
   notifyOfflineEvent('session-ended');
+  forgetOfflineAccount();
   storage.removeItem(LAST_AUTH_USER_KEY);
+  try {
+    const positionKeys = Object.keys(localStorage).filter(key => key.startsWith('audioPos:'));
+    positionKeys.forEach(key => storage.removeItem(key));
+  } catch { /* Best effort. */ }
   await Promise.all([
     clearOfflineCaches(),
+    owner ? clearDownloadedLessons(owner).catch(() => undefined) : undefined,
     clearAll().catch(() => {
       /* swallow — best effort */
     }),

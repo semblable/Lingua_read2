@@ -27,6 +27,7 @@ const Navigation = () => {
             {isAuthenticated && (
               <>
                 <LinkContainer to="/library"><Nav.Link>Library</Nav.Link></LinkContainer>
+                <LinkContainer to="/downloads"><Nav.Link>Downloads</Nav.Link></LinkContainer>
 
                 <NavDropdown title="Add" id="add-content-dropdown">
                   <LinkContainer to="/books/create"><NavDropdown.Item>Add Book</NavDropdown.Item></LinkContainer>

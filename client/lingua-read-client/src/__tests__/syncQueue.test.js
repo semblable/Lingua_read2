@@ -16,6 +16,7 @@ import { enqueueIfOffline } from '../utils/offline/enqueueIfOffline';
 import { ApiError, fetchApi } from '../utils/api/client';
 import { clearOfflineState } from '../utils/offline/cleanup';
 import { productionSyncHandlers } from '../utils/offline/handlers';
+import { pendingDownloadPositions, rememberDownloadPosition } from '../utils/offline/downloadProgress';
 
 // Full handler set including the listening/position/reading-progress ops added
 // for offline resilience. Tests override individual handlers as needed.
@@ -81,6 +82,24 @@ const installFakeLocks = ({ granted }) => {
 };
 
 describe('syncQueue', () => {
+  test('a recovered download position cannot replace a newer queued seek', async () => {
+    await clearAll();
+    const owner = 'listener';
+    const key = 'audioLessonProgress:lesson:5';
+    const older = { textId: 5, owner, position: 11, clientUpdatedAt: '2026-04-04T00:00:00.000Z' };
+    const later = { ...older, position: 34, clientUpdatedAt: '2026-04-04T00:01:00.000Z' };
+    rememberDownloadPosition(owner, later.textId, later);
+    await enqueue({ type: 'audioLessonProgress', payload: later }, key);
+    await enqueue({ type: 'audioLessonProgress', payload: older }, key);
+
+    const audioLessonProgress = vi.fn().mockRejectedValue(new ApiError('Lesson deleted', 404));
+    await drain(fullHandlers({ audioLessonProgress }));
+    expect(audioLessonProgress).toHaveBeenCalledOnce();
+    expect(audioLessonProgress).toHaveBeenCalledWith(expect.objectContaining({ payload: later }));
+    expect(pendingDownloadPositions(owner)).toEqual([]);
+    expect(await pending()).toBe(0);
+  });
+
   test('keeps a conflicting vocabulary draft across database reopen and only retries it on request', async () => {
     await clearAll();
     const editAt = '2026-11-19T09:00:00.000Z';

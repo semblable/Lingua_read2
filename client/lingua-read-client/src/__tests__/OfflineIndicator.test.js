@@ -202,7 +202,7 @@ describe('OfflineIndicator', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(async () => expect(await pending()).toBe(0));
     expect(review).toHaveBeenCalledTimes(1);
-    expect(useAuthStore.getState().user).toEqual({ id: 'user-2' });
+    await waitFor(() => expect(useAuthStore.getState().user).toEqual({ id: 'user-2' }));
     expect(localStorage.getItem(LAST_AUTH_USER_KEY)).toBe('user-2');
     expect(screen.queryByTestId('offline-indicator')).not.toBeInTheDocument();
   });

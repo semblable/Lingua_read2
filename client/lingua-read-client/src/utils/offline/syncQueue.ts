@@ -6,6 +6,7 @@
 import type { LessonListeningCredit } from '../../audio/listeningActivity';
 import type { SentenceReadSegment } from '../sentenceProgress';
 import { getConflictingWord, notifyWordReplay, offlineSessionRevision, type ConflictingWord } from './events';
+import { acknowledgeDownloadPosition } from './downloadProgress';
 
 const DB_NAME = 'lingua-read-offline';
 const DB_VERSION = 1;
@@ -30,7 +31,7 @@ export type PendingOp =
   // only the newest position replays, and carries clientUpdatedAt so a late
   // drain can't clobber a newer value the server already holds.
   | { type: 'audiobookProgress'; payload: { bookId: number | string; trackId: number | null; position: number | null; clientUpdatedAt: string } }
-  | { type: 'audioLessonProgress'; payload: { textId: number | string; position: number | null; clientUpdatedAt: string } }
+  | { type: 'audioLessonProgress'; payload: { textId: number | string; position: number | null; clientUpdatedAt: string; owner?: string } }
   // Keep every sentence credit for server-side deduplication. The timestamp
   // separately prevents a late replay from replacing a newer sentence cursor.
   | { type: 'sentenceRead'; payload: { textId: number; currentSegmentIndex?: number; clientUpdatedAt?: string;
@@ -212,6 +213,12 @@ export async function enqueue(op: PendingOp, coalesceKey?: string): Promise<Stor
             op = merged.op;
             exampleCapturedAt = merged.exampleCapturedAt;
           }
+          if (previous.type === 'audioLessonProgress' && op.type === 'audioLessonProgress' &&
+              (!op.payload.owner || !previous.payload.owner || op.payload.owner === previous.payload.owner) &&
+              Date.parse(previous.payload.clientUpdatedAt) > Date.parse(op.payload.clientUpdatedAt)) {
+            const owner = op.payload.owner ?? previous.payload.owner;
+            op = { type: op.type, payload: { ...previous.payload, ...(owner ? { owner } : {}) } };
+          }
           cursor.delete();
         }
         cursor.continue();
@@ -375,6 +382,9 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       }
       if (offlineSessionRevision() !== session) break;
       await deleteOp(op.id);
+      if (op.type === 'audioLessonProgress' && op.payload.owner) {
+        acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
+      }
       if (op.type === 'wordCreate' || op.type === 'wordStatusUpdate') {
         notifyWordReplay({ op, outcome: 'confirmed', result });
       }
@@ -402,6 +412,9 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
         // Permanent server-side rejection. Drop the op so the queue can
         // eventually drain instead of looping on the same bad payload.
         try { await deleteOp(op.id); } catch { /* swallow */ }
+        if (op.type === 'audioLessonProgress' && op.payload.owner) {
+          acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
+        }
         failed++;
         continue;
       }

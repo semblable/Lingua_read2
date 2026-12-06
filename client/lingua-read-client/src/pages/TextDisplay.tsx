@@ -13,6 +13,7 @@ import {
 import TranslationPopup from '../components/TranslationPopup';
 import SummaryPopup from '../components/SummaryPopup';
 import AudiobookPlayer from '../components/AudiobookPlayer';
+import DownloadForOfflineButton from '../components/offline/DownloadForOfflineButton';
 import LessonStudyPanel from '../components/reader/LessonStudyPanel';
 import './TextDisplay.css';
 import { SettingsContext } from '../contexts/SettingsContext';
@@ -2898,7 +2899,20 @@ const TextDisplay = () => {
           }
         : undefined,
   };
-  // Offline audio downloads are paused until caching is fixed.
+  const offlineDownload = isAudioLesson && audioSrc && text?.textId ? (
+    <DownloadForOfflineButton
+      key={text.textId}
+      audioSrc={audioSrc}
+      hasTranscript={!!text.hasSrtContent}
+      lesson={{
+        textId: text.textId,
+        title: text.title || 'Untitled lesson',
+        languageName: text.languageName,
+        languageCode: text.languageCode,
+        transcript: srtLines,
+      }}
+    />
+  ) : null;
   const studyControls = text?.textId ? (
     <LessonStudyPanel textId={text.textId} bookId={text.bookId} sourceRevision={text.studyRevision}
       rereadStartedAt={book?.rereadStartedAt} hasAudio={!!text.isAudioLesson || !!audioSrc || (book?.audiobookTracks?.length ?? 0) > 0} />
@@ -2968,6 +2982,7 @@ const TextDisplay = () => {
         segmentPlaybackRequest={segmentPlaybackRequest}
         showDesktopLessonControls={showDesktopLessonControls}
         setShowDesktopLessonControls={setShowDesktopLessonControls}
+        offlineDownload={offlineDownload}
         studyControls={studyControls}
       />
 
@@ -2988,6 +3003,7 @@ const TextDisplay = () => {
             onPlaybackStateChange={handleAudioPlaybackStateChange}
             segmentPlaybackRequest={segmentPlaybackRequest}
           />
+          {offlineDownload && <div className="mt-1">{offlineDownload}</div>}
         </div>
       )}
 

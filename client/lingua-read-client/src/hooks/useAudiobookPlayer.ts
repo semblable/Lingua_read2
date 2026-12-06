@@ -1,5 +1,7 @@
 import { safeLocalStorageSetItem } from '../utils/storage';
 import { isInteractiveKeyboardTarget } from '../utils/keyboard';
+import { normalizeAuthUserId, useAuthStore } from '../utils/store';
+import type { DownloadedLesson } from '../utils/offline/audioLessons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createEmptySourceSwap,
@@ -44,6 +46,7 @@ export type UseAudiobookPlayerArgs = {
   type?: 'book' | 'lesson';
   book?: AudiobookBookLike | null;
   audioSrc?: string | null;
+  downloadedLesson?: Pick<DownloadedLesson, 'owner' | 'initialProgress'>;
   textId?: number | string | null;
   sourceRevision?: string;
   languageId?: number | string | null;
@@ -99,6 +102,7 @@ export const useAudiobookPlayer = ({
   type = 'book',
   book,
   audioSrc,
+  downloadedLesson,
   textId,
   sourceRevision,
   languageId,
@@ -160,6 +164,7 @@ export const useAudiobookPlayer = ({
 
   // --- Derivations ---
   const isBookMode = type === 'book';
+  const owner = useAuthStore(state => normalizeAuthUserId(state.user?.id));
   const effectiveLanguageId = languageId ?? book?.languageId ?? null;
   const contentKey = useMemo(() => {
     if (isBookMode) {
@@ -168,11 +173,11 @@ export const useAudiobookPlayer = ({
     return `lesson:${textId || 'none'}:${audioSrc || 'none'}`;
   }, [audioSrc, book?.bookId, isBookMode, textId]);
 
-  const positionStorageKey = useMemo(() => {
-    if (isBookMode && book?.bookId) return `audioPos:book:${book.bookId}`;
-    if (!isBookMode && textId) return `audioPos:lesson:${textId}`;
-    return null;
-  }, [isBookMode, book?.bookId, textId]);
+  const lessonOwner = downloadedLesson?.owner ?? owner;
+  const lessonPositionPrefix = lessonOwner ? `audioPos:lesson:${encodeURIComponent(lessonOwner)}` : 'audioPos:lesson';
+  const positionStorageKey = isBookMode
+    ? (book?.bookId ? `audioPos:book:${book.bookId}` : null)
+    : (textId ? `${lessonPositionPrefix}:${textId}` : null);
 
   // --- State ---
   const [isPlaying, setIsPlaying] = useState(false);
@@ -321,6 +326,7 @@ export const useAudiobookPlayer = ({
     lastServerUpdateRef,
     justStartedPlayingRef
   } = useAudiobookProgress({
+    downloadedLesson,
     isBookMode,
     book,
     textId,
@@ -776,11 +782,11 @@ export const useAudiobookPlayer = ({
         saveProgress();
         flushListeningActivity();
       }
-    }, 10000);
+    }, downloadedLesson ? 2000 : 10000);
     return () => {
       clearInterval(interval);
     };
-  }, [isPlaying, saveProgress, flushListeningActivity]);
+  }, [downloadedLesson, isPlaying, saveProgress, flushListeningActivity]);
 
   useEffect(() => {
     const tracker = listeningTrackerRef.current;
@@ -821,12 +827,17 @@ export const useAudiobookPlayer = ({
     };
     window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
+    const handleHidden = () => {
+      if (document.hidden && downloadedLesson) saveProgressRef.current?.(true);
+    };
+    document.addEventListener('visibilitychange', handleHidden);
     return () => {
       lifecycleSaveRef.current = false;
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
+      document.removeEventListener('visibilitychange', handleHidden);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [downloadedLesson, flushListeningActivityRef, listeningTrackerRef, saveProgressRef]);
 
   // --- Transport controls ---
   const togglePlayPause = useCallback(() => {
@@ -863,10 +874,11 @@ export const useAudiobookPlayer = ({
     onSeekRef.current?.();
     audio.currentTime = newTime;
     setCurrentTime(newTime);
+    if (downloadedLesson) void saveProgressRef.current?.(true);
     if (onTimeUpdateRef.current) {
       onTimeUpdateRef.current(newTime);
     }
-  }, [audioRef, contentKey, duration, resetSegmentPlayback, segmentPlaybackRef, userPositionIntentContentKeyRef, initialSeekRef, suspendListening]);
+  }, [audioRef, contentKey, downloadedLesson, duration, resetSegmentPlayback, saveProgressRef, segmentPlaybackRef, userPositionIntentContentKeyRef, initialSeekRef, suspendListening]);
 
   const goToNextTrack = useCallback(() => {
     if (currentTrackIndex < playlist.length - 1) {

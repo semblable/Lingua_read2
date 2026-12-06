@@ -11,9 +11,10 @@ import {
 
 export type SettingsProviderProps = {
   children: ReactNode;
+  loadRemote?: boolean;
 };
 
-export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children }) => {
+export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, loadRemote = true }) => {
   const [settings, setSettings] = useState<Settings>(getInitialSettings);
   const [loadingSettings, setLoadingSettings] = useState(false);
   const [errorSettings, setErrorSettings] = useState<string | null>(null);
@@ -50,9 +51,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children }) 
 
   useEffect(() => {
     // Fetch settings when the provider mounts (only rendered when authenticated)
-    fetchSettings();
+    if (loadRemote) void fetchSettings();
     return () => { settingsRequestRef.current += 1; };
-  }, [fetchSettings]);
+  }, [fetchSettings, loadRemote]);
 
   // The next load starts from this copy until the server answers, so it follows every change,
   // not only the fetched values: otherwise a size or width set in the reader comes back at its

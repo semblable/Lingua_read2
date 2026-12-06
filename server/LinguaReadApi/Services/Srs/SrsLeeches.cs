@@ -66,20 +66,10 @@ namespace LinguaReadApi.Services.Srs
                 card.Tags = RemoveTag(card.Tags, Tag);
         }
 
-        internal static string AddTag(string? tags, string tag)
-        {
-            var list = Split(tags);
-            if (!list.Contains(tag, StringComparer.OrdinalIgnoreCase)) list.Add(tag);
-            return string.Join(",", list);
-        }
+        internal static string AddTag(string? tags, string tag) =>
+            SrsTagHelpers.ApplyDelta(tags, [tag], null) ?? tag;
 
-        internal static string? RemoveTag(string? tags, string tag)
-        {
-            var list = Split(tags).Where(t => !string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)).ToList();
-            return list.Count == 0 ? null : string.Join(",", list);
-        }
-
-        private static System.Collections.Generic.List<string> Split(string? tags) =>
-            (tags ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        internal static string? RemoveTag(string? tags, string tag) =>
+            SrsTagHelpers.ApplyDelta(tags, null, [tag]);
     }
 }

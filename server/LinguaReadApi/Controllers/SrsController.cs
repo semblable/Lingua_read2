@@ -242,11 +242,52 @@ namespace LinguaReadApi.Controllers
             return await SubmitReviewAsync(dto, timezoneOffsetMinutes, UtcNow, attempt: 1);
         }
 
+        private Task<T> RunWithPostgresUserLockAsync<T>(Guid userId, Func<Task<T>> action) =>
+            _context.Database.IsNpgsql() && _context.Database.CurrentTransaction == null
+                ? LessonStudyActivity.AtomicAsync(_context, userId, action)
+                : action();
+
         private async Task<ActionResult<SrsReviewResultDto>> SubmitReviewAsync(
             SrsReviewSubmitDto dto, int timezoneOffsetMinutes, DateTime now, int attempt)
         {
             var userId = GetUserId();
 
+            for (var currentAttempt = attempt; ; currentAttempt++)
+            {
+                try
+                {
+                    return await RunWithPostgresUserLockAsync(
+                        userId,
+                        () => SubmitReviewCoreAsync(userId, dto, timezoneOffsetMinutes, now));
+                }
+                catch (DbUpdateConcurrencyException) when (currentAttempt < ReviewSaveAttempts)
+                {
+                    // The whole transaction rolled back. Recompute the grade from
+                    // committed state, including its log and daily limits.
+                    _context.ChangeTracker.Clear();
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                        new { Message = "Vocabulary changed while saving this review. Try again." });
+                }
+                catch (DbUpdateException) when (!string.IsNullOrEmpty(dto.ClientEventId))
+                {
+                    // A concurrent replay of the same event won the unique index; query after rollback.
+                    _context.ChangeTracker.Clear();
+                    var settings = await _context.UserSettings.FirstOrDefaultAsync(u => u.UserId == userId);
+                    var day = DayContext(settings, timezoneOffsetMinutes, now);
+                    var scheduler = new SrsScheduler(day.Options);
+                    var replayed = await FindReplayedReviewAsync(userId, dto.ClientEventId!, scheduler, now);
+                    if (replayed != null) return Ok(replayed);
+                    throw;
+                }
+            }
+        }
+
+        private async Task<ActionResult<SrsReviewResultDto>> SubmitReviewCoreAsync(
+            Guid userId, SrsReviewSubmitDto dto, int timezoneOffsetMinutes, DateTime now)
+        {
             var settings = await _context.UserSettings.FirstOrDefaultAsync(u => u.UserId == userId);
             var day = DayContext(settings, timezoneOffsetMinutes, now);
             var scheduler = new SrsScheduler(day.Options);
@@ -269,10 +310,10 @@ namespace LinguaReadApi.Controllers
 
             var card = reviewCard.Card;
             if (card.IsSuspended)
-                return BadRequest(new { Message = "Card is suspended." });
+                return Conflict(new { Message = "Card is suspended.", Code = "card_suspended" });
 
             if (card.BuriedUntil.HasValue && card.BuriedUntil.Value > now)
-                return BadRequest(new { Message = "Card is buried." });
+                return Conflict(new { Message = "Card is buried.", Code = "card_buried" });
 
             // The input time orders the review against explicit word edits. FSRS
             // also needs to keep the card's existing review history in order.
@@ -313,28 +354,7 @@ namespace LinguaReadApi.Controllers
             // The word's reader status follows the card (word-status sync settings).
             var statusChange = await SyncWordStatusAsync(userId, card, outcome, settings, reviewLog, requestedReviewAt);
 
-            try
-            {
-                await _context.SaveChangesAsync();
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                // The whole SaveChanges rolled back. Recompute the grade from
-                // committed state, including its log and daily limits.
-                _context.ChangeTracker.Clear();
-                if (attempt < ReviewSaveAttempts)
-                    return await SubmitReviewAsync(dto, timezoneOffsetMinutes, now, attempt + 1);
-                return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                    new { Message = "Vocabulary changed while saving this review. Try again." });
-            }
-            catch (DbUpdateException) when (!string.IsNullOrEmpty(dto.ClientEventId))
-            {
-                // A concurrent replay of the same event won the unique index; report its result.
-                _context.ChangeTracker.Clear();
-                var replayed = await FindReplayedReviewAsync(userId, dto.ClientEventId!, scheduler, now);
-                if (replayed != null) return Ok(replayed);
-                throw;
-            }
+            await _context.SaveChangesAsync();
 
             var result = ToReviewResult(card, reviewLog, scheduler, now);
             result.WordStatusChange = statusChange;
@@ -436,6 +456,35 @@ namespace LinguaReadApi.Controllers
         private async Task<IActionResult> UndoLastReviewAsync(SrsUndoDto? dto, int timezoneOffsetMinutes, DateTime now, int attempt)
         {
             var userId = GetUserId();
+            var currentDto = dto;
+            for (var currentAttempt = attempt; ; currentAttempt++)
+            {
+                int? resolvedLogId = currentDto?.SrsReviewLogId;
+                try
+                {
+                    return await RunWithPostgresUserLockAsync(
+                        userId,
+                        () => UndoLastReviewCoreAsync(userId, currentDto, timezoneOffsetMinutes, now, id => resolvedLogId = id));
+                }
+                catch (DbUpdateConcurrencyException) when (currentAttempt < ReviewSaveAttempts)
+                {
+                    _context.ChangeTracker.Clear();
+                    // A bodyless request may have selected the latest log. A
+                    // retry must keep that identity even if a new review exists.
+                    if (resolvedLogId.HasValue)
+                        currentDto = new SrsUndoDto { SrsReviewLogId = resolvedLogId.Value };
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                        new { Message = "Vocabulary changed while undoing this review. Try again." });
+                }
+            }
+        }
+
+        private async Task<IActionResult> UndoLastReviewCoreAsync(
+            Guid userId, SrsUndoDto? dto, int timezoneOffsetMinutes, DateTime now, Action<int> recordLogId)
+        {
             var cutoffTime = now.AddMinutes(-15);
 
             var clientEventId = dto?.ClientEventId;
@@ -452,6 +501,8 @@ namespace LinguaReadApi.Controllers
 
             if (lastLog == null || lastLog.ReviewedAt < cutoffTime)
                 return NotFound(new { Message = "No recent review found to undo." });
+
+            recordLogId(lastLog.SrsReviewLogId);
 
             // Undo restores the state *before* this review, which is only right if nothing
             // reviewed the card after it.
@@ -511,23 +562,7 @@ namespace LinguaReadApi.Controllers
                 _context.SrsDeckStudyEntries.Remove(entry);
             _context.SrsReviewLogs.Remove(lastLog);
 
-            try
-            {
-                await _context.SaveChangesAsync();
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                _context.ChangeTracker.Clear();
-                if (attempt < ReviewSaveAttempts)
-                {
-                    // A bodyless request may have selected the latest log. A
-                    // retry must keep that identity even if a new review exists.
-                    return await UndoLastReviewAsync(
-                        new SrsUndoDto { SrsReviewLogId = lastLog.SrsReviewLogId }, timezoneOffsetMinutes, now, attempt + 1);
-                }
-                return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                    new { Message = "Vocabulary changed while undoing this review. Try again." });
-            }
+            await _context.SaveChangesAsync();
             return Ok(new { Message = "Undo successful.", card.SrsCardReviewId, lastLog.SrsReviewLogId, RestoredWordStatus = restoredWordStatus });
         }
 
@@ -704,35 +739,53 @@ namespace LinguaReadApi.Controllers
             CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
-            var card = await _context.SrsCardReviews
-                .Include(scr => scr.Word)
-                .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId, cancellationToken);
-            if (card == null) return NotFound();
-
-            bool canReplace = request?.ReplaceNew == true
-                && !card.IsSuspended
-                && card.GetState() == SrsCardState.New;
-
-            card.IsSuspended = true;
-            card.SuspendReason = SrsSuspendReasons.Manual;
-
+            (ActionResult<SrsSuspendResultDto>? earlyResult, int languageId, bool canReplace) outcome;
             try
             {
-                await _context.SaveChangesAsync(cancellationToken);
+                outcome = await RunWithPostgresUserLockAsync<(ActionResult<SrsSuspendResultDto>? EarlyResult, int LanguageId, bool CanReplace)>(
+                    userId,
+                    async () =>
+                    {
+                        var card = await _context.SrsCardReviews
+                            .Include(scr => scr.Word)
+                            .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
+                        if (card == null) return (NotFound(), 0, false);
+
+                        if (card.Word.Status == SrsCardLifecycle.StatusIgnored ||
+                            (card.IsSuspended && card.SuspendReason == SrsSuspendReasons.Known))
+                        {
+                            return (BadRequest(new
+                            {
+                                Message = "This card is already suspended because of the word's status in the reader."
+                            }), 0, false);
+                        }
+
+                        if (card.IsSuspended)
+                        {
+                            return (Ok(new SrsSuspendResultDto { Message = "Card is already suspended." }), 0, false);
+                        }
+
+                        bool replace = request?.ReplaceNew == true && card.GetState() == SrsCardState.New;
+                        card.IsSuspended = true;
+                        card.SuspendReason = SrsSuspendReasons.Manual;
+                        await _context.SaveChangesAsync(cancellationToken);
+                        return (null, card.Word.LanguageId, replace);
+                    });
             }
             catch (DbUpdateConcurrencyException)
             {
                 return Conflict(new { Message = "The card changed in another session. Try again." });
             }
 
-            if (!canReplace)
+            if (outcome.earlyResult != null) return outcome.earlyResult;
+            if (!outcome.canReplace)
                 return Ok(new SrsSuspendResultDto { Message = "Card suspended." });
 
             SrsDueCardDto? replacement = null;
             try
             {
                 replacement = await FindReplacementNewCardAsync(
-                    userId, card.Word.LanguageId, cardId, request!, timezoneOffsetMinutes, UtcNow, cancellationToken);
+                    userId, outcome.languageId, cardId, request!, timezoneOffsetMinutes, UtcNow, cancellationToken);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -753,16 +806,31 @@ namespace LinguaReadApi.Controllers
         public async Task<IActionResult> UnsuspendCard(int cardId)
         {
             var userId = GetUserId();
-            var card = await _context.SrsCardReviews
-                .Include(scr => scr.Word)
-                .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId);
-            if (card == null) return NotFound();
-            // Ignored words never come up in review; changing the word's status lifts that suspension.
-            if (card.Word.Status == SrsCardLifecycle.StatusIgnored)
-                return BadRequest(new { Message = "The word is ignored; change its status to review it again." });
-            card.IsSuspended = false;
-            card.SuspendReason = null;
-            return await SaveCardMetadataAsync(new { Message = "Card unsuspended." });
+            try
+            {
+                return await RunWithPostgresUserLockAsync<IActionResult>(
+                    userId,
+                    async () =>
+                    {
+                        var card = await _context.SrsCardReviews
+                            .Include(scr => scr.Word)
+                            .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId);
+                        if (card == null) return NotFound();
+                        // Ignored words never come up in review; changing the word's status lifts that suspension.
+                        if (card.Word.Status == SrsCardLifecycle.StatusIgnored)
+                            return BadRequest(new { Message = "The word is ignored; change its status in the reader to review it again." });
+                        if (card.SuspendReason == SrsSuspendReasons.Known && card.Word.Status == SrsCardLifecycle.StatusKnown)
+                            return BadRequest(new { Message = "The word is marked Known and retired from review; change its status in the reader or update Known-word SRS settings to review it again." });
+                        card.IsSuspended = false;
+                        card.SuspendReason = null;
+                        await _context.SaveChangesAsync();
+                        return Ok(new { Message = "Card unsuspended." });
+                    });
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new { Message = "The card changed in another session. Try again." });
+            }
         }
 
         // GET: api/srs/suspended?languageId=1
@@ -814,20 +882,97 @@ namespace LinguaReadApi.Controllers
 
         // PATCH: api/srs/cards/{cardId}
         [HttpPatch("cards/{cardId}")]
-        public async Task<IActionResult> UpdateCard(int cardId, [FromBody] SrsCardPatchDto dto)
+        public async Task<ActionResult<SrsCardPatchResultDto>> UpdateCard(
+            int cardId,
+            [FromBody] SrsCardPatchDto dto,
+            CancellationToken cancellationToken = default)
         {
+            if (!ModelState.IsValid) return BadRequest(ModelState);
+            bool hasTagDelta = dto.AddTags != null || dto.RemoveTags != null;
+            if (dto.Tags != null && hasTagDelta)
+                return BadRequest(new { Message = "Specify either tags or addTags/removeTags, not both." });
+
+            List<string> addTags = new();
+            List<string> removeTags = new();
+            if (hasTagDelta)
+            {
+                if (!SrsTagHelpers.TryValidateTagEdits(dto.AddTags, out addTags, out var addError))
+                    return BadRequest(new { Message = addError });
+                if (!SrsTagHelpers.TryValidateTagEdits(dto.RemoveTags, out removeTags, out var removeError))
+                    return BadRequest(new { Message = removeError });
+            }
+
             var userId = GetUserId();
+            if (hasTagDelta)
+            {
+                for (var attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        return await LessonStudyActivity.AtomicAsync(
+                            _context,
+                            userId,
+                            () => UpdateCardDeltaAsync(cardId, userId, dto.Flag, addTags, removeTags, cancellationToken));
+                    }
+                    catch (DbUpdateConcurrencyException) when (attempt < ReviewSaveAttempts)
+                    {
+                        _context.ChangeTracker.Clear();
+                    }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        return Conflict(new { Message = "The card changed in another session. Try again." });
+                    }
+                }
+            }
+
             var card = await _context.SrsCardReviews
-                .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId);
+                .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
             if (card == null) return NotFound();
 
             if (dto.Flag.HasValue)
                 card.Flag = Math.Clamp(dto.Flag.Value, 0, 4);
             if (dto.Tags != null)
-                card.Tags = dto.Tags;
+                card.Tags = SrsTagHelpers.Format(SrsTagHelpers.Split(dto.Tags));
 
-            return await SaveCardMetadataAsync(new { card.Flag, card.Tags });
+            try
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+                return Ok(ToCardPatchResult(card));
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new { Message = "The card changed in another session. Try again." });
+            }
         }
+
+        private async Task<ActionResult<SrsCardPatchResultDto>> UpdateCardDeltaAsync(
+            int cardId,
+            Guid userId,
+            int? flag,
+            IReadOnlyList<string> addTags,
+            IReadOnlyList<string> removeTags,
+            CancellationToken cancellationToken)
+        {
+            var card = await _context.SrsCardReviews
+                .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
+            if (card == null) return NotFound();
+
+            if (flag.HasValue)
+                card.Flag = Math.Clamp(flag.Value, 0, 4);
+            if (addTags.Count > 0 || removeTags.Count > 0)
+                card.Tags = SrsTagHelpers.ApplyDelta(card.Tags, addTags, removeTags);
+
+            await _context.SaveChangesAsync(cancellationToken);
+            return Ok(ToCardPatchResult(card));
+        }
+
+        private static SrsCardPatchResultDto ToCardPatchResult(SrsCardReview card) => new()
+        {
+            Flag = card.Flag,
+            Tags = card.Tags,
+            IsLeech = (card.IsSuspended && card.SuspendReason == SrsSuspendReasons.Leech)
+                || SrsTagHelpers.ContainsTag(card.Tags, SrsLeeches.Tag),
+        };
 
         private async Task<IActionResult> SaveCardMetadataAsync(object response)
         {
@@ -2353,6 +2498,15 @@ namespace LinguaReadApi.Controllers
     {
         public int? Flag { get; set; }
         public string? Tags { get; set; }
+        public List<string>? AddTags { get; set; }
+        public List<string>? RemoveTags { get; set; }
+    }
+
+    public class SrsCardPatchResultDto
+    {
+        public int Flag { get; set; }
+        public string? Tags { get; set; }
+        public bool IsLeech { get; set; }
     }
 
     public class SrsHeatmapDto

@@ -275,6 +275,146 @@ public partial class SrsController
         return [];
     }
 
+    [HttpPost("cards/{cardId}/preview")]
+    public async Task<ActionResult<SrsCardPreviewDto>> PreviewCardContent(
+        int cardId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] SrsCardPreviewRequestDto? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!ModelState.IsValid) return BadRequest(ModelState);
+
+        var userId = GetUserId();
+        var card = await CardContentQuery(userId)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.SrsCardReviewId == cardId, cancellationToken);
+        if (card == null) return NotFound();
+
+        var word = card.Word;
+        var selection = request?.Example;
+        var additional = request?.AdditionalExamples ?? [];
+        if (additional.Length > 0 && selection == null)
+            return BadRequest(new { Message = "Choose which example to show before previewing additional examples." });
+
+        var examples = await CardExampleQuery(word.WordId, userId).AsNoTracking().ToListAsync(cancellationToken);
+        var requestedSourceIds = additional.Select(example => example?.TextId).Append(selection?.TextId).OfType<int>();
+        var sources = await LoadExampleSourcesAsync(word, examples, requestedSourceIds, cancellationToken);
+
+        bool exampleDisabled;
+        int? selectedPhraseId;
+        SrsPhrase? explicitSelected = null;
+
+        if (selection == null)
+        {
+            exampleDisabled = card.ExampleSentenceDisabled;
+            selectedPhraseId = card.SelectedExamplePhraseId;
+        }
+        else if (selection is { PhraseId: int phraseId })
+        {
+            if (selection.Sentence != null || selection.TextId.HasValue)
+                return BadRequest(new { Message = "Choose one example sentence." });
+            explicitSelected = examples.Find(p => p.SrsPhraseId == phraseId);
+            if (explicitSelected == null) return NotFound(new { Message = "Saved example not found." });
+            if (explicitSelected.SrsPhraseId != card.SelectedExamplePhraseId &&
+                !SrsMinedSentences.ContainsTerm(explicitSelected.Sentence, word.Term,
+                    ExampleSourceLanguage(explicitSelected, word, sources) ?? word.Language))
+                return BadRequest(new { Message = "The saved example does not contain the term." });
+            exampleDisabled = false;
+            selectedPhraseId = explicitSelected.SrsPhraseId;
+        }
+        else if (selection.Sentence is string rawSentence && !string.IsNullOrWhiteSpace(rawSentence))
+        {
+            var result = ResolveExampleDraft(rawSentence, selection.TextId, word, examples, sources);
+            if (result.Error != null) return result.Error;
+            explicitSelected = result.Phrase;
+            exampleDisabled = false;
+            selectedPhraseId = explicitSelected?.SrsPhraseId is > 0 ? explicitSelected.SrsPhraseId : null;
+        }
+        else if (selection.TextId != null)
+        {
+            return BadRequest(new { Message = "Choose a sentence from the source text." });
+        }
+        else
+        {
+            exampleDisabled = true;
+            selectedPhraseId = null;
+        }
+
+        if (explicitSelected is { SrsPhraseId: 0 })
+            examples.Insert(0, explicitSelected);
+
+        foreach (var draft in additional)
+        {
+            if (draft == null || string.IsNullOrWhiteSpace(draft.Sentence) || draft.TextId is <= 0)
+                return BadRequest(new { Message = "Choose a valid additional example sentence." });
+
+            var result = ResolveExampleDraft(draft.Sentence, draft.TextId, word, examples, sources);
+            if (result.Error != null) return result.Error;
+            if (result.Phrase is { SrsPhraseId: 0 } phrase && !examples.Contains(phrase))
+                examples.Insert(0, phrase);
+        }
+
+        var userSettings = await _context.UserSettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+        var deckSettings = await _context.SrsDeckSettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.UserId == userId && s.LanguageId == word.LanguageId, cancellationToken);
+
+        var cardType = NormalizeCardType(userSettings?.SrsCardType);
+        var exampleSentenceDisplay = deckSettings?.ExampleSentenceDisplay
+            ?? userSettings?.SrsExampleSentenceDisplay
+            ?? SrsExampleSentenceDisplay.Front;
+        var translation = request?.Translation != null
+            ? request.Translation.Trim()
+            : word.Translation?.Translation ?? "";
+
+        if (exampleDisabled)
+        {
+            return Ok(new SrsCardPreviewDto(
+                card.SrsCardReviewId,
+                word.WordId,
+                word.Term,
+                translation,
+                word.LanguageId,
+                word.Language.Code,
+                word.Language.CharacterSubstitutions,
+                cardType,
+                exampleSentenceDisplay,
+                true,
+                null,
+                null,
+                null,
+                [],
+                null,
+                false));
+        }
+
+        Language? SourceLanguage(SrsPhrase phrase) => ExampleSourceLanguage(phrase, word, sources);
+        var emitCloze = ClozeReviewEnabled && (cardType is "cloze" or "mixed");
+        var primary = PlacePrimaryExampleFirst(card, examples, word.Language, SourceLanguage,
+            emitCloze, out var cloze, explicitSelected);
+        int? primaryId = primary?.SrsPhraseId is > 0 ? primary.SrsPhraseId : null;
+        bool fallsBackToTranslation = (cardType is "cloze" or "mixed") && string.IsNullOrEmpty(cloze);
+
+        return Ok(new SrsCardPreviewDto(
+            card.SrsCardReviewId,
+            word.WordId,
+            word.Term,
+            translation,
+            word.LanguageId,
+            word.Language.Code,
+            word.Language.CharacterSubstitutions,
+            cardType,
+            exampleSentenceDisplay,
+            false,
+            selectedPhraseId,
+            primaryId,
+            primary == null ? null : ToPhraseDto(primary),
+            examples.Select(ToPhraseDto).ToList(),
+            cloze,
+            fallsBackToTranslation));
+    }
+
     [HttpPut("cards/{cardId}/content")]
     public Task<ActionResult<SrsCardContentDto>> UpdateCardContent(
         int cardId, SrsCardContentUpdateDto request, CancellationToken cancellationToken = default)
@@ -447,11 +587,15 @@ public partial class SrsController
     };
 
     private static SrsPhrase? PlacePrimaryExampleFirst(SrsCardReview card, List<SrsPhrase> examples,
-        Language? language, Func<SrsPhrase, Language?> getSourceLanguage, bool emitCloze, out string? cloze)
+        Language? language, Func<SrsPhrase, Language?> getSourceLanguage, bool emitCloze, out string? cloze,
+        SrsPhrase? explicitSelected = null)
     {
         cloze = null;
-        var index = card.SelectedExamplePhraseId is int id
-            ? examples.FindIndex(phrase => phrase.SrsPhraseId == id) : -1;
+        var index = explicitSelected != null
+            ? examples.IndexOf(explicitSelected)
+            : card.SelectedExamplePhraseId is int id
+                ? examples.FindIndex(phrase => phrase.SrsPhraseId == id)
+                : -1;
 
         if (index >= 0)
         {
@@ -590,3 +734,29 @@ public sealed class SrsCardExampleSelectionDto
     [Range(1, int.MaxValue)]
     public int? TextId { get; set; }
 }
+
+public sealed class SrsCardPreviewRequestDto
+{
+    public string? Translation { get; set; }
+    public SrsCardExampleSelectionDto? Example { get; set; }
+    [MaxLength(SrsController.MaxAdditionalExamples)]
+    public SrsCardAdditionalExampleDto[]? AdditionalExamples { get; set; }
+}
+
+public sealed record SrsCardPreviewDto(
+    int SrsCardReviewId,
+    int WordId,
+    string Term,
+    string Translation,
+    int LanguageId,
+    string LanguageCode,
+    string? CharacterSubstitutions,
+    string CardType,
+    SrsExampleSentenceDisplay ExampleSentenceDisplay,
+    bool ExampleSentenceDisabled,
+    int? SelectedExamplePhraseId,
+    int? PrimaryExamplePhraseId,
+    SrsPhraseDto? PrimaryExample,
+    List<SrsPhraseDto> Phrases,
+    string? ClozeSentence,
+    bool FallsBackToTranslation);

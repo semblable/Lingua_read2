@@ -38,6 +38,7 @@ local opts = {
   cue_seek_mode = "both",
   cue_seek_max_gap_seconds = 20,
   sub_cache_days = 90,
+  sub_delay_step = 0.1,
 }
 options.read_options(opts, "linguaread")
 
@@ -139,6 +140,9 @@ local state = {
   study_track_id = nil,
   ref_track_id = nil,
   ref_mode = (opts.default_ref_mode == "always" or opts.default_ref_mode == "hidden") and opts.default_ref_mode or "peek",
+  sub_delay = 0,
+  ref_sub_delay = 0,
+  secondary_sub_delay_supported = false,
   auto_translate_override = "auto", -- "auto" | "on" | "off"
 
   cues = {},
@@ -240,6 +244,7 @@ local render_all
 local update_keybindings
 local close_popup
 local recompute_hover_from_mouse
+local sync_cues_for_pos
 
 ---------------------------------------------------------------------------
 -- Pure-Lua JSON encoder (handles nil-omission, UTF-8 pass-through, arrays)
@@ -2284,15 +2289,123 @@ local function step_word_status(delta)
   grade_active_word(next_status)
 end
 
-local function replay_current_cue()
-  local idx = (state.popup and state.popup.cue_idx) or state.current_cue_idx
-  local cue = idx and state.cues[idx]
-  if not cue then return end
-  local target = math.max(0, cue.startSeconds - 0.15)
+local function get_sub_delay_step()
+  local s = tonumber(opts.sub_delay_step)
+  if s == nil or s ~= s or s <= 0 then
+    return 0.1
+  end
+  return math.max(0.001, math.min(s, 10.0))
+end
+
+local function normalize_delay(val)
+  local n = tonumber(val)
+  if n == nil or n ~= n or n == math.huge or n == -math.huge then
+    return 0
+  end
+  local scaled = n * 1000
+  local rounded = (scaled >= 0 and math.floor(scaled + 0.5) or math.ceil(scaled - 0.5)) / 1000
+  if math.abs(rounded) < 0.0005 then
+    return 0
+  end
+  return rounded
+end
+
+local function format_delay(sec)
+  local d = normalize_delay(sec)
+  if d == 0 then
+    return "0.0s"
+  end
+  local abs_ms = math.floor(math.abs(d) * 1000 + 0.5)
+  local sign = d > 0 and "+" or "-"
+  local abs_sec = abs_ms / 1000
+  if (abs_ms % 100) == 0 then
+    return string.format("%s%.1fs", sign, abs_sec)
+  elseif (abs_ms % 10) == 0 then
+    return string.format("%s%.2fs", sign, abs_sec)
+  else
+    return string.format("%s%.3fs", sign, abs_sec)
+  end
+end
+
+local function format_delay_toast(prefix, sec, suffix)
+  local d = normalize_delay(sec)
+  local dir_hint = ""
+  if d > 0 then
+    dir_hint = " (later)"
+  elseif d < 0 then
+    dir_hint = " (earlier)"
+  end
+  return prefix .. ": " .. format_delay(d) .. dir_hint .. (suffix or "")
+end
+
+local function clear_cue_seek_chain()
   state.last_cue_seek_idx = nil
   state.last_cue_seek_target = nil
   state.last_cue_seek_origin = nil
   state.cue_end_paused_idx = nil
+end
+
+local function set_study_sub_delay(new_val, with_toast, sync_mpv_prop)
+  local norm = normalize_delay(new_val)
+  state.sub_delay = norm
+  clear_cue_seek_chain()
+  if sync_mpv_prop ~= false then
+    mp.set_property_number("sub-delay", norm)
+  end
+  if state.active then
+    sync_cues_for_pos(nil, false, false)
+    if with_toast then
+      show_toast(format_delay_toast("Sub delay", norm), 1.8)
+    end
+  end
+end
+
+local function adjust_study_sub_delay(delta)
+  local cur = mp.get_property_number("sub-delay")
+  local base = normalize_delay(type(cur) == "number" and cur or (state.sub_delay or 0))
+  set_study_sub_delay(base + delta, true, true)
+end
+
+local function reset_study_sub_delay()
+  set_study_sub_delay(0, true, true)
+end
+
+local function set_ref_sub_delay(new_val, with_toast, sync_mpv_prop)
+  local norm = normalize_delay(new_val)
+  state.ref_sub_delay = norm
+  if sync_mpv_prop ~= false and state.secondary_sub_delay_supported then
+    mp.set_property_number("secondary-sub-delay", norm)
+  end
+  if state.active then
+    sync_cues_for_pos(nil, false, false)
+    if with_toast then
+      local hint = ""
+      if #state.ref_cues == 0 then
+        hint = " (select Reference Sub Track in Ctrl+l)"
+      elseif state.ref_mode == "hidden" then
+        hint = " (hidden; press v)"
+      end
+      show_toast(format_delay_toast("Ref sub delay", norm, hint), 2.0)
+    end
+  end
+end
+
+local function adjust_ref_sub_delay(delta)
+  local cur = state.secondary_sub_delay_supported and mp.get_property_number("secondary-sub-delay") or nil
+  local base = normalize_delay(type(cur) == "number" and cur or (state.ref_sub_delay or 0))
+  set_ref_sub_delay(base + delta, true, true)
+end
+
+local function reset_ref_sub_delay()
+  set_ref_sub_delay(0, true, true)
+end
+
+local function replay_current_cue()
+  local idx = (state.popup and state.popup.cue_idx) or state.current_cue_idx
+  local cue = idx and state.cues[idx]
+  if not cue then return end
+  local target = math.max(0, cue.startSeconds + (state.sub_delay or 0) - 0.15)
+  clear_cue_seek_chain()
   mp.commandv("seek", tostring(target), "absolute", "exact")
   mp.set_property_native("pause", false)
   state.paused_by_script = false
@@ -2308,10 +2421,7 @@ local function get_cue_seek_mode()
 end
 
 local function seek_relative_plain(delta_seconds)
-  state.last_cue_seek_idx = nil
-  state.last_cue_seek_target = nil
-  state.last_cue_seek_origin = nil
-  state.cue_end_paused_idx = nil
+  clear_cue_seek_chain()
   mp.commandv("no-osd", "seek", tostring(delta_seconds), "relative")
 end
 
@@ -2326,6 +2436,13 @@ local function seek_by_cue(dir)
   if type(pos) ~= "number" then
     seek_relative_plain(dir * fallback_step)
     return
+  end
+
+  local delay = state.sub_delay or 0
+  local sub_pos = pos - delay
+
+  local function cue_is_playable(c)
+    return c and ((c.endSeconds or c.startSeconds) + delay) >= 0
   end
 
   local max_gap = tonumber(opts.cue_seek_max_gap_seconds)
@@ -2347,10 +2464,11 @@ local function seek_by_cue(dir)
     local anchor = state.last_cue_seek_idx
     candidate_idx = anchor + dir
     while candidate_idx >= 1 and candidate_idx <= #state.cues
-      and math.abs(state.cues[candidate_idx].startSeconds - state.cues[anchor].startSeconds) <= 0.05 do
+      and (not cue_is_playable(state.cues[candidate_idx])
+        or math.abs(state.cues[candidate_idx].startSeconds - state.cues[anchor].startSeconds) <= 0.05) do
       candidate_idx = candidate_idx + dir
     end
-    if candidate_idx >= 1 and candidate_idx <= #state.cues then
+    if candidate_idx >= 1 and candidate_idx <= #state.cues and cue_is_playable(state.cues[candidate_idx]) then
       if dir < 0 then
         gap = math.max(0, state.cues[anchor].startSeconds - state.cues[candidate_idx].endSeconds)
       else
@@ -2368,47 +2486,53 @@ local function seek_by_cue(dir)
 
     for i = 1, #state.cues do
       local c = state.cues[i]
-      if pos >= c.startSeconds and pos <= c.endSeconds then
-        active_idx = i
-      end
-      if c.startSeconds <= pos and c.endSeconds >= best_before_end then
-        best_before_end = c.endSeconds
-        last_before_idx = i
-      end
-      if not next_after_idx and c.startSeconds > (pos + 0.05) then
-        next_after_idx = i
+      if cue_is_playable(c) then
+        if sub_pos >= c.startSeconds and sub_pos <= c.endSeconds then
+          active_idx = i
+        end
+        if c.startSeconds <= sub_pos and c.endSeconds >= best_before_end then
+          best_before_end = c.endSeconds
+          last_before_idx = i
+        end
+        if not next_after_idx and c.startSeconds > (sub_pos + 0.05) then
+          next_after_idx = i
+        end
       end
     end
 
     if dir < 0 then
       if active_idx then
-        if (pos - state.cues[active_idx].startSeconds) > 0.85 then
+        local playable_start = math.max(0, state.cues[active_idx].startSeconds + delay)
+        if (pos - playable_start) > 0.85 then
           candidate_idx = active_idx
           gap = 0
         else
           local prev = active_idx - 1
-          while prev >= 1 and (state.cues[active_idx].startSeconds - state.cues[prev].startSeconds) <= 0.05 do
+          while prev >= 1
+            and (not cue_is_playable(state.cues[prev])
+              or (state.cues[active_idx].startSeconds - state.cues[prev].startSeconds) <= 0.05) do
             prev = prev - 1
           end
-          candidate_idx = prev >= 1 and prev or nil
-          gap = candidate_idx and math.max(0, pos - state.cues[candidate_idx].endSeconds) or math.huge
+          candidate_idx = (prev >= 1 and cue_is_playable(state.cues[prev])) and prev or nil
+          gap = candidate_idx and math.max(0, sub_pos - state.cues[candidate_idx].endSeconds) or math.huge
         end
       else
         candidate_idx = last_before_idx
-        gap = candidate_idx and math.max(0, pos - state.cues[candidate_idx].endSeconds) or math.huge
+        gap = candidate_idx and math.max(0, sub_pos - state.cues[candidate_idx].endSeconds) or math.huge
       end
     else
       candidate_idx = next_after_idx
-      gap = candidate_idx and math.max(0, state.cues[candidate_idx].startSeconds - pos) or math.huge
+      gap = candidate_idx and math.max(0, state.cues[candidate_idx].startSeconds - sub_pos) or math.huge
     end
   end
 
   if candidate_idx and candidate_idx >= 1 and candidate_idx <= #state.cues and (max_gap <= 0 or gap <= max_gap) then
     local c = state.cues[candidate_idx]
+    local eff_start = c.startSeconds + delay
     local dur = (c.endSeconds or c.startSeconds) - c.startSeconds
     local target = (dur > 0.06)
-      and (c.startSeconds + 0.05)
-      or (c.startSeconds + math.max(0, dur * 0.5))
+      and (eff_start + 0.05)
+      or (eff_start + math.max(0, dur * 0.5))
     target = math.max(0, target)
     state.last_cue_seek_idx = candidate_idx
     state.last_cue_seek_wall = now
@@ -2448,7 +2572,10 @@ local function load_reference_track_local(track_id)
   if not track_id then
     state.ref_track_id = nil
     state.ref_cues = {}
-    render_all()
+    state.current_ref_key = ""
+    if not (state.active and sync_cues_for_pos(nil, false, true)) then
+      render_all()
+    end
     return
   end
   local tracks = get_text_sub_tracks()
@@ -2462,7 +2589,10 @@ local function load_reference_track_local(track_id)
   if not target_track then
     state.ref_track_id = nil
     state.ref_cues = {}
-    render_all()
+    state.current_ref_key = ""
+    if not (state.active and sync_cues_for_pos(nil, false, true)) then
+      render_all()
+    end
     return
   end
   local gen = state.session_gen
@@ -2471,10 +2601,13 @@ local function load_reference_track_local(track_id)
     if ok and type(cues) == "table" and #cues > 0 then
       state.ref_track_id = track_id
       state.ref_cues = cues
-      render_all()
+      if not (state.active and sync_cues_for_pos(nil, false, true)) then
+        render_all()
+      end
     else
       state.ref_track_id = nil
       state.ref_cues = {}
+      state.current_ref_key = ""
       msg.warn("Reference track extraction failed: " .. tostring(ext_err or "empty cues"))
       show_toast("Reference sub track failed to load: " .. tostring(ext_err or "no dialogue cues"), 3.5)
     end
@@ -2507,6 +2640,8 @@ local function start_or_resync_session(draft)
     study_track_id = draft.study_track_id,
     ref_track_id = draft.ref_track_id,
     ref_mode = draft.ref_mode,
+    sub_delay = draft.sub_delay,
+    ref_sub_delay = draft.ref_sub_delay,
     auto_translate = draft.auto_translate,
   }
 
@@ -2533,7 +2668,6 @@ local function start_or_resync_session(draft)
       end
       reset_active_session_fields()
       state.menu_busy = false
-      state.active = true
       state.live_fallback = true
       state.title = media_title
       state.language_id = snap.language_id
@@ -2542,6 +2676,8 @@ local function start_or_resync_session(draft)
       state.study_track_id = snap.study_track_id
       state.ref_track_id = nil
       state.ref_mode = snap.ref_mode or "peek"
+      set_study_sub_delay(snap.sub_delay, false, true)
+      set_ref_sub_delay(snap.ref_sub_delay, false, true)
       state.live_sub_text = trim(mp.get_property("sub-text") or "")
       state.menu_open = false
       state.menu_status = nil
@@ -2553,6 +2689,7 @@ local function start_or_resync_session(draft)
       end
       suppress_native_subs()
       set_osc_suppressed(true, true)
+      state.active = true
       update_keybindings()
       show_toast("Track extraction failed (" .. tostring(ext_err or "unsupported") .. "); using live sub-text fallback.", 4.5)
       return
@@ -2597,7 +2734,6 @@ local function start_or_resync_session(draft)
       end
       reset_active_session_fields()
 
-      state.active = true
       state.live_fallback = false
       state.text_id = data.textId
       state.title = data.title or media_title
@@ -2610,13 +2746,10 @@ local function start_or_resync_session(draft)
       state.cues = data.cues or {}
 
       build_word_cache_from_cues(state.cues)
+      set_study_sub_delay(snap.sub_delay, false, true)
+      set_ref_sub_delay(snap.ref_sub_delay, false, true)
       suppress_native_subs()
       set_osc_suppressed(true, true)
-
-      -- Load local reference track (zero network requests)
-      if snap.ref_track_id and snap.ref_track_id ~= snap.study_track_id then
-        load_reference_track_local(snap.ref_track_id)
-      end
 
       -- Start periodic listening/progress flush timer
       local interval = math.max(10, tonumber(opts.sync_interval_seconds) or 60)
@@ -2636,8 +2769,16 @@ local function start_or_resync_session(draft)
       state.is_playing = not mp.get_property_native("pause")
       state.play_wall_start = state.is_playing and mp.get_time() or nil
 
+      state.active = true
       update_keybindings()
-      render_all()
+      if not sync_cues_for_pos(nil, false, true) then
+        render_all()
+      end
+
+      -- Load local reference track (zero network requests)
+      if snap.ref_track_id and snap.ref_track_id ~= snap.study_track_id then
+        load_reference_track_local(snap.ref_track_id)
+      end
 
       -- Background auto-translate if enabled
       local should_auto = (state.auto_translate_override == "on")
@@ -2654,7 +2795,12 @@ end
 ---------------------------------------------------------------------------
 local menu = {}
 
-local function build_menu_rows()
+local function build_menu_rows(preserve_selected_id)
+  local prev_id = nil
+  if preserve_selected_id and state.menu_rows and state.menu_rows[state.menu_cursor] then
+    prev_id = state.menu_rows[state.menu_cursor].id
+  end
+
   local d = state.menu_draft
   local rows = {}
   local lang_obj = find_language_by_id(d.language_id)
@@ -2695,6 +2841,20 @@ local function build_menu_rows()
     label = "Reference Display Mode",
     value = ref_mode_label,
   }
+  rows[#rows + 1] = {
+    id = "sub_delay",
+    kind = "cycle",
+    label = "Study Sub Delay (z / Z)",
+    value = format_delay(d.sub_delay),
+  }
+  if d.ref_track_id ~= nil then
+    rows[#rows + 1] = {
+      id = "ref_sub_delay",
+      kind = "cycle",
+      label = "Ref Sub Delay (Alt+z / Z)",
+      value = format_delay(d.ref_sub_delay),
+    }
+  end
   rows[#rows + 1] = {
     id = "auto_translate",
     kind = "cycle",
@@ -2747,6 +2907,14 @@ local function build_menu_rows()
   end
 
   state.menu_rows = rows
+  if prev_id then
+    for i = 1, #rows do
+      if rows[i].id == prev_id then
+        state.menu_cursor = i
+        break
+      end
+    end
+  end
   if state.menu_cursor < 1 then state.menu_cursor = 1 end
   if state.menu_cursor > #rows then state.menu_cursor = #rows end
 end
@@ -2818,6 +2986,12 @@ local function cycle_draft_field(row_id, dir)
     end
     local next_idx = ((idx - 1 + dir) % #modes) + 1
     d.ref_mode = modes[next_idx]
+  elseif row_id == "sub_delay" then
+    d.sub_delay = normalize_delay((d.sub_delay or 0) + dir * get_sub_delay_step())
+  elseif row_id == "ref_sub_delay" then
+    d.ref_sub_delay = normalize_delay((d.ref_sub_delay or 0) + dir * get_sub_delay_step())
+    d.ref_track_touched = true
+    d.ref_track_auto = false
   elseif row_id == "auto_translate" then
     local vals = { "auto", "on", "off" }
     local idx = 1
@@ -2866,13 +3040,17 @@ local function activate_menu_row(idx)
     start_or_resync_session(state.menu_draft)
   elseif row.id == "apply_display" then
     local d = state.menu_draft
+    local ref_track_changed = (d.ref_track_id ~= state.ref_track_id)
+    local next_ref_track_id = d.ref_track_id
     state.ref_mode = d.ref_mode
     state.auto_translate_override = d.auto_translate
-    if d.ref_track_id ~= state.ref_track_id then
-      load_reference_track_local(d.ref_track_id)
-    end
     menu.close()
+    set_study_sub_delay(d.sub_delay, false, true)
+    set_ref_sub_delay(d.ref_sub_delay, false, true)
     show_toast("Display settings updated locally.", 2.0)
+    if ref_track_changed then
+      load_reference_track_local(next_ref_track_id)
+    end
   elseif row.id == "auto_translate_now" then
     if state.text_id then
       local tid = state.text_id
@@ -2935,6 +3113,16 @@ local function init_menu_draft()
   local lang_id = state.active and state.language_id
     or map_track_lang_to_lingua_id(study_track and study_track.lang, state.languages, state.server_prefs.defaultLanguageId)
 
+  local cur_sub_delay = mp.get_property_number("sub-delay")
+  if type(cur_sub_delay) == "number" then
+    state.sub_delay = normalize_delay(cur_sub_delay)
+  end
+  local cur_sec_delay = mp.get_property_number("secondary-sub-delay")
+  if type(cur_sec_delay) == "number" then
+    state.secondary_sub_delay_supported = true
+    state.ref_sub_delay = normalize_delay(cur_sec_delay)
+  end
+
   state.menu_draft = {
     tracks = tracks,
     language_id = lang_id,
@@ -2943,11 +3131,22 @@ local function init_menu_draft()
     ref_track_touched = false,
     ref_track_auto = ref_track_auto,
     ref_mode = state.ref_mode,
+    sub_delay = state.sub_delay or 0,
+    ref_sub_delay = state.ref_sub_delay or 0,
     auto_translate = state.auto_translate_override,
   }
-  state.menu_cursor = state.active and 6 or (#tracks > 0 and 6 or 1)
   state.menu_confirm_resync = false
   build_menu_rows()
+  local default_row_id = state.active and "apply_display" or (#tracks > 0 and "start_sync" or nil)
+  state.menu_cursor = 1
+  if default_row_id then
+    for i = 1, #state.menu_rows do
+      if state.menu_rows[i].id == default_row_id then
+        state.menu_cursor = i
+        break
+      end
+    end
+  end
 end
 
 function menu.open()
@@ -3021,7 +3220,7 @@ function menu.open()
             state.menu_draft.ref_track_auto = (default_ref ~= nil)
           end
         end
-        build_menu_rows()
+        build_menu_rows(true)
         render_all()
       end
     end)
@@ -3218,11 +3417,14 @@ local function render_main_subtitles()
   local max_width = state.res_x * (tonumber(opts.max_line_width_ratio) or 0.84)
 
   local pos = mp.get_property_native("time-pos")
+  if type(pos) ~= "number" then
+    pos = state.last_known_pos
+  end
   local active_ref_lines = {}
   local show_ref = (state.ref_mode == "always")
     or (state.ref_mode == "peek" and (state.hover_in_sub_zone or state.popup ~= nil or state.drag ~= nil or mp.get_property_native("pause")))
   if show_ref and #state.ref_cues > 0 and type(pos) == "number" then
-    local ref_indices = find_cues_at_time(state.ref_cues, pos)
+    local ref_indices = find_cues_at_time(state.ref_cues, pos - (state.ref_sub_delay or 0))
     if #ref_indices > 0 then
       local combined_ref = {}
       for i = 1, #ref_indices do
@@ -3748,8 +3950,8 @@ local function render_menu()
   end
 
   local footer_txt = opts.hide_osc_during_session
-    and "Hover/Arrows: move   |   Click/Wheel: change   |   Esc: close   |   Del: seekbar"
-    or "Hover/Arrows: move   |   Click/Wheel: change   |   Esc: close"
+    and "Arrows/Hover: move  |  Click/Wheel: change  |  BS: reset delay  |  Esc: close  |  Del: seekbar"
+    or "Arrows/Hover: move  |  Click/Wheel: change  |  BS: reset delay  |  Esc: close"
   events[#events + 1] = string.format(
     "{\\an7\\pos(%d,%d)\\q2\\fn%s\\fs18\\bord0\\shad0\\1c&H9696A2&}%s",
     cx, cy + 8, opts.font_name, footer_txt
@@ -3969,6 +4171,23 @@ local function on_mouse_left(ev, shift_held)
   end
 end
 
+local function reset_modal_delay_field(field_id)
+  if state.menu_busy or not state.menu_draft then return end
+  local d = state.menu_draft
+  if field_id == "sub_delay" then
+    d.sub_delay = 0
+  elseif field_id == "ref_sub_delay" and d.ref_track_id ~= nil then
+    d.ref_sub_delay = 0
+    d.ref_track_touched = true
+    d.ref_track_auto = false
+  else
+    return
+  end
+  state.menu_confirm_resync = false
+  build_menu_rows()
+  render_all()
+end
+
 local MODAL_BINDINGS = {
   { "ESC", "lr-modal-esc", function() menu.close() end },
   { "ENTER", "lr-modal-enter", function() activate_menu_row(state.menu_cursor) end },
@@ -4012,11 +4231,38 @@ local MODAL_BINDINGS = {
     end },
   { "MBTN_LEFT", "lr-modal-click", function() on_mouse_click(false) end },
   { "MBTN_LEFT_DBL", "lr-modal-dblclick", function() on_mouse_click(false) end },
+  { "BS", "lr-modal-bs", function()
+      if state.menu_busy or not state.menu_draft then return end
+      local row = state.menu_rows[state.menu_cursor]
+      if row and (row.id == "sub_delay" or row.id == "ref_sub_delay") then
+        reset_modal_delay_field(row.id)
+      end
+    end },
+  { "z", "lr-modal-sub-delay-down", function() cycle_draft_field("sub_delay", -1) end, { repeatable = true } },
+  { "Z", "lr-modal-sub-delay-up", function() cycle_draft_field("sub_delay", 1) end, { repeatable = true } },
+  { "Ctrl+z", "lr-modal-sub-delay-reset", function() reset_modal_delay_field("sub_delay") end },
+  { "Alt+z", "lr-modal-ref-delay-down", function()
+      if state.menu_draft and state.menu_draft.ref_track_id ~= nil then
+        cycle_draft_field("ref_sub_delay", -1)
+      end
+    end, { repeatable = true } },
+  { "Alt+Z", "lr-modal-ref-delay-up", function()
+      if state.menu_draft and state.menu_draft.ref_track_id ~= nil then
+        cycle_draft_field("ref_sub_delay", 1)
+      end
+    end, { repeatable = true } },
+  { "Ctrl+Alt+z", "lr-modal-ref-delay-reset", function() reset_modal_delay_field("ref_sub_delay") end },
 }
 
 local SESSION_BINDINGS = {
   { "v", "lr-session-ref-mode", cycle_ref_mode },
   { "a", "lr-session-cue-pause", toggle_pause_at_cue_end },
+  { "z", "lr-session-sub-delay-down", function() adjust_study_sub_delay(-get_sub_delay_step()) end, { repeatable = true } },
+  { "Z", "lr-session-sub-delay-up", function() adjust_study_sub_delay(get_sub_delay_step()) end, { repeatable = true } },
+  { "Ctrl+z", "lr-session-sub-delay-reset", reset_study_sub_delay },
+  { "Alt+z", "lr-session-ref-delay-down", function() adjust_ref_sub_delay(-get_sub_delay_step()) end, { repeatable = true } },
+  { "Alt+Z", "lr-session-ref-delay-up", function() adjust_ref_sub_delay(get_sub_delay_step()) end, { repeatable = true } },
+  { "Ctrl+Alt+z", "lr-session-ref-delay-reset", reset_ref_sub_delay },
 }
 
 local CUE_SEEK_LEFT_BINDINGS = {
@@ -4310,20 +4556,27 @@ end
 ---------------------------------------------------------------------------
 -- Playback time-pos, pause, end-file, shutdown observers
 ---------------------------------------------------------------------------
-local function on_time_pos(_, pos)
-  if not state.active then return end
-  if type(pos) ~= "number" then return end
+sync_cues_for_pos = function(pos, allow_cue_end_pause, force_render)
+  if not state.active then return false end
+  if type(pos) ~= "number" then
+    pos = mp.get_property_native("time-pos")
+  end
+  if type(pos) ~= "number" then
+    pos = state.last_known_pos
+  end
+  if type(pos) ~= "number" then return false end
   if pos >= 0 then
     state.last_known_pos = pos
   end
-  if state.live_fallback then return end
+  if state.live_fallback then return false end
 
-  local matches = find_cues_at_time(state.cues, pos)
+  local study_t = pos - (state.sub_delay or 0)
+  local matches = find_cues_at_time(state.cues, study_t)
   local new_idx = #matches > 0 and matches[#matches] or nil
 
-  if state.pause_at_cue_end and new_idx and state.cue_end_paused_idx ~= new_idx then
+  if allow_cue_end_pause and state.pause_at_cue_end and new_idx and state.cue_end_paused_idx ~= new_idx then
     local c = state.cues[new_idx]
-    if c and pos >= (c.endSeconds - 0.05) and not mp.get_property_native("pause") then
+    if c and study_t >= (c.endSeconds - 0.05) and not mp.get_property_native("pause") then
       state.cue_end_paused_idx = new_idx
       mp.set_property_native("pause", true)
     end
@@ -4331,15 +4584,17 @@ local function on_time_pos(_, pos)
 
   local ref_key = ""
   if state.ref_mode ~= "hidden" and #state.ref_cues > 0 then
-    local ref_matches = find_cues_at_time(state.ref_cues, pos)
+    local ref_t = pos - (state.ref_sub_delay or 0)
+    local ref_matches = find_cues_at_time(state.ref_cues, ref_t)
     if #ref_matches > 0 then
       ref_key = table.concat(ref_matches, ",")
     end
   end
 
   local cue_changed = (new_idx ~= state.current_cue_idx)
+  local ref_changed = (ref_key ~= state.current_ref_key)
   local had_hover = (state.hover_tok_idx ~= nil or state.hover_in_sub_zone or state.drag ~= nil)
-  if cue_changed or ref_key ~= state.current_ref_key then
+  if cue_changed or ref_changed or force_render then
     if cue_changed then
       state.current_cue_idx = new_idx
       state.cue_end_paused_idx = nil
@@ -4355,10 +4610,21 @@ local function on_time_pos(_, pos)
     if hover_changed or (cue_changed and had_hover) then
       update_keybindings()
       render_all()
-    elseif cue_changed and not state.popup then
+    elseif force_render then
+      render_popup()
+      render_menu()
+    elseif (cue_changed and not state.popup) or (ref_changed and (state.popup ~= nil or state.hover_tok_idx ~= nil)) then
       render_popup()
     end
+    return true
   end
+  return false
+end
+
+local function on_time_pos(_, pos)
+  if not state.active then return end
+  if type(pos) ~= "number" then return end
+  sync_cues_for_pos(pos, true, false)
 end
 
 local function on_pause_change(_, paused)
@@ -4413,6 +4679,48 @@ local function on_live_sub_text(_, val)
   end
 end
 
+local function on_sub_delay_change(_, val)
+  local cur = mp.get_property_number("sub-delay")
+  if type(cur) ~= "number" then
+    cur = val
+  end
+  if type(cur) ~= "number" then return end
+  local norm = normalize_delay(cur)
+  if math.abs(norm - (state.sub_delay or 0)) < 0.0005 then return end
+  state.sub_delay = norm
+  if state.active then
+    clear_cue_seek_chain()
+    sync_cues_for_pos(nil, false, false)
+    if not state.menu_open then
+      show_toast(format_delay_toast("Sub delay", norm), 1.8)
+    end
+  end
+end
+
+local function on_secondary_sub_delay_change(_, val)
+  local cur = mp.get_property_number("secondary-sub-delay")
+  if type(cur) ~= "number" then
+    cur = val
+  end
+  if type(cur) ~= "number" then return end
+  state.secondary_sub_delay_supported = true
+  local norm = normalize_delay(cur)
+  if math.abs(norm - (state.ref_sub_delay or 0)) < 0.0005 then return end
+  state.ref_sub_delay = norm
+  if state.active then
+    sync_cues_for_pos(nil, false, false)
+    if not state.menu_open then
+      local hint = ""
+      if #state.ref_cues == 0 then
+        hint = " (select Reference Sub Track in Ctrl+l)"
+      elseif state.ref_mode == "hidden" then
+        hint = " (hidden; press v)"
+      end
+      show_toast(format_delay_toast("Ref sub delay", norm, hint), 2.0)
+    end
+  end
+end
+
 ---------------------------------------------------------------------------
 -- Registration (NO observers on sid / secondary-sid / track-list / file-loaded)
 ---------------------------------------------------------------------------
@@ -4441,6 +4749,8 @@ mp.observe_property("mouse-pos", "native", on_mouse_pos)
 mp.observe_property("time-pos", "number", on_time_pos)
 mp.observe_property("pause", "bool", on_pause_change)
 mp.observe_property("sub-text", "string", on_live_sub_text)
+mp.observe_property("sub-delay", "number", on_sub_delay_change)
+mp.observe_property("secondary-sub-delay", "number", on_secondary_sub_delay_change)
 
 mp.register_event("end-file", function(ev)
   state.sync_seq = state.sync_seq + 1
@@ -4451,6 +4761,9 @@ mp.register_event("end-file", function(ev)
   if state.active then
     local is_quit = (type(ev) == "table" and ev.reason == "quit")
     stop_session(nil, is_quit)
+  end
+  if not state.secondary_sub_delay_supported then
+    state.ref_sub_delay = 0
   end
 end)
 

@@ -60,3 +60,6 @@ cue_seek_max_gap_seconds=20
 
 # Days to cache extracted embedded subtitle tracks on disk so restarts skip ffmpeg (0 = disable cache).
 sub_cache_days=90
+
+# Subtitle delay adjustment step in seconds (z/Z for study subs, Alt+z/Alt+Z for reference subs, Ctrl+z / Ctrl+Alt+z or BS in Ctrl+l menu to reset).
+sub_delay_step=0.1

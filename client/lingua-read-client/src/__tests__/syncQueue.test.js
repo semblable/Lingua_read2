@@ -605,4 +605,22 @@ describe('syncQueue', () => {
       }
     }
   });
+
+  test('drain drops card_suspended 409 review ops without blocking subsequent queued work', async () => {
+    await clearAll();
+    await enqueue({ type: 'srsReview', payload: { cardId: 101, grade: 2, clientEventId: 'evt-suspended' } });
+    await enqueue({ type: 'srsReview', payload: { cardId: 102, grade: 3, clientEventId: 'evt-valid' } });
+
+    const handlers = fullHandlers({
+      srsReview: vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError('This card is suspended.', 409, { code: 'card_suspended' }))
+        .mockResolvedValueOnce({ queued: false }),
+    });
+
+    const result = await drain(handlers);
+    expect(result).toEqual({ attempted: 2, succeeded: 1, failed: 1 });
+    expect(handlers.srsReview).toHaveBeenCalledTimes(2);
+    expect(await pending()).toBe(0);
+  });
 });

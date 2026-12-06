@@ -1,7 +1,8 @@
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { BrowserRouter } from 'react-router-dom';
+import { MemoryRouter, BrowserRouter } from 'react-router-dom';
 import SrsReview from '../pages/SrsReview';
+import { ApiError } from '../utils/api/client';
 import {
   getAllLanguages,
   getSrsStats,
@@ -2150,6 +2151,56 @@ describe('SrsReview', () => {
       expect(await screen.findByText(/grande\./)).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Undo/i })).not.toBeInTheDocument();
       expect(screen.getByTestId('cloze-input')).toHaveValue('');
+    });
+
+    it('links Browse cards from review setup, validates ?languageId= while preserving ?limit=, and skips card_suspended 409', async () => {
+      render(
+        <SettingsContext.Provider
+          value={{ settings: mockSettings, updateSetting: vi.fn(), loadingSettings: false }}
+        >
+          <MemoryRouter initialEntries={['/srs?languageId=2&limit=25']}>
+            <SrsReview />
+          </MemoryRouter>
+        </SettingsContext.Provider>
+      );
+
+      await waitFor(() => expect(getAllLanguages).toHaveBeenCalled());
+      expect(screen.getByLabelText('Language')).toHaveValue('2');
+      expect(screen.getByLabelText('Session size')).toHaveValue('25');
+      expect(screen.getByRole('link', { name: 'Browse cards' })).toHaveAttribute('href', '/srs/decks/2');
+    });
+
+    it('falls back to saved language when ?languageId= is invalid while keeping ?limit= and skips suspended review 409', async () => {
+      mockLocalStorage.setItem('srsSelectedLanguage', '1');
+      getSrsDueCards.mockResolvedValue([mockCards[0], mockCards[1]]);
+      submitSrsReview
+        .mockRejectedValueOnce(new ApiError('This card is suspended.', 409, { code: 'card_suspended' }))
+        .mockRejectedValueOnce(new ApiError('This card is buried.', 409, { code: 'card_buried' }));
+
+      render(
+        <SettingsContext.Provider
+          value={{ settings: mockSettings, updateSetting: vi.fn(), loadingSettings: false }}
+        >
+          <MemoryRouter initialEntries={['/srs?languageId=999&limit=25']}>
+            <SrsReview />
+          </MemoryRouter>
+        </SettingsContext.Provider>
+      );
+
+      await waitFor(() => expect(screen.getByLabelText('Language')).toHaveValue('1'));
+      expect(screen.getByLabelText('Session size')).toHaveValue('25');
+
+      fireEvent.click(await screen.findByRole('button', { name: /Start Review/i }));
+      await screen.findByText('gato');
+      fireEvent.click(screen.getByText(/Click or press/));
+      fireEvent.click(await screen.findByRole('button', { name: /^Good/ }));
+
+      expect(await screen.findByText(/"gato" was suspended in another session and skipped\./)).toBeInTheDocument();
+      expect(await screen.findByText('perro')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText(/Click or press/));
+      fireEvent.click(await screen.findByRole('button', { name: /^Good/ }));
+      expect(await screen.findByText(/"perro" was buried in another session and skipped\./)).toBeInTheDocument();
     });
   });
 });

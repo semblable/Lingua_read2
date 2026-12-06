@@ -10,6 +10,8 @@ local mp = require("mp")
 local msg = require("mp.msg")
 local utils = require("mp.utils")
 local options = require("mp.options")
+local input_ok, input = pcall(require, "mp.input")
+if not input_ok then input = nil end
 
 local unpack_fn = table.unpack or unpack
 local is_windows = package.config:sub(1, 1) == "\\"
@@ -185,8 +187,9 @@ local state = {
   paused_by_hover = false,
   paused_by_menu = false,
 
-  popup = nil, -- { cue_idx, anchor_idx, start_idx, end_idx, term, status, translation, provider, sentence_translation, loading, error, buttons = {} }
+  popup = nil, -- { cue_idx, anchor_idx, start_idx, end_idx, term, status, translation, provider, sentence_translation, loading, appending, error, buttons = {} }
   popup_rect = nil,
+  text_input_active = false,
   drag = nil, -- { cue_idx, anchor_idx, current_idx, start_vx, start_vy, moved }
   token_rects = {},
   sub_zone_rect = nil,
@@ -1708,6 +1711,7 @@ local function reset_active_session_fields()
   state.sub_zone_rect = nil
   state.popup = nil
   state.popup_rect = nil
+  state.text_input_active = false
   state.drag = nil
   state.pause_at_cue_end = false
   state.cue_end_paused_idx = nil
@@ -1833,6 +1837,7 @@ end
 close_popup = function()
   state.popup = nil
   state.popup_rect = nil
+  state.text_input_active = false
   state.drag = nil
   state.hover_button_idx = nil
   if not state.menu_open and not (opts.pause_on_hover and state.hover_in_sub_zone) then
@@ -1840,6 +1845,53 @@ close_popup = function()
   end
   update_keybindings()
   render_all()
+end
+
+local function split_translation_parts(s)
+  local parts = {}
+  local part = {}
+  local depth = 0
+  for i = 1, #s do
+    local ch = s:sub(i, i)
+    if ch == "(" then
+      depth = depth + 1
+      part[#part + 1] = ch
+    elseif ch == ")" and depth > 0 then
+      depth = depth - 1
+      part[#part + 1] = ch
+    elseif depth == 0 and (ch == "," or ch == ";") then
+      parts[#parts + 1] = trim(table.concat(part))
+      part = {}
+    else
+      part[#part + 1] = ch
+    end
+  end
+  parts[#parts + 1] = trim(table.concat(part))
+  return parts
+end
+
+local function append_translation(existing, candidate)
+  local cleaned_existing = trim(existing or ""):gsub("[,;%s]+$", "")
+  local trimmed_candidate = trim(candidate or "")
+  if trimmed_candidate == "" then return nil end
+  if cleaned_existing == "" then return trimmed_candidate end
+
+  local parts = split_translation_parts(utf8x.lower(cleaned_existing))
+  local cand_parts = split_translation_parts(utf8x.lower(trimmed_candidate))
+  for idx = 1, #parts - #cand_parts + 1 do
+    local matched = true
+    for offset = 1, #cand_parts do
+      if parts[idx + offset - 1] ~= cand_parts[offset] then
+        matched = false
+        break
+      end
+    end
+    if matched then
+      return nil
+    end
+  end
+
+  return cleaned_existing .. ", " .. trimmed_candidate
 end
 
 local function fetch_lookup(mode, include_sentence)
@@ -2154,6 +2206,70 @@ local function apply_saved_phrase_to_cues(phrase_term, status, word_id, translat
   end
 end
 
+local function apply_word_save_response(term, gen, data, fallback_status)
+  if state.session_gen ~= gen or type(data) ~= "table" or not data.wordId then
+    return
+  end
+  local cur = state.word_cache[term] or {}
+  cur.wordId = data.wordId
+  local server_status = (type(data.status) == "number" and data.status >= 1) and data.status or nil
+  if server_status then
+    cur.status = server_status
+  elseif cur.status == nil then
+    cur.status = fallback_status
+  end
+  local saved_translation = (type(data.translation) == "string" and data.translation ~= "") and data.translation or nil
+  if saved_translation then
+    cur.translation = saved_translation
+  end
+  state.word_cache[term] = cur
+  local canon = (type(data.term) == "string" and trim(data.term) ~= "") and trim(data.term) or nil
+  if canon then
+    state.manually_graded[canon] = true
+    state.word_cache[canon] = {
+      wordId = cur.wordId,
+      status = cur.status or fallback_status,
+      translation = cur.translation,
+    }
+  end
+  if not state.live_fallback and (saved_translation or (canon and canon ~= term)) then
+    for ci = 1, #state.cues do
+      local toks = state.cues[ci].tokens
+      if toks then
+        for ti = 1, #toks do
+          local tk = toks[ti]
+          if tk.isWord and (tk.term == term or (canon and tk.term == canon)) then
+            if canon then tk.term = canon end
+            tk.wordId = data.wordId
+            if server_status then tk.status = server_status end
+            if saved_translation then tk.translation = saved_translation end
+          end
+        end
+      end
+    end
+  end
+  local popup_changed = false
+  if state.popup and (state.popup.term == term or (canon and state.popup.term == canon)) then
+    state.popup.word_id = data.wordId
+    if server_status then
+      state.popup.status = server_status
+    end
+    if saved_translation then
+      state.popup.translation = saved_translation
+      if not state.popup.provider or state.popup.provider == "" then
+        state.popup.provider = "cached"
+      end
+    end
+    if canon then
+      state.popup.term = canon
+    end
+    popup_changed = true
+  end
+  if popup_changed or saved_translation then
+    render_all()
+  end
+end
+
 local function grade_active_word(new_status)
   local term = nil
   local cue_idx = state.current_cue_idx
@@ -2215,57 +2331,189 @@ local function grade_active_word(new_status)
       show_toast("Failed to save word: " .. tostring(err), 3.5)
       return
     end
-    if state.session_gen == gen and type(data) == "table" and data.wordId then
-      local cur = state.word_cache[term] or {}
-      cur.wordId = data.wordId
-      local saved_translation = (type(data.translation) == "string" and data.translation ~= "") and data.translation or nil
-      if saved_translation then
-        cur.translation = saved_translation
-      end
-      state.word_cache[term] = cur
-      local canon = (type(data.term) == "string" and trim(data.term) ~= "") and trim(data.term) or nil
-      if canon then
-        state.manually_graded[canon] = true
-        state.word_cache[canon] = {
-          wordId = cur.wordId,
-          status = cur.status or data.status or new_status,
-          translation = cur.translation,
-        }
-      end
-      if not state.live_fallback and (saved_translation or (canon and canon ~= term)) then
-        for ci = 1, #state.cues do
-          local toks = state.cues[ci].tokens
-          if toks then
-            for ti = 1, #toks do
-              local tk = toks[ti]
-              if tk.isWord and (tk.term == term or (canon and tk.term == canon)) then
-                if canon then tk.term = canon end
-                tk.wordId = data.wordId
-                if saved_translation then tk.translation = saved_translation end
-              end
-            end
+    apply_word_save_response(term, gen, data, new_status)
+  end)
+end
+
+local function save_term_translation(term, cue_idx, new_translation, provider_label)
+  new_translation = trim(new_translation or "")
+  if not term or term == "" or new_translation == "" then return end
+
+  local cached = state.word_cache[term]
+  local popup_match = state.popup and state.popup.term == term
+  local base_status = (cached and cached.status) or (popup_match and state.popup.status) or 0
+  local status = (base_status >= 1) and base_status or 1
+  local word_id = (cached and cached.wordId) or (popup_match and state.popup.word_id) or nil
+
+  state.manually_graded[term] = true
+  state.word_cache[term] = {
+    wordId = word_id,
+    status = status,
+    translation = new_translation,
+  }
+  if popup_match then
+    state.popup.translation = new_translation
+    state.popup.status = status
+    state.popup.provider = provider_label
+    state.popup.error = nil
+  end
+  apply_saved_phrase_to_cues(term, status, word_id, new_translation)
+  if not state.live_fallback then
+    for ci = 1, #state.cues do
+      local toks = state.cues[ci].tokens
+      if toks then
+        for ti = 1, #toks do
+          local tk = toks[ti]
+          if tk.isWord and tk.term == term then
+            tk.translation = new_translation
           end
         end
-      end
-      local popup_changed = false
-      if state.popup and (state.popup.term == term or (canon and state.popup.term == canon)) then
-        state.popup.word_id = data.wordId
-        if saved_translation then
-          state.popup.translation = saved_translation
-          if not state.popup.provider or state.popup.provider == "" then
-            state.popup.provider = "cached"
-          end
-        end
-        if canon then
-          state.popup.term = canon
-        end
-        popup_changed = true
-      end
-      if popup_changed or saved_translation then
-        render_all()
       end
     end
+  end
+  render_all()
+
+  if not state.text_id then
+    show_toast("Translation kept locally (no synced episode).", 2.5)
+    return
+  end
+
+  local cue = cue_idx and state.cues[cue_idx]
+  local sentence = cue and cue.text:gsub("\r?\n", " ") or ""
+  local payload = {
+    textId = state.text_id,
+    term = term,
+    status = status,
+    translation = new_translation,
+    translationOnly = true,
+    replaceExisting = true,
+    sentence = sentence ~= "" and sentence or nil,
+  }
+
+  local gen = state.session_gen
+  net.request("POST", "/api/words", payload, { playback_only = false }, function(ok, data, _, err)
+    if not ok then
+      show_toast("Failed to save translation: " .. tostring(err), 3.5)
+      return
+    end
+    apply_word_save_response(term, gen, data, status)
   end)
+end
+
+local function fetch_ai_append()
+  if not state.popup or not state.language_id then return end
+  local p = state.popup
+  local cue_idx = p.cue_idx
+  local cue = state.cues[cue_idx]
+  local sentence_ctx = cue and cue.text:gsub("\r?\n", " ") or state.live_sub_text:gsub("\r?\n", " ")
+  local gen = state.session_gen
+  local target_term = p.term
+
+  p.appending = true
+  p.error = nil
+  render_all()
+
+  net.request("POST", "/api/mpv/lookup", {
+    languageId = state.language_id,
+    term = target_term,
+    sentenceContext = sentence_ctx ~= "" and sentence_ctx or nil,
+    mode = "context",
+    includeSentenceTranslation = false,
+  }, { timeout = 30, playback_only = true }, function(ok, data, _, err)
+    if state.session_gen ~= gen then
+      return
+    end
+    local same_popup = state.popup and state.popup.term == target_term
+    if same_popup then
+      state.popup.appending = false
+    end
+    if not ok or type(data) ~= "table" then
+      local err_msg = tostring(err or "Lookup failed")
+      if same_popup then
+        state.popup.error = err_msg
+        render_all()
+      else
+        show_toast("AI translation failed: " .. err_msg, 3.5)
+      end
+      return
+    end
+    local new_trans = trim(type(data.translation) == "string" and data.translation or "")
+    if new_trans == "" then
+      if same_popup then
+        state.popup.error = "No AI translation found."
+        render_all()
+      else
+        show_toast("No AI translation found.", 2.5)
+      end
+      return
+    end
+    local existing = ""
+    if same_popup and type(state.popup.translation) == "string" then
+      existing = state.popup.translation
+    elseif state.word_cache[target_term] and type(state.word_cache[target_term].translation) == "string" then
+      existing = state.word_cache[target_term].translation
+    end
+    local combined = append_translation(existing, new_trans)
+    if not combined then
+      show_toast("AI translation already present.", 2.0)
+      if same_popup then render_all() end
+      return
+    end
+    local prov = (type(data.provider) == "string" and data.provider ~= "") and data.provider or "ai"
+    if prov ~= "ai" then
+      show_toast("AI unavailable — added " .. prov .. " translation.", 3.0)
+    end
+    save_term_translation(target_term, cue_idx, combined, (prov == "ai") and "+ai" or prov)
+  end)
+end
+
+local function edit_translation()
+  if not state.popup then return end
+  if not input then
+    show_toast("Manual edit needs mpv 0.38+ (mp.input).", 3.5)
+    return
+  end
+  local term = state.popup.term
+  local cue_idx = state.popup.cue_idx
+  local current = state.popup.translation or ""
+
+  state.text_input_active = true
+  update_keybindings()
+  if should_pause_on_click() then
+    ensure_script_pause(false)
+  end
+
+  local done = false
+  local function finish()
+    state.text_input_active = false
+    update_keybindings()
+    render_all()
+  end
+
+  input.get({
+    prompt = "Translation (" .. term .. "): ",
+    default_text = current,
+    cursor_position = #current + 1,
+    submit = function(text)
+      if not done then
+        done = true
+        input.terminate()
+        finish()
+        local t = trim(text or "")
+        if t == "" or t == trim(current) then
+          show_toast("Translation unchanged.", 1.5)
+        else
+          save_term_translation(term, cue_idx, t, "edited")
+        end
+      end
+    end,
+    closed = function()
+      if not done then
+        done = true
+        finish()
+      end
+    end,
+  })
 end
 
 local function step_word_status(delta)
@@ -3674,8 +3922,9 @@ local function render_popup()
 
   local trans_str = p.loading and "Translating..."
     or (p.error and ("Error: " .. p.error))
+    or (p.appending and (((p.translation and p.translation ~= "") and (p.translation .. "  + AI…")) or "+ AI…"))
     or ((p.translation and p.translation ~= "") and p.translation)
-    or "(No translation — press e for AI context or 1-5 to save)"
+    or "(No translation — e: AI context, E: + AI, w: edit, 1-5: save)"
 
   local trans_lines = wrap_plain_text(trans_str, trans_fs, inner_w)
   local sent_lines = {}
@@ -3692,6 +3941,8 @@ local function render_popup()
     { label = "Ignore (i)", action = "grade", val = 6 },
     { label = "Sentence (t)", action = "sent" },
     { label = "AI Context (e)", action = "ai" },
+    { label = "+ AI (E)", action = "ai_add" },
+    { label = "Edit (w)", action = "edit" },
     { label = "Replay (r)", action = "replay" },
   }
 
@@ -4115,6 +4366,10 @@ local function try_click_popup_button()
         fetch_lookup("word", true)
       elseif b.action == "ai" then
         fetch_lookup("context", false)
+      elseif b.action == "ai_add" then
+        fetch_ai_append()
+      elseif b.action == "edit" then
+        edit_translation()
       elseif b.action == "replay" then
         replay_current_cue()
       elseif b.action == "close" then
@@ -4420,6 +4675,8 @@ local POPUP_BINDINGS = {
   { "i", "lr-grade-6", function() grade_active_word(6) end },
   { "t", "lr-lookup-sent", function() fetch_lookup("word", true) end },
   { "e", "lr-lookup-ai", function() fetch_lookup("context", false) end },
+  { "E", "lr-lookup-ai-add", fetch_ai_append },
+  { "w", "lr-edit-translation", edit_translation },
   { "r", "lr-replay-cue", replay_current_cue },
   { "ESC", "lr-popup-esc", close_popup },
 }
@@ -4438,8 +4695,9 @@ local function detach_bindings(list)
 end
 
 update_keybindings = function()
+  local typing = state.text_input_active
   local want_modal = state.menu_open
-  local want_session = (not want_modal) and state.active
+  local want_session = (not want_modal) and state.active and not typing
   local want_drag = want_session and (state.drag ~= nil)
   local want_popup = want_session and (not want_drag) and (state.popup ~= nil)
   local want_word_hover = want_session and (not want_drag) and (not want_popup) and (state.hover_tok_idx ~= nil)

@@ -24,14 +24,17 @@ async function downloadAudio(
   onProgress: (received: number, total: number) => void,
 ): Promise<Blob> {
   const response = await fetch(url, { credentials: 'include', cache: 'no-store', signal });
-  if (response.status === 401) handleUnauthorized();
-  const type = response.headers.get('Content-Type') ?? '';
+  if (response.status === 401) {
+    handleUnauthorized();
+    throw new ApiError('Authentication required', 401);
+  }
+  const type = (response.headers.get('Content-Type') ?? '').trim();
   if (response.status !== 200 || response.headers.has('Content-Range') ||
-      !(type.startsWith('audio/') || /^(application\/(octet-stream|ogg)|video\/mp4)\b/i.test(type))) {
+      !/^(audio\/|application\/(octet-stream|ogg)|video\/mp4)\b/i.test(type)) {
     throw new Error('The server did not send a complete audio file.');
   }
 
-  const encoding = response.headers.get('Content-Encoding');
+  const encoding = response.headers.get('Content-Encoding')?.trim().toLowerCase();
   const total = !encoding || encoding === 'identity' ? Number(response.headers.get('Content-Length')) || 0 : 0;
   let received = 0;
   const body = response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -49,26 +52,30 @@ async function downloadAudio(
 export default function DownloadForOfflineButton({ lesson, audioSrc, hasTranscript }: DownloadForOfflineButtonProps) {
   const owner = useAuthStore(state => normalizeAuthUserId(state.user?.id));
   const offlineAccess = useAuthStore(state => state.offlineAccess);
-  const [ready, setReady] = useState(false);
-  const [progress, setProgress] = useState<{ received: number; total: number } | null>(null);
-  const [error, setError] = useState('');
-  const active = useRef<AbortController | null>(null);
   const textId = lesson.textId;
+  const scopeKey = `${owner ?? ''}:${textId}`;
+  const [readyKey, setReadyKey] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ received: number; total: number } | null>(null);
+  const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
+  const ready = Boolean(owner) && readyKey === scopeKey;
+  const error = errorState?.key === scopeKey ? errorState.message : '';
+  const setError = (message: string) => setErrorState(message ? { key: scopeKey, message } : null);
+  const active = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!owner) return;
     let mounted = true;
     const stop = subscribeOfflineEvent('session-ended', () => active.current?.abort());
     getDownloadedLesson(owner, textId).then(
-      saved => { if (mounted && saved) setReady(true); },
-      () => { if (mounted) setError('Download storage is unavailable on this device.'); },
+      saved => { if (mounted) setReadyKey(saved ? scopeKey : null); },
+      () => { if (mounted) setErrorState({ key: scopeKey, message: 'Download storage is unavailable on this device.' }); },
     );
     return () => {
       mounted = false;
       stop();
       active.current?.abort();
     };
-  }, [owner, textId]);
+  }, [owner, scopeKey, textId]);
 
   const begin = async () => {
     if (!owner || active.current) return;
@@ -106,7 +113,7 @@ export default function DownloadForOfflineButton({ lesson, audioSrc, hasTranscri
           ? { position, timestamp: Number.isFinite(timestamp) ? timestamp : 0 }
           : undefined,
       }, signal);
-      setReady(true);
+      setReadyKey(scopeKey);
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof DOMException && error.name === 'QuotaExceededError') {

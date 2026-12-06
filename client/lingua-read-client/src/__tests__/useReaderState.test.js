@@ -137,6 +137,32 @@ describe('useReaderState', () => {
     expect(result.current.displayMode).toBe('audio');
   });
 
+  test('opens an audio lesson without SRT in text mode without flagging subtitles unavailable', async () => {
+    getTextSrt.mockClear();
+    getText.mockResolvedValue({
+      textId: 11,
+      languageId: 5,
+      content: 'Primera frase. Segunda frase.',
+      isAudioLesson: true,
+      audioFilePath: 'media/no-srt.mp3',
+      hasSrtContent: false
+    });
+    getLanguage.mockResolvedValue(null);
+    getSentenceProgress.mockResolvedValue(null);
+
+    const { result } = renderReaderStateHook({ textId: '11' });
+
+    await waitFor(() => {
+      expect(result.current.sentenceProgressLoaded).toBe(true);
+    });
+    expect(result.current.isAudioLesson).toBe(true);
+    expect(result.current.audioSrc).toBe('/media/no-srt.mp3');
+    expect(result.current.displayMode).toBe('text');
+    expect(result.current.subtitlesUnavailable).toBe(false);
+    expect(result.current.srtLines).toEqual([]);
+    expect(getTextSrt).not.toHaveBeenCalled();
+  });
+
   test('after word linking, adds the words the linker created to the language list without replacing it', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

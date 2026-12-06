@@ -8,6 +8,7 @@ import { SettingsContext } from '../contexts/SettingsContext';
 import { SettingsProvider } from '../contexts/SettingsProvider';
 import { notifyOfflineEvent } from '../utils/offline/events';
 import { clearOfflineCaches } from '../utils/offline/cleanup';
+import { useAuthStore } from '../utils/store';
 import { clearLanguageVocabularyCache } from '../utils/readerLanguageVocabularyCache';
 import {
   getBookmarkedSentences,
@@ -5533,5 +5534,67 @@ describe('TextDisplay', () => {
         headers: expect.not.objectContaining({ 'If-None-Match': expect.anything() }),
       })
     );
+  });
+
+  test('audio lesson without SRT opens in text mode without subtitle error, keeps player/download, and splits content in sentence mode', async () => {
+    const previousAuthState = useAuthStore.getState();
+    useAuthStore.setState({ isAuthenticated: true, user: { id: 'user-1' }, offlineAccess: false });
+    getTextSrt.mockClear();
+    getText.mockResolvedValueOnce({
+      textId: 1,
+      title: 'Audio without SRT',
+      content: 'First sentence. Second sentence.',
+      languageId: null,
+      languageCode: 'en',
+      isAudioLesson: true,
+      audioFilePath: 'audio_lessons/1.mp3',
+      hasSrtContent: false,
+      words: [],
+      bookId: null,
+    });
+    getSentenceProgress.mockResolvedValueOnce(null);
+
+    try {
+      const settingsValue = {
+        settings: {
+          ...createSettingsValue().settings,
+          sentenceMode: false,
+        },
+        loadingSettings: false,
+        errorSettings: null,
+        updateSetting: vi.fn(),
+        refetchSettings: vi.fn(),
+      };
+      const Wrapper = ({ sentenceMode }) => (
+        <SettingsContext.Provider value={{ ...settingsValue, settings: { ...settingsValue.settings, sentenceMode } }}>
+          <MemoryRouter
+            initialEntries={['/texts/1']}
+            future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+          >
+            <Routes>
+              <Route path="/texts/:textId" element={<TextDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </SettingsContext.Provider>
+      );
+
+      const { rerender } = render(<Wrapper sentenceMode={false} />);
+
+      expect(await screen.findByText('First')).toBeInTheDocument();
+      expect(screen.getByText('Audio Player')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Download for offline' })).toBeInTheDocument();
+      expect(screen.queryByText('The subtitles for this lesson could not be loaded.')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Audio View' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Text View' })).not.toBeInTheDocument();
+      expect(getTextSrt).not.toHaveBeenCalled();
+
+      rerender(<Wrapper sentenceMode />);
+      expect(await screen.findByText('First')).toBeInTheDocument();
+      expect(screen.queryByText('Second')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /^Next$/ }));
+      expect(await screen.findByText('Second')).toBeInTheDocument();
+    } finally {
+      useAuthStore.setState(previousAuthState);
+    }
   });
 });

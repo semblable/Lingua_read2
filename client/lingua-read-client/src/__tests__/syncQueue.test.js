@@ -100,6 +100,26 @@ describe('syncQueue', () => {
     expect(await pending()).toBe(0);
   });
 
+  test('coalescing a newer audioLessonProgress without owner over an older one with owner preserves owner and clears pendingDownloadPositions on drain', async () => {
+    await clearAll();
+    const owner = 'listener';
+    const key = 'audioLessonProgress:lesson:6';
+    const older = { textId: 6, owner, position: 11, clientUpdatedAt: '2026-04-04T00:00:00.000Z' };
+    const newerWithoutOwner = { textId: 6, position: 42, clientUpdatedAt: '2026-04-04T00:02:00.000Z' };
+    rememberDownloadPosition(owner, 6, { textId: 6, position: 42, clientUpdatedAt: '2026-04-04T00:02:00.000Z' });
+    await enqueue({ type: 'audioLessonProgress', payload: older }, key);
+    await enqueue({ type: 'audioLessonProgress', payload: newerWithoutOwner }, key);
+
+    const audioLessonProgress = vi.fn().mockResolvedValue(undefined);
+    await drain(fullHandlers({ audioLessonProgress }));
+    expect(audioLessonProgress).toHaveBeenCalledOnce();
+    expect(audioLessonProgress).toHaveBeenCalledWith(expect.objectContaining({
+      payload: { ...newerWithoutOwner, owner },
+    }));
+    expect(pendingDownloadPositions(owner)).toEqual([]);
+    expect(await pending()).toBe(0);
+  });
+
   test('keeps a conflicting vocabulary draft across database reopen and only retries it on request', async () => {
     await clearAll();
     const editAt = '2026-11-19T09:00:00.000Z';

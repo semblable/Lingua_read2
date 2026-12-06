@@ -4,7 +4,7 @@ import { clearCachedSentenceProgress } from '../sentenceProgress';
 import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 import { notifyOfflineEvent } from './events';
 import storage, { forgetOfflineAccount, LAST_AUTH_USER_KEY } from '../storage';
-import { clearDownloadedLessons } from './audioLessons';
+import { clearAllDownloadedLessons, clearDownloadedLessons } from './audioLessons';
 
 export { LAST_AUTH_USER_KEY };
 
@@ -51,7 +51,7 @@ export async function clearOfflineState(owner = storage.getItem(LAST_AUTH_USER_K
   } catch { /* Best effort. */ }
   await Promise.all([
     clearOfflineCaches(),
-    owner ? clearDownloadedLessons(owner).catch(() => undefined) : undefined,
+    (owner ? clearDownloadedLessons(owner) : clearAllDownloadedLessons()).catch(() => undefined),
     clearAll().catch(() => {
       /* swallow — best effort */
     }),

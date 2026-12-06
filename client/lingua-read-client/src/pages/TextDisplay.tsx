@@ -339,6 +339,8 @@ const TextDisplay = () => {
     autoTranslateTextIdRef
   });
 
+  const hasAudioTranscript = isAudioLesson && !!text?.hasSrtContent;
+
   const readingUiMode = isAudioLesson
     ? 'classic'
     : (globalSettings.readingUiMode === 'modern' ? 'modern' : 'classic');
@@ -368,7 +370,7 @@ const TextDisplay = () => {
   // updates) within the same load — only the first ready frame fires a scroll.
   const scrolledForTextIdRef = useRef<string | number | null>(null);
   useEffect(() => {
-    if (loading || !text || !textId || !bookmarksReady || isSentenceMode || (isAudioLesson && displayMode === 'audio')) return;
+    if (loading || !text || !textId || !bookmarksReady || isSentenceMode || (hasAudioTranscript && displayMode === 'audio')) return;
     if (scrolledForTextIdRef.current === textId) return;
     const container = textContentRef.current;
     if (!container) return;
@@ -384,7 +386,7 @@ const TextDisplay = () => {
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [loading, text, textId, bookmarksReady, lastBookmarkedIndex, isSentenceMode, isAudioLesson, displayMode]);
+  }, [loading, text, textId, bookmarksReady, lastBookmarkedIndex, isSentenceMode, hasAudioTranscript, displayMode]);
 
   const applyTranslationToDisplayedWord = useCallback(
     (term: string, translationText: string) => {
@@ -498,7 +500,7 @@ const TextDisplay = () => {
       if (currentNode.nodeType === Node.ELEMENT_NODE) {
         const element = currentNode as HTMLElement;
         if (element.classList?.contains('sentence')) {
-          if (isAudioLesson) return;
+          if (hasAudioTranscript) return;
           const sentenceIndex = Number(element.getAttribute('data-sentence-index'));
           if (Number.isInteger(sentenceIndex) && sentenceIndex >= 0) {
             setCurrentSegmentIndex(sentenceIndex);
@@ -521,7 +523,7 @@ const TextDisplay = () => {
       }
       currentNode = currentNode.parentNode;
     }
-  }, [isAudioLesson, srtLines]);
+  }, [hasAudioTranscript, srtLines]);
 
   /** Max chars sent as sentenceContext to avoid huge payloads; backend may also limit. */
   const MAX_AI_CONTEXT_CHARS = 100000;
@@ -1689,7 +1691,7 @@ const TextDisplay = () => {
   // (type: 'sentence' | 'title') carry mediaBlocks. Render code narrows on
   // `seg.type === 'audio'`.
   const sentenceSegments = useMemo<SentenceSegment[]>(() => {
-    if (isAudioLesson) {
+    if (hasAudioTranscript) {
       return srtLines.map((line, index) => ({
         index,
         text: line.text,
@@ -1706,7 +1708,7 @@ const TextDisplay = () => {
       languageConfig,
       text?.languageCode
     );
-  }, [isAudioLesson, srtLines, text?.content, text?.structuredContent, languageConfig, text?.languageCode]);
+  }, [hasAudioTranscript, srtLines, text?.content, text?.structuredContent, languageConfig, text?.languageCode]);
 
   const currentSentenceSegment = sentenceSegments[currentSegmentIndex] || null;
   const sentenceCreditRevision = isAudioLesson ? null : text?.studyRevision;
@@ -2040,7 +2042,7 @@ const TextDisplay = () => {
   ]);
 
   useEffect(() => {
-    if (!sentenceProgressLoaded || (isAudioLesson && !sentenceSegments.length)) {
+    if (!sentenceProgressLoaded || (hasAudioTranscript && !sentenceSegments.length)) {
       return;
     }
 
@@ -2049,7 +2051,7 @@ const TextDisplay = () => {
       if (sentenceReads.restored?.index === currentSegmentIndex) sentenceReads.restored.index = lastIndex;
       setCurrentSegmentIndex(lastIndex);
     }
-  }, [currentSegmentIndex, isAudioLesson, sentenceProgressLoaded, sentenceReads, sentenceSegments]);
+  }, [currentSegmentIndex, hasAudioTranscript, sentenceProgressLoaded, sentenceReads, sentenceSegments]);
 
   useEffect(() => {
     if (!sentenceSourceReady || error || !isSentenceMode || !text?.textId
@@ -2753,7 +2755,7 @@ const TextDisplay = () => {
 
   // --- Rendering Logic ---
   // --- Loading/Error/NotFound States ---
-  const waitingForSubtitles = isAudioLesson && !srtLines.length && (isSentenceMode || displayMode === 'audio');
+  const waitingForSubtitles = hasAudioTranscript && !srtLines.length && (isSentenceMode || displayMode === 'audio');
   if (loading || (text && isSentenceMode && !error && !sentenceSourceReady && !waitingForSubtitles)) { return <Container className="py-5 text-center"><Spinner animation="border" role="status"><span className="visually-hidden">Loading text</span></Spinner></Container>; }
   if (error) { return <Container className="py-5"><Alert variant="danger">{error}<Button onClick={() => navigate(-1)}>Back</Button></Alert></Container>; }
   if (!text) { return <Container className="py-5"><Alert variant="warning">Text not found<Button onClick={() => navigate(libraryPath())}>Back</Button></Alert></Container>; }
@@ -2776,7 +2778,7 @@ const TextDisplay = () => {
 
   const primaryControls = (
     <PrimaryControls
-      isAudioLesson={isAudioLesson}
+      isAudioLesson={hasAudioTranscript}
       displayMode={displayMode}
       setDisplayMode={setDisplayMode}
       isSentenceMode={isSentenceMode}
@@ -2789,7 +2791,7 @@ const TextDisplay = () => {
   const secondaryControls = (
     <SecondaryControls
       isMobile={isMobile}
-      isAudioTranscript={isAudioLesson && displayMode === 'audio' && !isSentenceMode}
+      isAudioTranscript={hasAudioTranscript && displayMode === 'audio' && !isSentenceMode}
       isSentenceMode={isSentenceMode}
       readingPaneWidthLimit={readingPaneWidthLimit}
       globalSettings={globalSettings}
@@ -3071,7 +3073,7 @@ const TextDisplay = () => {
                     setSentenceTtsEnabled={setSentenceTtsEnabled}
                     sentenceTtsRate={sentenceTtsRate}
                     setSentenceTtsRate={setSentenceTtsRate}
-                    isAudioLesson={isAudioLesson}
+                    isAudioLesson={hasAudioTranscript}
                     sentenceAudioRepeats={sentenceAudioRepeats}
                     setSentenceAudioRepeats={setSentenceAudioRepeats}
                     onShowTranslation={handleSegmentTranslationToggle}
@@ -3086,7 +3088,7 @@ const TextDisplay = () => {
                     rightToLeft={languageConfig?.rightToLeft}
                     translationLanguageCode={translationTargetLanguageCode}
                   />
-                ) : isAudioLesson && displayMode === 'audio' ? (
+                ) : hasAudioTranscript && displayMode === 'audio' ? (
                   <AudioTranscriptView
                     isMobile={isMobile}
                     srtLines={srtLines}

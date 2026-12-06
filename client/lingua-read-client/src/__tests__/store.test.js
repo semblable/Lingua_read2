@@ -290,4 +290,25 @@ describe('useAuthStore', () => {
     expect(clearOfflineState).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem(LAST_AUTH_USER_KEY)).toBe('u3');
   });
+
+  test('login waits for an in-flight logout and a failed logout does not clobber logoutWarning after a newer login', async () => {
+    useAuthStore.setState({ isAuthenticated: true, user: { id: 'u1' } });
+    let rejectLogout;
+    authLogout.mockImplementationOnce(() => new Promise((_, reject) => { rejectLogout = reject; }));
+    authLogin.mockResolvedValueOnce({ ok: true });
+    authStatus.mockResolvedValueOnce({ authenticated: true, needsSetup: false, user: { id: 'u1' } });
+
+    const logoutPromise = useAuthStore.getState().logout();
+    const loginPromise = useAuthStore.getState().login('secret');
+
+    await Promise.resolve();
+    expect(authLogin).not.toHaveBeenCalled();
+
+    rejectLogout(new Error('Network error'));
+    await Promise.all([logoutPromise, loginPromise]);
+
+    expect(authLogin).toHaveBeenCalledWith('secret');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().logoutWarning).toBeNull();
+  });
 });

@@ -94,7 +94,12 @@ function DownloadsContent({ owner }: { owner: string }) {
           if (current) setResult({ lessons: lessons.sort((a, b) => b.savedAt - a.savedAt) });
           return;
         }
-        const lesson = await getDownloadedLesson(owner, Number(textId));
+        const parsedId = Number(textId);
+        if (!Number.isSafeInteger(parsedId) || parsedId <= 0) {
+          setResult({ lessons: [], error: 'This lesson is unavailable in your downloads.' });
+          return;
+        }
+        const lesson = await getDownloadedLesson(owner, parsedId);
         if (!current) return;
         if (!lesson) {
           setResult({ lessons: [], error: 'This lesson is unavailable in your downloads.' });

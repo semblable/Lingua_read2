@@ -1,11 +1,12 @@
 import 'fake-indexeddb/auto';
 import React from 'react';
 import '@testing-library/jest-dom';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import App from '../App';
 import { useAuthStore } from '../utils/store';
 import { authStatus, getUserSettings, getRecentTexts, getLibraryContents } from '../utils/api';
+import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, forgetOfflineAccount, rememberOfflineAccount } from '../utils/storage';
 
 vi.mock('../utils/api', () => ({
   authStatus: vi.fn(),
@@ -40,13 +41,29 @@ vi.mock('../utils/offline/registerServiceWorker', () => ({
   registerServiceWorker: registerServiceWorkerMock,
 }));
 
+vi.mock('../pages/TextDisplay', () => ({
+  default: () => <div data-testid="reader-view">Reader</div>,
+}));
+
 describe('App', () => {
   beforeEach(() => {
-    useAuthStore.setState({ isAuthenticated: false, user: null, isLoading: true, needsSetup: false });
+    localStorage.clear();
+    useAuthStore.setState({
+      isAuthenticated: false,
+      user: null,
+      isLoading: true,
+      needsSetup: false,
+      offlineAccess: false,
+    });
     authStatus.mockReset();
     getUserSettings.mockReset();
     getRecentTexts.mockReset();
     registerServiceWorkerMock.mockClear();
+  });
+
+  afterEach(() => {
+    window.history.pushState({}, '', '/');
+    localStorage.clear();
   });
 
   test('renders loading then navigation after auth check', async () => {
@@ -109,5 +126,68 @@ describe('App', () => {
 
     await waitFor(() => expect(getLibraryContents).toHaveBeenCalledWith(null));
     expect(await screen.findByText('Your library is empty')).toBeInTheDocument();
+  });
+
+  test('cross-tab removal of OFFLINE_ACCOUNT_KEY on /texts/123 triggers in-place re-auth without unmounting the reader, while SIGNED_OUT_KEY and offlineAccess lock immediately', async () => {
+    window.history.pushState({}, '', '/texts/123');
+    authStatus.mockResolvedValue({
+      authenticated: true,
+      needsSetup: false,
+      user: { id: 'user-1', email: 'user@example.com' }
+    });
+    getUserSettings.mockResolvedValue({});
+
+    const authRequiredListener = vi.fn();
+    window.addEventListener('lingua-read:offline-events:auth-required', authRequiredListener);
+    try {
+      render(
+        <MemoryRouter initialEntries={['/texts/123']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <App />
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByTestId('reader-view')).toBeInTheDocument();
+
+      await act(async () => {
+        forgetOfflineAccount();
+        window.dispatchEvent(new StorageEvent('storage', { key: OFFLINE_ACCOUNT_KEY, newValue: null }));
+      });
+
+      expect(authRequiredListener).toHaveBeenCalledTimes(1);
+      expect(useAuthStore.getState().isAuthenticated).toBe(true);
+      expect(screen.getByTestId('reader-view')).toBeInTheDocument();
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      // When offlineAccess is true, cross-tab OFFLINE_ACCOUNT_KEY removal still locks immediately.
+      await act(async () => {
+        rememberOfflineAccount('user-1', false);
+        useAuthStore.setState({ offlineAccess: true, isAuthenticated: true, user: { id: 'user-1' } });
+        forgetOfflineAccount();
+        window.dispatchEvent(new StorageEvent('storage', { key: OFFLINE_ACCOUNT_KEY, newValue: null }));
+      });
+
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      await waitFor(() => expect(screen.queryByTestId('reader-view')).not.toBeInTheDocument());
+
+      // Re-mount online on /texts/123 and verify SIGNED_OUT_KEY = '1' still locks immediately.
+      authStatus.mockResolvedValue({
+        authenticated: true,
+        needsSetup: false,
+        user: { id: 'user-1', email: 'user@example.com' }
+      });
+      await act(async () => {
+        await useAuthStore.getState().checkAuth();
+      });
+      expect(await screen.findByTestId('reader-view')).toBeInTheDocument();
+
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_KEY, newValue: '1' }));
+      });
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      await waitFor(() => expect(screen.queryByTestId('reader-view')).not.toBeInTheDocument());
+    } finally {
+      window.removeEventListener('lingua-read:offline-events:auth-required', authRequiredListener);
+      window.history.pushState({}, '', '/');
+    }
   });
 });

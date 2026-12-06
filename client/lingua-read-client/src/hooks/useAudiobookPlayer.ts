@@ -137,7 +137,12 @@ export const useAudiobookPlayer = ({
   const autoAdvanceRef = useRef(autoAdvanceTracks ?? true);
   const pendingAutoAdvanceRef = useRef(false);
   const needsReloadRef = useRef(false);
-  const lastRecoveryRef = useRef<{ position: number } | null>(null);
+  const lastRecoveryRef = useRef<{ position: number; fromOnline: boolean } | null>(null);
+  const stallTimerRef = useRef<number | undefined>(undefined);
+  const clearStallTimer = useCallback(() => {
+    window.clearTimeout(stallTimerRef.current);
+    stallTimerRef.current = undefined;
+  }, []);
   const playRequestRef = useRef(0);
 
   useEffect(() => {
@@ -549,10 +554,10 @@ export const useAudiobookPlayer = ({
     syncPlaybackState(false);
   }, [suspendListening, resetSegmentPlayback, syncPlaybackState]);
 
-  const reloadPlayback = useCallback((audio: HTMLAudioElement) => {
+  const reloadPlayback = useCallback((audio: HTMLAudioElement, options: { fromOnline?: boolean } = {}) => {
     const pendingSeek = initialSeekRef.current;
     const position = pendingSeek?.trackIndex === currentTrackIndex ? pendingSeek.position : audio.currentTime;
-    const recovery = { position };
+    const recovery = { position, fromOnline: Boolean(options.fromOnline) };
     lastRecoveryRef.current = recovery;
     needsReloadRef.current = false;
     suspendListening();
@@ -605,12 +610,6 @@ export const useAudiobookPlayer = ({
     if (!audio) return;
 
     const tracker = listeningTrackerRef.current;
-    let stallTimer: number | undefined;
-
-    const clearStallTimer = () => {
-      window.clearTimeout(stallTimer);
-      stallTimer = undefined;
-    };
     const isStalled = () => !audio.paused && (audio.seeking || audio.readyState < audio.HAVE_FUTURE_DATA);
     const canRecover = () => getAudioPlaybackIntent(audio) && !audio.ended && navigator.onLine !== false;
     const recoverStall = () => {
@@ -624,10 +623,12 @@ export const useAudiobookPlayer = ({
       }
     };
     const onOnline = () => {
-      if (!canRecover() || lastRecoveryRef.current) return;
+      if (!canRecover()) return;
+      const recovery = lastRecoveryRef.current;
+      if (recovery && (!needsReloadRef.current || recovery.fromOnline)) return;
       if (needsReloadRef.current || isStalled()) {
         clearStallTimer();
-        reloadPlayback(audio);
+        reloadPlayback(audio, { fromOnline: true });
       }
     };
     const onError = (event: Event) => {
@@ -654,8 +655,8 @@ export const useAudiobookPlayer = ({
       if (needsReloadRef.current) return;
       setIsBuffering(true);
       suspendListening();
-      if (stallTimer === undefined && getAudioPlaybackIntent(audio) && !audio.paused) {
-        stallTimer = window.setTimeout(recoverStall, AUDIO_STALL_TIMEOUT_MS);
+      if (stallTimerRef.current === undefined && getAudioPlaybackIntent(audio) && !audio.paused) {
+        stallTimerRef.current = window.setTimeout(recoverStall, AUDIO_STALL_TIMEOUT_MS);
       }
     };
     const onSeeking = () => {
@@ -752,7 +753,7 @@ export const useAudiobookPlayer = ({
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('playing', onPlaying);
     };
-  }, [audioRef, contentKey, handleLoadedMetadata, handleTimeUpdate, handleEnded, handleError, resetSegmentPlayback, syncPlaybackState, suspendListening, flushListeningActivityRef, listeningTrackerRef, playbackStartedContentKeyRef, segmentPlaybackRef, initialSeekRef, markPlaybackFailed, reloadPlayback]);
+  }, [audioRef, clearStallTimer, contentKey, handleLoadedMetadata, handleTimeUpdate, handleEnded, handleError, resetSegmentPlayback, syncPlaybackState, suspendListening, flushListeningActivityRef, listeningTrackerRef, playbackStartedContentKeyRef, segmentPlaybackRef, initialSeekRef, markPlaybackFailed, reloadPlayback]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -852,9 +853,16 @@ export const useAudiobookPlayer = ({
       requestAudioPlay('Play failed', { forceIntent: true });
     } else {
       setAudioPlaybackIntent(audio, false);
+      clearStallTimer();
+      if (audio.paused) {
+        setIsBuffering(false);
+        suspendListening();
+        if (segmentPlaybackRef.current.active) resetSegmentPlayback();
+        syncPlaybackState(false);
+      }
       audio.pause();
     }
-  }, [audioRef, contentKey, reloadPlayback, requestAudioPlay, playbackStartedContentKeyRef]);
+  }, [audioRef, clearStallTimer, contentKey, reloadPlayback, requestAudioPlay, resetSegmentPlayback, playbackStartedContentKeyRef, segmentPlaybackRef, suspendListening, syncPlaybackState]);
 
   const seek = useCallback((time: number) => {
     const audio = audioRef.current;
@@ -862,6 +870,10 @@ export const useAudiobookPlayer = ({
 
     const d = (audio.duration && !isNaN(audio.duration) && audio.duration !== Infinity) ? audio.duration : duration;
     if (!d) return;
+
+    if (!needsReloadRef.current && !audio.error) {
+      lastRecoveryRef.current = null;
+    }
 
     const newTime = Math.max(0, Math.min(time, d));
     if (segmentPlaybackRef.current.active) {

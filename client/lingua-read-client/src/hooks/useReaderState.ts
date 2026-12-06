@@ -259,11 +259,16 @@ export const useReaderState = ({
             setSrtLines(usable ? lines : []);
             setSubtitlesUnavailable(!usable);
           };
-          retrySubtitlesRef.current = loadSubtitles;
-          if (data.hasSrtContent) srtPromise = loadSubtitles();
-          else setSubtitlesUnavailable(true);
-
-          if (displayModeRef.current !== 'audio') setDisplayMode('audio');
+          if (data.hasSrtContent) {
+            retrySubtitlesRef.current = loadSubtitles;
+            srtPromise = loadSubtitles();
+            if (displayModeRef.current !== 'audio') setDisplayMode('audio');
+          } else {
+            retrySubtitlesRef.current = null;
+            setSrtLines([]);
+            setSubtitlesUnavailable(false);
+            if (displayModeRef.current !== 'text') setDisplayMode('text');
+          }
 
           if (data.wordLinkingStatus === 'processing') {
             startWordLinkingPoll();

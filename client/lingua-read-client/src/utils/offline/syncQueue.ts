@@ -214,10 +214,12 @@ export async function enqueue(op: PendingOp, coalesceKey?: string): Promise<Stor
             exampleCapturedAt = merged.exampleCapturedAt;
           }
           if (previous.type === 'audioLessonProgress' && op.type === 'audioLessonProgress' &&
-              (!op.payload.owner || !previous.payload.owner || op.payload.owner === previous.payload.owner) &&
-              Date.parse(previous.payload.clientUpdatedAt) > Date.parse(op.payload.clientUpdatedAt)) {
+              (!op.payload.owner || !previous.payload.owner || op.payload.owner === previous.payload.owner)) {
             const owner = op.payload.owner ?? previous.payload.owner;
-            op = { type: op.type, payload: { ...previous.payload, ...(owner ? { owner } : {}) } };
+            const winner = Date.parse(previous.payload.clientUpdatedAt) > Date.parse(op.payload.clientUpdatedAt)
+              ? previous.payload
+              : op.payload;
+            op = { type: op.type, payload: { ...winner, ...(owner ? { owner } : {}) } };
           }
           cursor.delete();
         }

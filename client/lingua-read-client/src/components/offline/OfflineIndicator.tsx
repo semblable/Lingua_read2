@@ -6,7 +6,15 @@ import { WORD_STATUS_LABELS, type WordStatus } from '../../types/wordStatus';
 import { drain, pending, listWordConflicts, resolveWordConflict, type SyncHandlers, type WordConflict } from '../../utils/offline/syncQueue';
 import { notifyOfflineEvent, offlineSessionRevision, subscribeOfflineEvent } from '../../utils/offline/events';
 import { clearLanguageVocabularyCache } from '../../utils/readerLanguageVocabularyCache';
-import { normalizeAuthUserId, offlineAccountFromStatus, syncAuthenticatedUserScope, useAuthStore } from '../../utils/store';
+import {
+  awaitPendingLogout,
+  beginInPlaceSignIn,
+  isAuthRevisionCurrent,
+  normalizeAuthUserId,
+  offlineAccountFromStatus,
+  syncAuthenticatedUserScope,
+  useAuthStore,
+} from '../../utils/store';
 import { pendingDownloadPositions } from '../../utils/offline/downloadProgress';
 import { updateAudioLessonProgress } from '../../utils/api/audiobook';
 
@@ -155,16 +163,20 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     setLoginError('');
     try {
       const session = offlineSessionRevision();
+      const authRev = beginInPlaceSignIn();
+      await awaitPendingLogout();
+      if (session !== offlineSessionRevision() || !isAuthRevisionCurrent(authRev)) return;
       const token = recoveryToken.trim();
       const response = await (token ? authLogin(password, token) : authLogin(password));
       await ensureLoginSucceeded(response, 'Sign in failed.');
       const status = await authStatus();
-      if (session !== offlineSessionRevision()) return;
+      if (session !== offlineSessionRevision() || !isAuthRevisionCurrent(authRev)) return;
       const nextUserId = normalizeAuthUserId(status?.user?.id);
       if (status?.authenticated !== true || !nextUserId) {
         throw new Error('Sign in failed.');
       }
       const userChanged = await syncAuthenticatedUserScope(nextUserId, useAuthStore.getState().user?.id);
+      if (!isAuthRevisionCurrent(authRev)) return;
       offlineAccountFromStatus(status);
       useAuthStore.setState({
         isAuthenticated: true,

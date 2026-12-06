@@ -83,3 +83,34 @@ test('reports quota errors and never marks the lesson ready', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('not enough space');
   expect(screen.queryByRole('link', { name: 'Available offline' })).not.toBeInTheDocument();
 });
+
+test('accepts uppercase Content-Type: AUDIO/MPEG', async () => {
+  fetch.mockResolvedValue(new Response(new Uint8Array([0, 1, 2, 3]), {
+    status: 200,
+    headers: { 'Content-Type': 'AUDIO/MPEG', 'Content-Length': '4' },
+  }));
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Download for offline' }));
+  expect(await screen.findByRole('link', { name: 'Available offline' })).toHaveAttribute('href', '/downloads/7');
+  expect(saveDownloadedLesson).toHaveBeenCalledTimes(1);
+});
+
+test('resets ready state when textId changes', async () => {
+  getDownloadedLesson.mockImplementation(async (_owner, id) => (
+    id === 7 ? { ...lesson, owner: 'account-a', audio: new Blob(['x']), savedAt: 1 } : undefined
+  ));
+  const { rerender } = render(
+    <MemoryRouter>
+      <DownloadForOfflineButton lesson={lesson} hasTranscript audioSrc="/audio_lessons/7.wav" />
+    </MemoryRouter>
+  );
+  expect(await screen.findByRole('link', { name: 'Available offline' })).toHaveAttribute('href', '/downloads/7');
+
+  rerender(
+    <MemoryRouter>
+      <DownloadForOfflineButton lesson={{ ...lesson, textId: 8 }} hasTranscript audioSrc="/audio_lessons/8.wav" />
+    </MemoryRouter>
+  );
+  expect(await screen.findByRole('button', { name: 'Download for offline' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Available offline' })).not.toBeInTheDocument();
+});

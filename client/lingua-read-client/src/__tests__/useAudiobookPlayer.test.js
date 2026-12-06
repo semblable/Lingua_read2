@@ -387,4 +387,90 @@ describe('useAudiobookPlayer', () => {
     rerender({ textId: 2, audioSrc: 'https://example.com/b.mp3' });
     await waitFor(() => expect(getAudioLessonProgress).toHaveBeenCalledWith(2));
   });
+
+  test('pausing while audio.paused is true and isPlaying is true clears playing state and allows resuming', async () => {
+    const { result, audio, emit } = renderRecoveryPlayer();
+    await flushEffects();
+    audio.pause = vi.fn(() => {
+      if (!audio.paused) emit('pause', { paused: true });
+    });
+
+    act(() => emit('error', { currentTime: 25, readyState: 1, paused: false, error: { code: 4 } }));
+    expect(result.current.isPlaying).toBe(false);
+
+    audio.play = vi.fn(async () => {});
+    act(() => result.current.togglePlayPause());
+    expect(audio.paused).toBe(true);
+    expect(result.current.isPlaying).toBe(true);
+
+    act(() => result.current.togglePlayPause());
+    expect(result.current.isPlaying).toBe(false);
+    expect(result.current.isBuffering).toBe(false);
+    expect(getAudioPlaybackIntent(audio)).toBe(false);
+
+    audio.play = vi.fn(async () => { emit('play', { paused: false }); });
+    act(() => result.current.togglePlayPause());
+    expect(audio.play).toHaveBeenCalledOnce();
+    expect(result.current.isPlaying).toBe(true);
+  });
+
+  test('online recovery retries once after an online recovery failure and does not loop on repeated online events', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    try {
+      const { audio, emit, result } = renderRecoveryPlayer();
+      await flushEffects();
+      audio.load.mockClear();
+
+      act(() => {
+        result.current.togglePlayPause();
+        emit('playing', { readyState: 4, currentTime: 17 });
+        emit('error', { readyState: 1, paused: true, error: { code: 2 } });
+      });
+      expect(audio.load).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        emit('error', { readyState: 1, paused: true, error: { code: 2 } });
+      });
+      expect(result.current.error).toContain('Press Play to retry');
+
+      act(() => window.dispatchEvent(new Event('online')));
+      expect(audio.load).toHaveBeenCalledTimes(2);
+
+      act(() => {
+        emit('error', { readyState: 1, paused: true, error: { code: 2 } });
+      });
+      expect(result.current.error).toContain('Press Play to retry');
+
+      act(() => window.dispatchEvent(new Event('online')));
+      expect(audio.load).toHaveBeenCalledTimes(2);
+    } finally {
+      online.mockRestore();
+    }
+  });
+
+  test('seeking backward after a recovery re-enables automatic recovery', async () => {
+    const { result, audio, emit } = renderRecoveryPlayer();
+    Object.defineProperty(audio, 'duration', { configurable: true, value: 100 });
+    Object.defineProperty(audio, 'seeking', { configurable: true, value: false });
+    await flushEffects();
+    audio.load.mockClear();
+
+    act(() => {
+      result.current.togglePlayPause();
+      emit('playing', { readyState: 4, currentTime: 50 });
+      emit('error', { currentTime: 50, readyState: 1, paused: false, error: { code: 4 } });
+    });
+    expect(audio.load).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      emit('loadedmetadata', { readyState: 1 });
+      emit('playing', { readyState: 4 });
+      result.current.seek(10);
+    });
+
+    act(() => {
+      emit('error', { currentTime: 10, readyState: 1, paused: false, error: { code: 4 } });
+    });
+    expect(audio.load).toHaveBeenCalledTimes(2);
+  });
 });

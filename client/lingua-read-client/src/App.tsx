@@ -15,7 +15,7 @@ import OfflineIndicator from './components/offline/OfflineIndicator';
 import { productionSyncHandlers } from './utils/offline/handlers';
 import { registerServiceWorker } from './utils/offline/registerServiceWorker';
 import { migrateLegacyBookmarks } from './utils/bookmarkSync';
-import { subscribeOfflineEvent } from './utils/offline/events';
+import { notifyOfflineEvent, subscribeOfflineEvent } from './utils/offline/events';
 
 // Pages needed on initial render (eager)
 import Home from './pages/Home';
@@ -171,6 +171,10 @@ function App() {
       const owner = readOfflineAccount()?.id;
       const activeOwner = normalizeAuthUserId(useAuthStore.getState().user?.id);
       if (owner === activeOwner) return;
+      if (!owner && activeOwner && !useAuthStore.getState().offlineAccess && /^\/texts\/\d+$/.test(window.location.pathname)) {
+        notifyOfflineEvent('auth-required');
+        return;
+      }
       if (activeOwner) lockOfflineSession();
       if (owner) recheck();
     };

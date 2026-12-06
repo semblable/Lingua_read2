@@ -5,9 +5,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import OfflineIndicator from '../components/offline/OfflineIndicator';
 import { enqueue, drain, clearAll, pending, listWordConflicts } from '../utils/offline/syncQueue';
 import { authLogin, authStatus } from '../utils/api/auth';
-import { LAST_AUTH_USER_KEY } from '../utils/storage';
+import { LAST_AUTH_USER_KEY, forgetOfflineAccount, rememberOfflineAccount } from '../utils/storage';
 import { notifyOfflineEvent } from '../utils/offline/events';
-import { useAuthStore } from '../utils/store';
+import { useAuthStore, verifySyncSession } from '../utils/store';
 vi.mock('../utils/api/auth', async importOriginal => ({
   ...await importOriginal(),
   authLogin: vi.fn(),
@@ -357,6 +357,46 @@ describe('OfflineIndicator', () => {
       expect(useAuthStore.getState().isAuthenticated).toBe(false);
     } finally {
       window.removeEventListener('lingua-read:offline-events:auth-restored', restoredListener);
+    }
+  });
+
+  test('in-place sign-in invalidates a pre-login in-flight checkAuth so stale unauthenticated status cannot wipe the restored session', async () => {
+    localStorage.setItem(LAST_AUTH_USER_KEY, 'user-1');
+    rememberOfflineAccount('user-1', false);
+    useAuthStore.setState({ isAuthenticated: true, user: { id: 'user-1' }, offlineAccess: false });
+    await enqueue({ type: 'srsReview', payload: { cardId: 9, grade: 2 } });
+    const review = vi.fn().mockRejectedValueOnce({ status: 401 }).mockResolvedValue(undefined);
+    let resolveStaleCheck;
+    const staleCheckPromise = new Promise((resolve) => { resolveStaleCheck = resolve; });
+    authLogin.mockResolvedValue(new Response('{}'));
+    authStatus
+      .mockResolvedValueOnce({ authenticated: true, user: { id: 'user-1' } })
+      .mockReturnValueOnce(staleCheckPromise)
+      .mockResolvedValue({ authenticated: true, user: { id: 'user-1' } });
+
+    try {
+      render(<OfflineIndicator handlers={{ ...noopHandlers, srsReview: review }} verifySession={verifySyncSession} />);
+      fireEvent.click(await screen.findByTestId('offline-indicator'));
+      await screen.findByRole('dialog');
+
+      const preLoginCheck = useAuthStore.getState().checkAuth({ background: true, keepReader: false });
+
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+      await waitFor(() => expect(review).toHaveBeenCalledTimes(2));
+      expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, user: { id: 'user-1' } });
+
+      await act(async () => {
+        resolveStaleCheck({ authenticated: false, user: null });
+        await preLoginCheck;
+      });
+
+      expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, user: { id: 'user-1' } });
+      await expect(verifySyncSession()).resolves.toBe(true);
+    } finally {
+      forgetOfflineAccount();
+      localStorage.removeItem(LAST_AUTH_USER_KEY);
     }
   });
 });

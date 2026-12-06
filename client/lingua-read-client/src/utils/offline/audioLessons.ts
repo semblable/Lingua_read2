@@ -24,8 +24,10 @@ async function withStore<T>(
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
-      const store = request.result.createObjectStore(STORE, { keyPath: ['owner', 'textId'] });
-      store.createIndex('owner', 'owner');
+      if (!request.result.objectStoreNames.contains(STORE)) {
+        const store = request.result.createObjectStore(STORE, { keyPath: ['owner', 'textId'] });
+        store.createIndex('owner', 'owner');
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -34,16 +36,32 @@ async function withStore<T>(
     if (signal?.aborted) throw signal.reason;
     return await new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(STORE, mode);
+      let request: IDBRequest<T>;
+      let requestError: DOMException | null = null;
       const abort = () => { try { transaction.abort(); } catch { /* Already settled. */ } };
       transaction.onabort = () => {
         signal?.removeEventListener('abort', abort);
-        reject(signal?.aborted ? signal.reason : transaction.error ?? new Error('Download storage was interrupted.'));
+        reject(signal?.aborted ? signal.reason : requestError ?? transaction.error ?? new Error('Download storage was interrupted.'));
+      };
+      transaction.onerror = () => {
+        signal?.removeEventListener('abort', abort);
+        reject(signal?.aborted ? signal.reason : requestError ?? transaction.error ?? new Error('Download storage failed.'));
       };
       transaction.oncomplete = () => {
         signal?.removeEventListener('abort', abort);
         resolve(request.result);
       };
-      const request = operation(transaction.objectStore(STORE));
+      try {
+        request = operation(transaction.objectStore(STORE));
+        request.onerror = () => {
+          requestError = request.error;
+        };
+      } catch (err) {
+        signal?.removeEventListener('abort', abort);
+        try { transaction.abort(); } catch { /* Already settled. */ }
+        reject(err);
+        return;
+      }
       signal?.addEventListener('abort', abort, { once: true });
     });
   } finally {
@@ -73,4 +91,8 @@ export function removeDownloadedLesson(owner: string, textId: number): Promise<u
 export function clearDownloadedLessons(owner: string): Promise<undefined> {
   const keys = IDBKeyRange.bound([owner, 0], [owner, Number.MAX_SAFE_INTEGER]);
   return withStore('readwrite', store => store.delete(keys));
+}
+
+export function clearAllDownloadedLessons(): Promise<undefined> {
+  return withStore('readwrite', store => store.clear());
 }

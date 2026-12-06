@@ -44,6 +44,19 @@ let authRevision = 0;
 let statusRequest: Promise<void> | null = null;
 let logoutRequest: Promise<void> | null = null;
 
+export function beginInPlaceSignIn(): number {
+  statusRequest = null;
+  return ++authRevision;
+}
+
+export function isAuthRevisionCurrent(revision: number): boolean {
+  return revision === authRevision;
+}
+
+export async function awaitPendingLogout(): Promise<void> {
+  if (logoutRequest) await logoutRequest;
+}
+
 export type AuthState = {
   isAuthenticated: boolean;
   user: AuthUser | null;
@@ -119,6 +132,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   login: async (...credentials) => {
     const revision = ++authRevision;
     statusRequest = null;
+    if (logoutRequest) {
+      await logoutRequest;
+      if (revision !== authRevision) return;
+    }
     await ensureLoginSucceeded(await authLogin(...credentials), 'Login failed.');
     // After successful login, re-check auth status to get user info
     const status = await authStatus();
@@ -143,8 +160,8 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     // misleading sign-out action if an old UI invokes this after a mode change.
     if (logoutRequest) return logoutRequest;
     if (get().localMode) return;
-    const owner = normalizeAuthUserId(get().user?.id) ?? storage.getItem(LAST_AUTH_USER_KEY);
-    ++authRevision;
+    const owner = normalizeAuthUserId(get().user?.id) ?? normalizeAuthUserId(storage.getItem(LAST_AUTH_USER_KEY));
+    const revision = ++authRevision;
     statusRequest = null;
     markSignedOut();
     set({ isAuthenticated: false, user: null, isLoading: false, localMode: false, offlineAccess: false });
@@ -154,7 +171,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         const response = await authLogout();
         if (!response.ok) throw new Error('Logout failed');
       } catch {
-        set({ logoutWarning: 'Server logout could not be confirmed. Local offline data was cleared, but sessions may still be valid. Reconnect, sign in, and log out again to revoke them.' });
+        if (revision === authRevision) {
+          set({ logoutWarning: 'Server logout could not be confirmed. Local offline data was cleared, but sessions may still be valid. Reconnect, sign in, and log out again to revoke them.' });
+        }
       } finally {
         await clear;
         logoutRequest = null;
@@ -165,6 +184,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   setup: async (password, setupToken) => {
     const revision = ++authRevision;
     statusRequest = null;
+    if (logoutRequest) {
+      await logoutRequest;
+      if (revision !== authRevision) return;
+    }
     const res = await authSetup(password, setupToken);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));

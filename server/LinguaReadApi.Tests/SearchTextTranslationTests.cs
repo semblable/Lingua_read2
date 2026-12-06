@@ -28,6 +28,17 @@ public class SearchTextTranslationTests
     }
 
     [Fact]
+    public void DeckBrowserSearch_FoldsTermTranslationAndQueryInSql()
+    {
+        using var context = CreateNpgsqlContext();
+
+        var sql = SrsController.ApplyDeckCardSearch(context.SrsCardReviews, "sancao").ToQueryString();
+
+        Assert.Contains(@"strpos(unaccent(lower(w.""Term"")), unaccent(lower(@trimmed))) > 0", sql);
+        Assert.Contains(@"strpos(unaccent(lower(w0.""Translation"")), unaccent(lower(@trimmed))) > 0", sql);
+    }
+
+    [Fact]
     public void LibrarySearch_FoldsNamesTitlesAuthorsAndQueryInSql()
     {
         using var context = CreateNpgsqlContext();

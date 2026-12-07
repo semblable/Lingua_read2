@@ -266,6 +266,182 @@ public class PostgresSrsDeckBrowserTests
         Assert.Equal("card_modified", Assert.Single(undoResult.Conflicts).Reason);
     }
 
+    [PostgresStudyFact]
+    public async Task SavedTerms_CreateDeckCard_AndBulkKnownSuspend_ExecuteAtomicallyInPostgres()
+    {
+        await using var db = await Database.Create();
+        int languageId;
+        int cardlessWordId;
+        int existingCardId;
+        int knownActiveCardId;
+
+        await using (var setup = db.Context())
+        {
+            setup.Users.Add(new User { Id = UserId, UserName = "pg_create_bulk" });
+            var pt = new Language { Name = "Portuguese", Code = "pt" };
+            setup.Languages.Add(pt);
+            setup.UserSettings.Add(new UserSettings
+            {
+                UserId = UserId,
+                SrsAutoCreateCards = SrsCardLifecycle.AutoCreate.Never,
+                SrsKnownCardAction = SrsCardLifecycle.KnownAction.Suspend,
+            });
+
+            var wExisting = new Word { User = setup.Users.Local.Single(), Language = pt, Term = "sanção", Status = 2 };
+            var wCardless = new Word { User = setup.Users.Local.Single(), Language = pt, Term = "coração", Status = 2 };
+            var wKnownActive = new Word { User = setup.Users.Local.Single(), Language = pt, Term = "sabido", Status = SrsCardLifecycle.StatusKnown };
+            var wIgnored = new Word { User = setup.Users.Local.Single(), Language = pt, Term = "ignorado", Status = SrsCardLifecycle.StatusIgnored };
+            var wUnseen = new Word { User = setup.Users.Local.Single(), Language = pt, Term = "oculto", Status = 0 };
+            setup.Words.AddRange(wExisting, wCardless, wKnownActive, wIgnored, wUnseen);
+            setup.WordTranslations.AddRange(
+                new WordTranslation { Word = wExisting, Translation = "penalty" },
+                new WordTranslation { Word = wCardless, Translation = "heart" });
+
+            var cExisting = new SrsCardReview
+            {
+                UserId = UserId,
+                Word = wExisting,
+                NextReviewAt = FixedNowUtc,
+            };
+            var cKnownActive = new SrsCardReview
+            {
+                UserId = UserId,
+                Word = wKnownActive,
+                IsSuspended = false,
+                NextReviewAt = FixedNowUtc,
+            };
+            setup.SrsCardReviews.AddRange(cExisting, cKnownActive);
+            await setup.SaveChangesAsync();
+
+            languageId = pt.LanguageId;
+            cardlessWordId = wCardless.WordId;
+            existingCardId = cExisting.SrsCardReviewId;
+            knownActiveCardId = cKnownActive.SrsCardReviewId;
+        }
+
+        // 1. GetDeckSavedTerms: excludes status 0, maps card/ignored flags, filters onlyWithoutCard & unaccent search in Postgres.
+        await using (var termsCtx = db.Context())
+        {
+            var termsCtrl = CreateController(termsCtx);
+            var allTerms = (await termsCtrl.GetDeckSavedTerms(languageId)).Value!;
+            Assert.Equal(4, allTerms.TotalCount);
+            Assert.DoesNotContain(allTerms.Items, i => i.Term == "oculto");
+            Assert.Equal(existingCardId, Assert.Single(allTerms.Items, i => i.Term == "sanção").SrsCardReviewId);
+            Assert.True(Assert.Single(allTerms.Items, i => i.Term == "ignorado").IsIgnored);
+
+            var withoutCard = (await termsCtrl.GetDeckSavedTerms(languageId, onlyWithoutCard: true)).Value!;
+            Assert.Equal(new[] { "coração", "ignorado" }, withoutCard.Items.Select(i => i.Term).OrderBy(t => t).ToArray());
+
+            var unaccentSearch = (await termsCtrl.GetDeckSavedTerms(languageId, search: "sancao")).Value!;
+            Assert.Equal(["sanção"], unaccentSearch.Items.Select(i => i.Term));
+        }
+
+        // 2. CreateDeckCard from saved WordId works under AutoCreate=Never.
+        await using (var fromSavedCtx = db.Context())
+        {
+            var res = Assert.IsType<ObjectResult>((await CreateController(fromSavedCtx).CreateDeckCard(languageId, new SrsCreateDeckCardDto
+            {
+                WordId = cardlessWordId,
+                Tags = ["noun", "core"],
+            })).Result);
+            Assert.Equal(201, res.StatusCode);
+            var dto = Assert.IsType<SrsCreateDeckCardResultDto>(res.Value);
+            Assert.True(dto.Created);
+            Assert.False(dto.WordCreated);
+            Assert.Equal("coração", dto.Card.Term);
+            Assert.Equal("noun,core", dto.Card.Tags);
+        }
+
+        // 3. CreateDeckCard by new Term atomically persists Word, WordTranslation, SrsPhrase, and SrsCardReview.
+        int createdNewCardId;
+        await using (var createNewCtx = db.Context())
+        {
+            var res = Assert.IsType<ObjectResult>((await CreateController(createNewCtx).CreateDeckCard(languageId, new SrsCreateDeckCardDto
+            {
+                Term = "  Montanha ",
+                Translation = "mountain",
+                WordStatus = 2,
+                ExampleSentence = "A montanha é alta.",
+                Tags = ["nature", "noun"],
+            })).Result);
+            Assert.Equal(201, res.StatusCode);
+            var dto = Assert.IsType<SrsCreateDeckCardResultDto>(res.Value);
+            Assert.True(dto.Created);
+            Assert.True(dto.WordCreated);
+            Assert.Equal("montanha", dto.Card.Term);
+            Assert.Equal("mountain", dto.Card.Translation);
+            Assert.Equal("nature,noun", dto.Card.Tags);
+            Assert.Equal(1, dto.Card.SavedExampleCount);
+            createdNewCardId = dto.Card.SrsCardReviewId;
+        }
+
+        await using (var verifyCtx = db.Context())
+        {
+            var card = await verifyCtx.SrsCardReviews
+                .AsNoTracking()
+                .Include(c => c.Word).ThenInclude(w => w.Translation)
+                .SingleAsync(c => c.SrsCardReviewId == createdNewCardId);
+            var phrase = await verifyCtx.SrsPhrases
+                .AsNoTracking()
+                .SingleAsync(p => p.UserId == UserId && p.WordId == card.WordId);
+            Assert.Equal("montanha", card.Word.Term);
+            Assert.Equal("mountain", card.Word.Translation.Translation);
+            Assert.Equal("A montanha é alta.", phrase.Sentence);
+            Assert.Equal(phrase.SrsPhraseId, card.SelectedExamplePhraseId);
+        }
+
+        // 4. CreateDeckCard with existing term opens the existing card without duplicating rows.
+        await using (var replayCreateCtx = db.Context())
+        {
+            var res = Assert.IsType<OkObjectResult>((await CreateController(replayCreateCtx).CreateDeckCard(languageId, new SrsCreateDeckCardDto
+            {
+                Term = "MONTANHA",
+            })).Result);
+            var dto = Assert.IsType<SrsCreateDeckCardResultDto>(res.Value);
+            Assert.True(dto.AlreadyExisted);
+            Assert.False(dto.Created);
+            Assert.Equal(createdNewCardId, dto.Card.SrsCardReviewId);
+        }
+
+        // 5. Bulk suspend active Known card retires it as Known (CanUndo=false), and replay checks CardIds set parity.
+        await using (var bulkCtx = db.Context())
+        {
+            var ctrl = CreateController(bulkCtx);
+            var res = Assert.IsType<SrsBulkCardActionResultDto>(
+                Assert.IsType<OkObjectResult>((await ctrl.BulkUpdateDeckCards(languageId, new SrsBulkCardActionRequestDto
+                {
+                    OperationId = "pg-known-1",
+                    Action = "suspend",
+                    CardIds = [knownActiveCardId],
+                })).Result).Value);
+            Assert.Equal([knownActiveCardId], res.AffectedCardIds);
+            Assert.False(res.CanUndo);
+
+            var replayOk = Assert.IsType<SrsBulkCardActionResultDto>(
+                Assert.IsType<OkObjectResult>((await ctrl.BulkUpdateDeckCards(languageId, new SrsBulkCardActionRequestDto
+                {
+                    OperationId = "pg-known-1",
+                    Action = "suspend",
+                    CardIds = [knownActiveCardId],
+                })).Result).Value);
+            Assert.True(replayOk.Replayed);
+
+            Assert.IsType<ConflictObjectResult>((await ctrl.BulkUpdateDeckCards(languageId, new SrsBulkCardActionRequestDto
+            {
+                OperationId = "pg-known-1",
+                Action = "suspend",
+                CardIds = [existingCardId],
+            })).Result);
+        }
+
+        await using (var verifyKnownCtx = db.Context())
+        {
+            var knownCard = await verifyKnownCtx.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == knownActiveCardId);
+            Assert.True(knownCard.IsSuspended);
+            Assert.Equal(SrsSuspendReasons.Known, knownCard.SuspendReason);
+        }
+    }
+
     private static string Connection()
     {
         var value = Environment.GetEnvironmentVariable("LINGUA_STUDY_TEST_POSTGRES")!;

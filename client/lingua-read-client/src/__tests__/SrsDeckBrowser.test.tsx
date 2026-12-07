@@ -6,7 +6,7 @@ import { getInitialSettings, SettingsContext, type Settings } from '../contexts/
 import SrsBulkActionBar from '../components/srs/SrsBulkActionBar';
 import SrsDeckBrowser from '../pages/SrsDeckBrowser';
 import SrsDecks from '../pages/SrsDecks';
-import { computeCardIsDue } from '../components/srs/SrsDeckCardDetail';
+import { computeCardIsDue } from '../utils/srsDeckBrowserQuery';
 import { ApiError } from '../utils/api/client';
 import { getAllLanguages } from '../utils/api/languages';
 import {

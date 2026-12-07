@@ -1,4 +1,44 @@
 import { foldForSearch } from './searchText';
+import { tzOffsetMinutes } from './timezone';
+
+const LEARN_AHEAD_MS = 20 * 60 * 1000;
+const MIN_TZ_OFFSET_MINUTES = -14 * 60;
+const MAX_TZ_OFFSET_MINUTES = 14 * 60;
+
+export function parseUtcMs(value: string | null | undefined): number {
+  if (!value) return NaN;
+  const trimmed = value.trim();
+  const hasZone = /([Zz]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+  return Date.parse(hasZone ? trimmed : `${trimmed}Z`);
+}
+
+export function computeCardIsDue(
+  stage: string,
+  nextReviewAt: string | null | undefined,
+  isSuspended: boolean,
+  isBuried: boolean,
+  nowMs: number,
+  dayStartHour: number = 4,
+  timezoneOffsetMinutes: number = tzOffsetMinutes()
+): boolean {
+  if (isSuspended || isBuried) return false;
+  const nextReviewMs = parseUtcMs(nextReviewAt);
+  if (!Number.isFinite(nextReviewMs)) return false;
+
+  const normalizedStage = stage.toLowerCase();
+  if (normalizedStage === 'learning' || normalizedStage === 'relearning') {
+    return nextReviewMs <= nowMs + LEARN_AHEAD_MS;
+  }
+
+  const rawTz = Number.isFinite(timezoneOffsetMinutes) ? Math.trunc(timezoneOffsetMinutes) : 0;
+  const clampedTz = Math.max(MIN_TZ_OFFSET_MINUTES, Math.min(MAX_TZ_OFFSET_MINUTES, rawTz));
+  const tzMs = clampedTz * 60_000;
+  const startHour = Number.isInteger(dayStartHour) && dayStartHour >= 0 && dayStartHour <= 23 ? dayStartHour : 4;
+  const shifted = new Date(nowMs + tzMs - startHour * 3_600_000);
+  const userDayStartMs = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
+  const tomorrowStartUtcMs = userDayStartMs + 86_400_000 + startHour * 3_600_000 - tzMs;
+  return nextReviewMs < tomorrowStartUtcMs;
+}
 
 export const DECK_STAGES = ['new', 'learning', 'relearning', 'review'] as const;
 export type DeckStage = (typeof DECK_STAGES)[number];

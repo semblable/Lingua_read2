@@ -13,8 +13,7 @@ import {
   type SrsCardPreview as SrsCardPreviewData,
 } from '../../utils/api/srsCardContent';
 import { WORD_STATUS_LABELS, WORD_STATUS_VARIANTS, type WordStatus } from '../../types/wordStatus';
-import { splitCardTags } from '../../utils/srsDeckBrowserQuery';
-import { tzOffsetMinutes } from '../../utils/timezone';
+import { computeCardIsDue, parseUtcMs, splitCardTags } from '../../utils/srsDeckBrowserQuery';
 import SrsCardEditor from './SrsCardEditor';
 import SrsCardInfoModal from './SrsCardInfoModal';
 import SrsCardPreview from './SrsCardPreview';
@@ -63,45 +62,6 @@ type FetchState = {
   previewError: string | null;
   fetchedAtMs: number;
 } | null;
-
-const LEARN_AHEAD_MS = 20 * 60 * 1000;
-const MIN_TZ_OFFSET_MINUTES = -14 * 60;
-const MAX_TZ_OFFSET_MINUTES = 14 * 60;
-
-function parseUtcMs(value: string | null | undefined): number {
-  if (!value) return NaN;
-  const trimmed = value.trim();
-  const hasZone = /([Zz]|[+-]\d{2}:?\d{2})$/.test(trimmed);
-  return Date.parse(hasZone ? trimmed : `${trimmed}Z`);
-}
-
-export function computeCardIsDue(
-  stage: string,
-  nextReviewAt: string | null | undefined,
-  isSuspended: boolean,
-  isBuried: boolean,
-  nowMs: number,
-  dayStartHour: number = 4,
-  timezoneOffsetMinutes: number = tzOffsetMinutes()
-): boolean {
-  if (isSuspended || isBuried) return false;
-  const nextReviewMs = parseUtcMs(nextReviewAt);
-  if (!Number.isFinite(nextReviewMs)) return false;
-
-  const normalizedStage = stage.toLowerCase();
-  if (normalizedStage === 'learning' || normalizedStage === 'relearning') {
-    return nextReviewMs <= nowMs + LEARN_AHEAD_MS;
-  }
-
-  const rawTz = Number.isFinite(timezoneOffsetMinutes) ? Math.trunc(timezoneOffsetMinutes) : 0;
-  const clampedTz = Math.max(MIN_TZ_OFFSET_MINUTES, Math.min(MAX_TZ_OFFSET_MINUTES, rawTz));
-  const tzMs = clampedTz * 60_000;
-  const startHour = Number.isInteger(dayStartHour) && dayStartHour >= 0 && dayStartHour <= 23 ? dayStartHour : 4;
-  const shifted = new Date(nowMs + tzMs - startHour * 3_600_000);
-  const userDayStartMs = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
-  const tomorrowStartUtcMs = userDayStartMs + 86_400_000 + startHour * 3_600_000 - tzMs;
-  return nextReviewMs < tomorrowStartUtcMs;
-}
 
 const STAGE_BADGES: Record<string, { label: string; bg: string; text?: 'dark' }> = {
   new: { label: 'New', bg: 'info', text: 'dark' },

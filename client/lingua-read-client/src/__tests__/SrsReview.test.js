@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, BrowserRouter } from 'react-router-dom';
+import { MemoryRouter, BrowserRouter, createMemoryRouter, RouterProvider } from 'react-router-dom';
 import SrsReview from '../pages/SrsReview';
 import { ApiError } from '../utils/api/client';
 import {
@@ -2201,6 +2201,37 @@ describe('SrsReview', () => {
       fireEvent.click(screen.getByText(/Click or press/));
       fireEvent.click(await screen.findByRole('button', { name: /^Good/ }));
       expect(await screen.findByText(/"perro" was buried in another session and skipped\./)).toBeInTheDocument();
+    });
+
+    it('resets active review session when ?languageId= changes via URL navigation', async () => {
+      const router = createMemoryRouter(
+        [{ path: '/srs', element: <SrsReview /> }],
+        { initialEntries: ['/srs?languageId=1'] }
+      );
+
+      render(
+        <SettingsContext.Provider
+          value={{ settings: mockSettings, updateSetting: vi.fn(), loadingSettings: false }}
+        >
+          <RouterProvider router={router} />
+        </SettingsContext.Provider>
+      );
+
+      await waitFor(() => expect(screen.getByLabelText('Language')).toHaveValue('1'));
+      const startBtn = screen.getByRole('button', { name: /Start Review/i });
+      await waitFor(() => expect(startBtn).toBeEnabled());
+      fireEvent.click(startBtn);
+
+      expect(await screen.findByText(/duerme/)).toBeInTheDocument();
+
+      await act(async () => {
+        await router.navigate('/srs?languageId=2');
+      });
+
+      await waitFor(() => expect(screen.getByLabelText('Language')).toHaveValue('2'));
+      expect(screen.queryByText(/duerme/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Start Review/i })).toBeInTheDocument();
+      await waitFor(() => expect(getSrsStats).toHaveBeenCalledWith('2'));
     });
   });
 });

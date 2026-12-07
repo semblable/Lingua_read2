@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.AspNetCore.DataProtection;
 using LinguaReadApi.Models;
+using LinguaReadApi.Services.Srs;
 using LinguaReadApi.Utilities;
 
 namespace LinguaReadApi.Data
@@ -627,6 +628,26 @@ namespace LinguaReadApi.Data
                             argumentsPropagateNullability: [true], typeof(string), text.TypeMapping);
                         return new SqlFunctionExpression("unaccent", [lower], nullable: true,
                             argumentsPropagateNullability: [true], typeof(string), text.TypeMapping);
+                    });
+                modelBuilder.HasDbFunction(typeof(SrsTagHelpers).GetMethod(nameof(SrsTagHelpers.NormalizeForMatch))!)
+                    .HasTranslation(args =>
+                    {
+                        var text = args[0];
+                        var stringMapping = text.TypeMapping;
+                        var lower = new SqlFunctionExpression("lower", [text], nullable: true,
+                            argumentsPropagateNullability: [true], typeof(string), stringMapping);
+                        var trimChars = new SqlConstantExpression(" \t\r\n", typeof(string), stringMapping);
+                        var trimmed = new SqlFunctionExpression("btrim", [lower, trimChars], nullable: true,
+                            argumentsPropagateNullability: [true, false], typeof(string), stringMapping);
+                        var pattern = new SqlConstantExpression("[[:space:]]*,[[:space:]]*", typeof(string), stringMapping);
+                        var replacement = new SqlConstantExpression(",", typeof(string), stringMapping);
+                        var flags = new SqlConstantExpression("g", typeof(string), stringMapping);
+                        var normalized = new SqlFunctionExpression("regexp_replace", [trimmed, pattern, replacement, flags],
+                            nullable: true, argumentsPropagateNullability: [true, false, false, false],
+                            typeof(string), stringMapping);
+                        var comma = new SqlConstantExpression(",", typeof(string), stringMapping);
+                        return new SqlFunctionExpression("concat", [comma, normalized, comma], nullable: false,
+                            argumentsPropagateNullability: [false, false, false], typeof(string), stringMapping);
                     });
             }
         }

@@ -39,6 +39,8 @@ type Props = {
   selectedRow?: SrsDeckCardRow;
   targetLanguageCode?: string;
   wordTranslationProvider?: string;
+  knownCardAction?: string;
+  dayStartHour?: number;
   editing: boolean;
   dirtyRef: React.MutableRefObject<boolean>;
   focusEditorRef: React.MutableRefObject<(() => void) | null>;
@@ -57,8 +59,38 @@ type FetchState = {
   preview: SrsCardPreviewData | null;
   notFound: boolean;
   error: string | null;
+  previewError: string | null;
   fetchedAtMs: number;
 } | null;
+
+const LEARN_AHEAD_MS = 20 * 60 * 1000;
+
+function computeCardIsDue(
+  stage: string,
+  nextReviewAt: string | null | undefined,
+  isSuspended: boolean,
+  isBuried: boolean,
+  nowMs: number,
+  dayStartHour: number = 4
+): boolean {
+  if (isSuspended || isBuried) return false;
+  if (!nextReviewAt) return false;
+  const nextReviewMs = Date.parse(nextReviewAt);
+  if (!Number.isFinite(nextReviewMs)) return false;
+
+  const normalizedStage = stage.toLowerCase();
+  if (normalizedStage === 'learning' || normalizedStage === 'relearning') {
+    return nextReviewMs <= nowMs + LEARN_AHEAD_MS;
+  }
+
+  const startHour = Number.isInteger(dayStartHour) && dayStartHour >= 0 && dayStartHour <= 23 ? dayStartHour : 4;
+  const now = new Date(nowMs);
+  const nextRollover = new Date(now.getFullYear(), now.getMonth(), now.getDate(), startHour, 0, 0, 0);
+  if (nextRollover.getTime() <= nowMs) {
+    nextRollover.setDate(nextRollover.getDate() + 1);
+  }
+  return nextReviewMs < nextRollover.getTime();
+}
 
 const STAGE_BADGES: Record<string, { label: string; bg: string; text?: 'dark' }> = {
   new: { label: 'New', bg: 'info', text: 'dark' },
@@ -92,6 +124,8 @@ export default function SrsDeckCardDetail({
   selectedRow,
   targetLanguageCode = 'EN',
   wordTranslationProvider = 'deepl',
+  knownCardAction,
+  dayStartHour = 4,
   editing,
   dirtyRef,
   focusEditorRef,
@@ -111,6 +145,14 @@ export default function SrsDeckCardDetail({
   const [showCardInfoModal, setShowCardInfoModal] = useState(false);
   const editButtonRef = useRef<HTMLButtonElement | null>(null);
   const prevEditingRef = useRef(editing);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (prevEditingRef.current && !editing) {
@@ -123,7 +165,25 @@ export default function SrsDeckCardDetail({
     const controller = new AbortController();
 
     (async () => {
-      const cardInfo = await getSrsCardInfo(cardId);
+      let cardInfo: SrsCardInfo;
+      try {
+        cardInfo = await getSrsCardInfo(cardId);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const missing = isNotFound(err);
+        setFetchState({
+          key: targetKey,
+          cardId,
+          info: null,
+          preview: null,
+          notFound: missing,
+          error: missing ? null : (err instanceof Error ? err.message : 'Could not load this card.'),
+          previewError: null,
+          fetchedAtMs: Date.now(),
+        });
+        return;
+      }
+
       if (controller.signal.aborted) return;
       if (cardInfo.languageId != null && cardInfo.languageId !== languageId) {
         setFetchState({
@@ -133,13 +193,22 @@ export default function SrsDeckCardDetail({
           preview: null,
           notFound: false,
           error: null,
+          previewError: null,
           fetchedAtMs: Date.now(),
         });
         setActionError(null);
         return;
       }
 
-      const cardPreview = await previewSrsCard(cardId, {}, controller.signal);
+      let cardPreview: SrsCardPreviewData | null = null;
+      let nextPreviewError: string | null = null;
+      try {
+        cardPreview = await previewSrsCard(cardId, {}, controller.signal);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        nextPreviewError = err instanceof Error ? err.message : 'Could not load preview.';
+      }
+
       if (controller.signal.aborted) return;
       setFetchState({
         key: targetKey,
@@ -148,22 +217,11 @@ export default function SrsDeckCardDetail({
         preview: cardPreview,
         notFound: false,
         error: null,
+        previewError: nextPreviewError,
         fetchedAtMs: Date.now(),
       });
       setActionError(null);
-    })().catch(err => {
-      if (controller.signal.aborted) return;
-      const missing = isNotFound(err);
-      setFetchState({
-        key: targetKey,
-        cardId,
-        info: null,
-        preview: null,
-        notFound: missing,
-        error: missing ? null : (err instanceof Error ? err.message : 'Could not load this card.'),
-        fetchedAtMs: Date.now(),
-      });
-    });
+    })();
 
     return () => controller.abort();
   }, [cardId, languageId, targetKey]);
@@ -175,27 +233,32 @@ export default function SrsDeckCardDetail({
   const preview = hasSameCard ? fetchState.preview : null;
   const notFound = hasSameCard ? fetchState.notFound : false;
   const error = hasSameCard ? fetchState.error : null;
+  const previewError = hasSameCard ? fetchState.previewError : null;
   const fetchedAtMs = hasSameCard ? fetchState.fetchedAtMs : 0;
 
   const patchLocalInfo = (updater: (current: SrsCardInfo) => SrsCardInfo) => {
-    setFetchState(prev => (prev && prev.key === targetKey && prev.info
+    setFetchState(prev => (prev && prev.cardId === cardId && prev.info
       ? { ...prev, info: updater(prev.info) }
       : prev));
   };
 
   const buildSummary = (overrides: Partial<CardMutationSummary> = {}): CardMutationSummary => {
     const currentTags = info?.tags ?? null;
-    const isSuspended = info?.isSuspended ?? false;
-    const isBuried = !isSuspended && Boolean(info?.buriedUntil && Date.parse(info.buriedUntil) > fetchedAtMs);
-    const nextReviewMs = info?.nextReviewAt ? Date.parse(info.nextReviewAt) : NaN;
-    const isDue = selectedRow?.isDue ?? (!isSuspended && !isBuried && Number.isFinite(nextReviewMs) && nextReviewMs <= fetchedAtMs);
+    const isSuspended = overrides.isSuspended ?? (info?.isSuspended ?? false);
+    const isBuried = overrides.isBuried ?? (!isSuspended && Boolean(info?.buriedUntil && Date.parse(info.buriedUntil) > fetchedAtMs));
+    const stage = (info?.state ?? 'new').toLowerCase();
+    const isDue = overrides.isDue ?? (
+      (selectedRow && selectedRow.isSuspended === isSuspended && selectedRow.isBuried === isBuried)
+        ? Boolean(selectedRow.isDue)
+        : computeCardIsDue(stage, info?.nextReviewAt, isSuspended, isBuried, fetchedAtMs, dayStartHour)
+    );
     const tagsList = splitCardTags(currentTags).map(t => t.toLowerCase());
     const isLeech = (isSuspended && info?.suspendReason === 'leech') || tagsList.includes('leech');
 
     return {
       term: info?.term ?? '',
       translation: info?.translation ?? '',
-      stage: (info?.state ?? 'new').toLowerCase(),
+      stage,
       isDue,
       isBuried,
       isSuspended,
@@ -203,7 +266,7 @@ export default function SrsDeckCardDetail({
       flag: info?.flag ?? 0,
       isLeech,
       exampleSentenceDisabled: preview?.exampleSentenceDisabled ?? false,
-      savedExampleCount: preview?.phrases?.length ?? info?.phraseCount ?? 0,
+      savedExampleCount: (preview?.exampleSentenceDisabled ? info?.phraseCount : preview?.phrases?.length) ?? info?.phraseCount ?? 0,
       ...overrides,
     };
   };
@@ -214,15 +277,17 @@ export default function SrsDeckCardDetail({
     setActionError(null);
     try {
       const updated = await updateSrsCard(cardId, { flag: nextFlag });
+      if (!mountedRef.current) return;
       patchLocalInfo(current => ({ ...current, flag: updated.flag ?? nextFlag }));
       onCardMutated(
         buildSummary({ flag: updated.flag ?? nextFlag }),
         nextFlag === 0 ? `Cleared flag on "${info.term}".` : `Updated flag on "${info.term}".`
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : 'Could not update the card flag.');
     } finally {
-      setActionBusy(false);
+      if (mountedRef.current) setActionBusy(false);
     }
   };
 
@@ -235,6 +300,7 @@ export default function SrsDeckCardDetail({
     setActionError(null);
     try {
       const updated = await updateSrsCard(cardId, { addTags: [trimmed] });
+      if (!mountedRef.current) return;
       setTagInput('');
       patchLocalInfo(current => ({ ...current, tags: updated.tags ?? null }));
       onCardMutated(
@@ -242,9 +308,10 @@ export default function SrsDeckCardDetail({
         `Added tag "${trimmed}" to "${info.term}".`
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : 'Could not add tag.');
     } finally {
-      setActionBusy(false);
+      if (mountedRef.current) setActionBusy(false);
     }
   };
 
@@ -254,15 +321,17 @@ export default function SrsDeckCardDetail({
     setActionError(null);
     try {
       const updated = await updateSrsCard(cardId, { removeTags: [tag] });
+      if (!mountedRef.current) return;
       patchLocalInfo(current => ({ ...current, tags: updated.tags ?? null }));
       onCardMutated(
         buildSummary({ tags: updated.tags ?? null, isLeech: updated.isLeech ?? false }),
         `Removed tag "${tag}" from "${info.term}".`
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : 'Could not remove tag.');
     } finally {
-      setActionBusy(false);
+      if (mountedRef.current) setActionBusy(false);
     }
   };
 
@@ -272,15 +341,17 @@ export default function SrsDeckCardDetail({
     setActionError(null);
     try {
       await suspendSrsCard(cardId);
+      if (!mountedRef.current) return;
       patchLocalInfo(current => ({ ...current, isSuspended: true, suspendReason: 'manual' }));
       onCardMutated(
-        buildSummary({ isSuspended: true, isDue: false }),
+        buildSummary({ isSuspended: true, isBuried: false, isDue: false }),
         `Suspended "${info.term}".`
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : 'Could not suspend card.');
     } finally {
-      setActionBusy(false);
+      if (mountedRef.current) setActionBusy(false);
     }
   };
 
@@ -290,33 +361,68 @@ export default function SrsDeckCardDetail({
     setActionError(null);
     try {
       await unsuspendSrsCard(cardId);
+      if (!mountedRef.current) return;
       patchLocalInfo(current => ({ ...current, isSuspended: false, suspendReason: null }));
       const tagsList = splitCardTags(info.tags).map(t => t.toLowerCase());
-      const isBuried = Boolean(info.buriedUntil && Date.parse(info.buriedUntil) > fetchedAtMs);
-      const nextReviewMs = info.nextReviewAt ? Date.parse(info.nextReviewAt) : NaN;
-      const isDue = !isBuried && Number.isFinite(nextReviewMs) && nextReviewMs <= Date.now();
+      const nowMs = Date.now();
+      const isBuried = Boolean(info.buriedUntil && Date.parse(info.buriedUntil) > nowMs);
+      const isDue = computeCardIsDue((info.state ?? 'new').toLowerCase(), info.nextReviewAt, false, isBuried, nowMs, dayStartHour);
       onCardMutated(
         buildSummary({
           isSuspended: false,
+          isBuried,
           isLeech: tagsList.includes('leech'),
           isDue,
         }),
         `Resumed "${info.term}".`
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : 'Could not resume card.');
     } finally {
-      setActionBusy(false);
+      if (mountedRef.current) setActionBusy(false);
     }
   };
 
   const handleEditorSaved = (content: SrsCardContent, meta?: { exampleSentenceDisabled: boolean }) => {
-    setLocalReloadToken(token => token + 1);
+    const nextTranslation = content.translation ?? info?.translation ?? '';
     const disabled = meta?.exampleSentenceDisabled ?? false;
+    const nextPhrases = disabled ? [] : (content.phrases ?? preview?.phrases);
+    const nextPrimaryId = disabled ? null : (content.primaryExamplePhraseId ?? null);
+    const nextPrimaryExample = disabled || nextPrimaryId == null
+      ? undefined
+      : (nextPhrases?.find(p => p.srsPhraseId === nextPrimaryId) ?? preview?.primaryExample);
+    const nextClozeSentence = disabled ? null : (content.clozeSentence ?? null);
+
+    setFetchState(prev => {
+      if (!prev || prev.cardId !== cardId) return prev;
+      const nextFallsBackToTranslation = !disabled &&
+        (prev.preview?.cardType === 'cloze' || prev.preview?.cardType === 'mixed') &&
+        !nextClozeSentence;
+      return {
+        ...prev,
+        info: prev.info ? {
+          ...prev.info,
+          translation: nextTranslation,
+          ...(!disabled && content.phrases ? { phraseCount: content.phrases.length } : {}),
+        } : prev.info,
+        preview: prev.preview ? {
+          ...prev.preview,
+          translation: nextTranslation,
+          exampleSentenceDisabled: disabled,
+          ...(nextPhrases ? { phrases: nextPhrases } : {}),
+          primaryExamplePhraseId: nextPrimaryId,
+          primaryExample: nextPrimaryExample,
+          clozeSentence: nextClozeSentence,
+          fallsBackToTranslation: nextFallsBackToTranslation,
+        } : prev.preview,
+      };
+    });
+    setLocalReloadToken(token => token + 1);
     const savedExampleCount = disabled ? (info?.phraseCount ?? 0) : (content.phrases?.length ?? 0);
     onCardMutated(
       buildSummary({
-        translation: content.translation ?? info?.translation ?? '',
+        translation: nextTranslation,
         savedExampleCount,
         exampleSentenceDisabled: disabled,
       }),
@@ -407,14 +513,16 @@ export default function SrsDeckCardDetail({
   const statusLabel = wordStatus != null ? (WORD_STATUS_LABELS[wordStatus] ?? String(wordStatus)) : '—';
   const statusVariant = wordStatus != null ? (WORD_STATUS_VARIANTS[wordStatus] ?? 'secondary') : 'secondary';
   const isBuried = !info.isSuspended && Boolean(info.buriedUntil && Date.parse(info.buriedUntil) > fetchedAtMs);
-  const nextReviewMs = info.nextReviewAt ? Date.parse(info.nextReviewAt) : NaN;
-  const isDue = selectedRow?.isDue ?? (!info.isSuspended && !isBuried && Number.isFinite(nextReviewMs) && nextReviewMs <= fetchedAtMs);
+  const isDue = (selectedRow && selectedRow.isSuspended === Boolean(info.isSuspended) && selectedRow.isBuried === isBuried)
+    ? Boolean(selectedRow.isDue)
+    : computeCardIsDue(stageKey, info.nextReviewAt, Boolean(info.isSuspended), isBuried, fetchedAtMs, dayStartHour);
   const tags = splitCardTags(info.tags);
   const isLeech = (info.isSuspended && info.suspendReason === 'leech') || tags.some(t => t.toLowerCase() === 'leech');
-  const isStatusSuspended = info.isSuspended && (
+  const retireKnown = (knownCardAction ?? 'keep').toLowerCase() === 'suspend';
+  const isStatusSuspended = Boolean(info.isSuspended) && (
     wordStatus === 6 ||
     info.suspendReason === 'ignored' ||
-    info.suspendReason === 'known'
+    (wordStatus === 5 && retireKnown)
   );
 
   return (
@@ -534,7 +642,7 @@ export default function SrsDeckCardDetail({
             <SrsCardPreview
               preview={preview}
               loading={loading}
-              error={error}
+              error={previewError}
               onRetry={() => setLocalReloadToken(t => t + 1)}
             />
 

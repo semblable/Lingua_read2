@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Alert, Button, Form, Modal, Spinner } from 'react-bootstrap';
+import { type Blocker } from 'react-router-dom';
 import { ApiError } from '../../utils/api/client';
 import {
   generateSrsCardExamples, getSrsCardExamples, previewSrsCard, saveSrsCardContent,
@@ -11,6 +12,7 @@ import DictionaryLookup, { type ReaderDictionary } from '../reader/DictionaryLoo
 import SrsCardPreview from './SrsCardPreview';
 import SrsRetranslateTray from './SrsRetranslateTray';
 import UnsavedChangesModal from './UnsavedChangesModal';
+import UnsavedNavigationBlocker from './UnsavedNavigationBlocker';
 
 type Props = {
   cardId: number;
@@ -81,6 +83,7 @@ export default function SrsCardEditor({
   const translationInputRef = useRef<HTMLTextAreaElement | null>(null);
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
+  const [autoChoiceValue, setAutoChoiceValue] = useState<string | null>(null);
   const choseExampleRef = useRef(false);
   const [manualSentence, setManualSentence] = useState('');
   const [texts, setTexts] = useState<SrsExampleSuggestion[] | null>(null);
@@ -93,7 +96,14 @@ export default function SrsCardEditor({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflictCurrent, setConflictCurrent] = useState<SrsCardExampleOptions | null>(null);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [blockedNav, setBlockedNav] = useState<Blocker | null>(null);
+  const internalDirtyRef = useRef(false);
   const restoreFocusOnDiscardCloseRef = useRef(false);
+  const currentExampleIdRef = useRef(currentExampleId);
+
+  useEffect(() => {
+    currentExampleIdRef.current = currentExampleId;
+  }, [currentExampleId]);
 
   // Preview state (card mode only)
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -142,8 +152,12 @@ export default function SrsCardEditor({
           const matches = result.sources ?? [];
           setTexts(matches);
           const hasPrimary = !result.exampleSentenceDisabled && (result.selectedExamplePhraseId != null
-            || (currentExampleId != null && result.saved?.some(phrase => phrase.srsPhraseId === currentExampleId)));
-          if (!hasPrimary && matches[0]) setChoice(suggestionChoice('text', matches[0], 0));
+            || (currentExampleIdRef.current != null && result.saved?.some(phrase => phrase.srsPhraseId === currentExampleIdRef.current)));
+          if (!hasPrimary && matches[0]) {
+            const firstChoice = suggestionChoice('text', matches[0], 0);
+            setChoice(firstChoice);
+            setAutoChoiceValue(firstChoice.value);
+          }
         }
       } catch (error) {
         if (!controller.signal.aborted) setLoadError(messageFrom(error, 'Could not load the card.'));
@@ -151,7 +165,7 @@ export default function SrsCardEditor({
     };
     void load();
     return () => controller.abort();
-  }, [cardId, currentExampleId, mode]);
+  }, [cardId, mode]);
 
   const searchTexts = async () => {
     setLookingUp('texts');
@@ -161,7 +175,9 @@ export default function SrsCardEditor({
       const matches = result.sources ?? [];
       setTexts(matches);
       if (mode === 'find-example' && currentChoice === 'none' && !choseExampleRef.current && matches[0]) {
-        setChoice(previous => previous ?? suggestionChoice('text', matches[0], 0));
+        const firstChoice = suggestionChoice('text', matches[0], 0);
+        setChoice(previous => previous ?? firstChoice);
+        setAutoChoiceValue(firstChoice.value);
       }
     } catch (error) {
       setSuggestionError(messageFrom(error, 'Could not search your texts.'));
@@ -240,14 +256,16 @@ export default function SrsCardEditor({
   const hasManualEdit = choice?.value === 'manual'
     && manualSentence.trim().length > 0
     && manualSentence.trim() !== savedPrimarySentence;
+  const hasUserSelectedChoice = choice != null && choice.value !== 'manual' && choice.value !== autoChoiceValue;
   const hasUnsavedChanges = options != null && (
     translationChanged ||
-    (choice != null && choice.value !== 'manual') ||
+    hasUserSelectedChoice ||
     hasManualEdit ||
     extraExamples.size > 0
   );
 
   useEffect(() => {
+    internalDirtyRef.current = hasUnsavedChanges;
     if (dirtyRef) {
       dirtyRef.current = hasUnsavedChanges;
     }
@@ -255,6 +273,7 @@ export default function SrsCardEditor({
   }, [hasUnsavedChanges, dirtyRef, onDirtyChange]);
 
   useEffect(() => () => {
+    internalDirtyRef.current = false;
     if (dirtyRef) dirtyRef.current = false;
     onDirtyChange?.(false);
   }, [dirtyRef, onDirtyChange]);
@@ -279,7 +298,10 @@ export default function SrsCardEditor({
   const isManualEmptyPreview = isManualPreviewDraft && manualSentence.trim().length === 0;
 
   useEffect(() => {
-    if (!previewOpen || mode !== 'card' || options == null || isManualEmptyPreview) return;
+    if (!previewOpen || mode !== 'card' || options == null || isManualEmptyPreview || exceedsExampleLimit) {
+      setPreviewLoading(false);
+      return;
+    }
     const controller = new AbortController();
     const runPreview = async () => {
       setPreviewLoading(true);
@@ -325,11 +347,24 @@ export default function SrsCardEditor({
     previewAdditionalPayload,
     isManualPreviewDraft,
     isManualEmptyPreview,
+    exceedsExampleLimit,
     previewReloadToken,
   ]);
 
+  const handleBlocked = useCallback((blocker: Blocker) => {
+    setBlockedNav(blocker);
+  }, []);
+
+  const handleUnblocked = useCallback(() => {
+    setBlockedNav(null);
+  }, []);
+
   const requestClose = () => {
     if (saving) return;
+    if (variant === 'inline' && dirtyRef) {
+      onClose();
+      return;
+    }
     if (hasUnsavedChanges) {
       setConfirmDiscardOpen(true);
       return;
@@ -340,14 +375,26 @@ export default function SrsCardEditor({
   const handleConfirmDiscard = () => {
     restoreFocusOnDiscardCloseRef.current = false;
     setConfirmDiscardOpen(false);
+    internalDirtyRef.current = false;
     if (dirtyRef) dirtyRef.current = false;
     onDirtyChange?.(false);
+    const navBlocker = blockedNav;
+    setBlockedNav(null);
+    if (navBlocker && navBlocker.state === 'blocked') {
+      navBlocker.proceed();
+      return;
+    }
     onClose();
   };
 
   const handleKeepEditing = () => {
     restoreFocusOnDiscardCloseRef.current = true;
     setConfirmDiscardOpen(false);
+    const navBlocker = blockedNav;
+    setBlockedNav(null);
+    if (navBlocker && navBlocker.state === 'blocked') {
+      navBlocker.reset();
+    }
     setTimeout(() => focusEditor(), 0);
   };
 
@@ -372,6 +419,7 @@ export default function SrsCardEditor({
       const nextExampleSentenceDisabled = example != null
         ? (example.phraseId == null && (!('sentence' in example) || !example.sentence?.trim()))
         : (options.exampleSentenceDisabled ?? false);
+      internalDirtyRef.current = false;
       if (dirtyRef) dirtyRef.current = false;
       onDirtyChange?.(false);
       onSaved(content, { exampleSentenceDisabled: nextExampleSentenceDisabled });
@@ -400,6 +448,7 @@ export default function SrsCardEditor({
     setOptions(conflictCurrent);
     setTranslation(conflictCurrent.translation ?? '');
     setChoice(null);
+    setAutoChoiceValue(null);
     setManualSentence('');
     setExtraExamples(new Map());
     setConflictCurrent(null);
@@ -753,10 +802,15 @@ export default function SrsCardEditor({
 
   return (
     <>
+      <UnsavedNavigationBlocker
+        dirtyRef={internalDirtyRef}
+        onBlocked={handleBlocked}
+        onUnblocked={handleUnblocked}
+      />
       <Modal
         show
         onHide={requestClose}
-        keyboard={!saving && !retranslateOpen && !confirmDiscardOpen}
+        keyboard={!saving && !retranslateOpen && !confirmDiscardOpen && blockedNav?.state !== 'blocked'}
         backdrop={saving ? 'static' : true}
         size="lg"
         scrollable
@@ -771,7 +825,7 @@ export default function SrsCardEditor({
         <Modal.Footer>{editorFooter}</Modal.Footer>
       </Modal>
       <UnsavedChangesModal
-        show={confirmDiscardOpen}
+        show={confirmDiscardOpen || blockedNav?.state === 'blocked'}
         onKeepEditing={handleKeepEditing}
         onDiscard={handleConfirmDiscard}
         onExited={() => {

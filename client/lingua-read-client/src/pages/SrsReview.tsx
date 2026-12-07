@@ -122,7 +122,7 @@ const SrsReview = () => {
   const [languages, setLanguages] = useState<Language[]>([]);
   const [languagesLoaded, setLanguagesLoaded] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState(() =>
-    urlLanguageId ? '' : (localStorage.getItem('srsSelectedLanguage') || '')
+    urlLanguageId ? '' : (storage.getItem('srsSelectedLanguage') || '')
   );
   const [syncedUrlLanguageKey, setSyncedUrlLanguageKey] = useState<string | null>(null);
   // Include Known (5): stats count all due SRS cards; excluding 5 hid due "Known" words from sessions.
@@ -142,23 +142,6 @@ const SrsReview = () => {
     };
     fetchLanguages();
   }, []);
-
-  const urlSyncKey = languagesLoaded ? (urlLanguageId ?? '') : null;
-  if (urlSyncKey !== null && syncedUrlLanguageKey !== urlSyncKey) {
-    setSyncedUrlLanguageKey(urlSyncKey);
-    if (urlLanguageId) {
-      const isUrlValid = languages.some(lang => String(lang.languageId) === urlLanguageId);
-      const nextLanguage = isUrlValid
-        ? urlLanguageId
-        : (() => {
-            const saved = storage.getItem('srsSelectedLanguage') || '';
-            return languages.some(lang => String(lang.languageId) === saved) ? saved : '';
-          })();
-      if (selectedLanguage !== nextLanguage) {
-        setSelectedLanguage(nextLanguage);
-      }
-    }
-  }
 
   useEffect(() => {
     if (languagesLoaded && urlLanguageId && selectedLanguage === urlLanguageId) {
@@ -293,6 +276,58 @@ const SrsReview = () => {
   if (prevSettings !== settings) {
     setPrevSettings(settings);
     setLocalSettings(buildLocalSettings(settings));
+  }
+
+  const resetLanguageSessionState = () => {
+    setLoading(false);
+    setStatusNotice(null);
+    setStats(null);
+    setStatsLoading(false);
+    setForecast([]);
+    setHeatmap([]);
+    setAnalytics(null);
+    setSuspendedCards([]);
+    setInspectedCardId(null);
+    setEditingCard(null);
+    setRetranslateTrayOpen(false);
+    setSavingAnswerTranslation(false);
+    setSubmitting(false);
+    setSessionStarted(false);
+    setSessionComplete(false);
+    setQueue({ unseen: [], learning: [] });
+    setCurrentCard(null);
+    setLastGrade(null);
+    setUndoVisible(false);
+  };
+
+  const prevLanguageForSessionRef = useRef(selectedLanguage);
+  useEffect(() => {
+    if (prevLanguageForSessionRef.current !== selectedLanguage) {
+      prevLanguageForSessionRef.current = selectedLanguage;
+      sessionIdRef.current++;
+      gradedCardIdsRef.current.clear();
+    }
+  }, [selectedLanguage]);
+
+  const urlSyncKey = languagesLoaded ? (urlLanguageId ?? '') : null;
+  if (urlSyncKey !== null && syncedUrlLanguageKey !== urlSyncKey) {
+    const wasSynced = syncedUrlLanguageKey !== null;
+    setSyncedUrlLanguageKey(urlSyncKey);
+    if (urlLanguageId) {
+      const isUrlValid = languages.some(lang => String(lang.languageId) === urlLanguageId);
+      const nextLanguage = isUrlValid
+        ? urlLanguageId
+        : (() => {
+            const saved = storage.getItem('srsSelectedLanguage') || '';
+            return languages.some(lang => String(lang.languageId) === saved) ? saved : '';
+          })();
+      if (selectedLanguage !== nextLanguage) {
+        setSelectedLanguage(nextLanguage);
+        if (wasSynced) {
+          resetLanguageSessionState();
+        }
+      }
+    }
   }
 
   // Load stats when language changes
@@ -768,9 +803,7 @@ const SrsReview = () => {
     if (langId === selectedLanguage) return;
     sessionIdRef.current++;
     gradedCardIdsRef.current.clear();
-    setStatusNotice(null);
     setSelectedLanguage(langId);
-    setLoading(false);
     storage.setItem('srsSelectedLanguage', langId);
     if (searchParams.has('languageId') || langId) {
       const nextParams = new URLSearchParams(searchParams);
@@ -778,21 +811,7 @@ const SrsReview = () => {
       else nextParams.delete('languageId');
       setSearchParams(nextParams, { replace: true });
     }
-    setStats(null);
-    setStatsLoading(false);
-    setForecast([]);
-    setHeatmap([]);
-    setAnalytics(null);
-    setSuspendedCards([]);
-    setInspectedCardId(null);
-    setEditingCard(null);
-    setRetranslateTrayOpen(false);
-    setSavingAnswerTranslation(false);
-    setSubmitting(false);
-    setSessionStarted(false);
-    setSessionComplete(false);
-    setQueue({ unseen: [], learning: [] });
-    setCurrentCard(null);
+    resetLanguageSessionState();
   };
 
   const handleStatusFilterChange = (e: React.ChangeEvent<HTMLInputElement>) => {

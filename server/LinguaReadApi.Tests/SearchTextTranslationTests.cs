@@ -39,6 +39,25 @@ public class SearchTextTranslationTests
     }
 
     [Fact]
+    public void DeckBrowserTagFilter_NormalizesLegacyTagsInSql()
+    {
+        using var context = CreateNpgsqlContext();
+
+        var sql = SrsController.ApplyDeckTagFilter(context.SrsCardReviews, "verb,leech").ToQueryString();
+
+        Assert.Contains("regexp_replace", sql);
+        Assert.Contains("btrim", sql);
+        Assert.Contains("lower", sql);
+        Assert.Contains("concat", sql);
+        Assert.Contains(@"btrim(lower(s.""Tags""), ' 	", sql);
+        Assert.Contains(@"[[:space:]]*,[[:space:]]*", sql);
+        Assert.Contains("LIKE @token_contains", sql);
+        Assert.Contains("LIKE @token1_contains", sql);
+        Assert.Contains("%,verb,%", sql);
+        Assert.Contains("%,leech,%", sql);
+    }
+
+    [Fact]
     public void LibrarySearch_FoldsNamesTitlesAuthorsAndQueryInSql()
     {
         using var context = CreateNpgsqlContext();

@@ -449,6 +449,13 @@ public class SrsDeckBrowserTests
         Assert.False((await context.SrsCardReviews.FindAsync(6))!.IsSuspended);
 
         // Status-driven suspensions (Ignored & retired Known) refuse UnsuspendCard
+        context.UserSettings.Add(new UserSettings
+        {
+            UserId = userId,
+            SrsKnownCardAction = SrsCardLifecycle.KnownAction.Suspend,
+        });
+        await context.SaveChangesAsync();
+
         Assert.IsType<BadRequestObjectResult>(await controller.UnsuspendCard(2));
         Assert.IsType<BadRequestObjectResult>(await controller.UnsuspendCard(3));
         Assert.IsType<BadRequestObjectResult>((await controller.SuspendCard(2)).Result);
@@ -579,5 +586,238 @@ public class SrsDeckBrowserTests
         Assert.Equal("eat", (await context.WordTranslations.SingleAsync(t => t.WordId == 10)).Translation);
         Assert.Equal(0, await context.SrsReviewLogs.CountAsync());
         Assert.Equal(0, await context.SrsDeckStudyEntries.CountAsync());
+    }
+
+    [Fact]
+    public async Task UnsuspendAndSuspend_RespectSrsKnownCardActionSetting()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.UserSettings.Add(new UserSettings
+        {
+            UserId = userId,
+            SrsKnownCardAction = SrsCardLifecycle.KnownAction.Keep,
+        });
+        context.Words.AddRange(
+            new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "saber", Status = SrsCardLifecycle.StatusKnown },
+            new Word { WordId = 2, UserId = userId, LanguageId = 1, Term = "conocer", Status = SrsCardLifecycle.StatusKnown });
+        context.SrsCardReviews.AddRange(
+            new SrsCardReview
+            {
+                SrsCardReviewId = 1, UserId = userId, WordId = 1,
+                IsSuspended = true, SuspendReason = SrsSuspendReasons.Known, NextReviewAt = FixedNowUtc,
+            },
+            new SrsCardReview
+            {
+                SrsCardReviewId = 2, UserId = userId, WordId = 2,
+                IsSuspended = true, SuspendReason = SrsSuspendReasons.Manual, NextReviewAt = FixedNowUtc,
+            });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId);
+
+        // Under "keep", even a card with SuspendReason == Known can be unsuspended, and SuspendCard treats it as already suspended.
+        Assert.IsType<OkObjectResult>((await controller.SuspendCard(1)).Result);
+        Assert.IsType<OkObjectResult>(await controller.UnsuspendCard(1));
+        var card1 = await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 1);
+        Assert.False(card1.IsSuspended);
+        Assert.Null(card1.SuspendReason);
+
+        // Switching setting to "suspend" rejects resuming a Known word even if SuspendReason == Manual.
+        var settings = await context.UserSettings.SingleAsync(s => s.UserId == userId);
+        settings.SrsKnownCardAction = SrsCardLifecycle.KnownAction.Suspend;
+        await context.SaveChangesAsync();
+
+        Assert.IsType<BadRequestObjectResult>(await controller.UnsuspendCard(2));
+        Assert.IsType<BadRequestObjectResult>((await controller.SuspendCard(2)).Result);
+        var card2 = await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 2);
+        Assert.True(card2.IsSuspended);
+        Assert.Equal(SrsSuspendReasons.Manual, card2.SuspendReason);
+    }
+
+    [Fact]
+    public void SrsTagHelpers_ValidatesRawCountLimits_AndHandlesNullOrOverlappingDeltas()
+    {
+        Assert.False(SrsTagHelpers.TryValidateTagEdits(["valid", ""], out _, out _));
+        Assert.False(SrsTagHelpers.TryValidateTagEdits(["valid", "   "], out _, out _));
+        Assert.False(SrsTagHelpers.TryValidateTagEdits([new string('a', SrsTagHelpers.MaxTagLength + 1)], out _, out _));
+        Assert.False(SrsTagHelpers.TryValidateTagEdits(["a,b"], out _, out _));
+        Assert.False(SrsTagHelpers.TryValidateTagEdits(["bad\ntag"], out _, out _));
+        Assert.False(SrsTagHelpers.TryValidateTagEdits(["bad\0tag"], out _, out _));
+
+        var fiftyUnique = Enumerable.Range(1, SrsTagHelpers.MaxTagEditsPerRequest).Select(i => $"tag_{i}").ToList();
+        Assert.True(SrsTagHelpers.TryValidateTagEdits(fiftyUnique, out var normalized50, out var error50));
+        Assert.Null(error50);
+        Assert.Equal(SrsTagHelpers.MaxTagEditsPerRequest, normalized50.Count);
+
+        // 51 raw items fail even if all are duplicates.
+        var fiftyOneDuplicates = Enumerable.Repeat("dup", SrsTagHelpers.MaxTagEditsPerRequest + 1).ToList();
+        Assert.False(SrsTagHelpers.TryValidateTagEdits(fiftyOneDuplicates, out _, out _));
+
+        // ApplyDelta safely ignores null/empty removeTags and processes remove before add on overlapping tags.
+        var updated = SrsTagHelpers.ApplyDelta("Core,leech", ["core", "new"], [null!, "  ", "CORE"]);
+        Assert.Equal("leech,core,new", updated);
+    }
+
+    [Fact]
+    public async Task UpdateCard_LegacyTags_RejectsInvalidTags_AndClearsOnEmpty()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.Words.Add(new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "casa", Status = 2 });
+        context.SrsCardReviews.Add(new SrsCardReview
+        {
+            SrsCardReviewId = 10, UserId = userId, WordId = 1, Tags = "noun,leech", Flag = 1, NextReviewAt = FixedNowUtc,
+        });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId);
+
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateCard(10, new SrsCardPatchDto
+        {
+            Tags = new string('x', SrsTagHelpers.MaxTagLength + 1),
+        })).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateCard(10, new SrsCardPatchDto
+        {
+            Tags = "valid,bad\ntag",
+        })).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateCard(10, new SrsCardPatchDto
+        {
+            Tags = string.Join(",", Enumerable.Repeat("dup", SrsTagHelpers.MaxTagEditsPerRequest + 1)),
+        })).Result);
+
+        // Persisted tags unchanged after validation failures.
+        Assert.Equal("noun,leech", (await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 10)).Tags);
+
+        // Valid replacement normalizes and empty clears to null.
+        var replaced = Unwrap(await controller.UpdateCard(10, new SrsCardPatchDto { Tags = " Alpha , beta , ALPHA " }));
+        Assert.Equal("Alpha,beta", replaced.Tags);
+        Assert.False(replaced.IsLeech);
+
+        var cleared = Unwrap(await controller.UpdateCard(10, new SrsCardPatchDto { Tags = "" }));
+        Assert.Null(cleared.Tags);
+        Assert.False(cleared.IsLeech);
+        Assert.Null((await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 10)).Tags);
+    }
+
+    [Fact]
+    public async Task GetDeckCards_MatchesLegacyWhitespaceAndTabPaddedTags()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.Words.AddRange(
+            new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "uno", Status = 2 },
+            new Word { WordId = 2, UserId = userId, LanguageId = 1, Term = "dos", Status = 2 },
+            new Word { WordId = 3, UserId = userId, LanguageId = 1, Term = "tres", Status = 2 });
+        context.SrsCardReviews.AddRange(
+            new SrsCardReview { SrsCardReviewId = 1, UserId = userId, WordId = 1, Tags = "verb,  leech", NextReviewAt = FixedNowUtc },
+            new SrsCardReview { SrsCardReviewId = 2, UserId = userId, WordId = 2, Tags = "verb,\tleech", NextReviewAt = FixedNowUtc },
+            new SrsCardReview { SrsCardReviewId = 3, UserId = userId, WordId = 3, Tags = "  verb \r\n,\t noun  ", NextReviewAt = FixedNowUtc });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId);
+
+        var byTag = Unwrap(await controller.GetDeckCards(1, tags: "leech"));
+        Assert.Equal(new[] { 1, 2 }, byTag.Items.Select(i => i.SrsCardReviewId).OrderBy(id => id));
+
+        var byLeech = Unwrap(await controller.GetDeckCards(1, leech: true));
+        Assert.Equal(new[] { 1, 2 }, byLeech.Items.Select(i => i.SrsCardReviewId).OrderBy(id => id));
+
+        var byMultiple = Unwrap(await controller.GetDeckCards(1, tags: "verb,noun"));
+        Assert.Equal([3], byMultiple.Items.Select(i => i.SrsCardReviewId));
+    }
+
+    [Fact]
+    public async Task SubmitReview_ReturnsConflictWithCardBuriedCode_WhenCardIsBuried()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.Words.Add(new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "enterrado", Status = 2 });
+        context.SrsCardReviews.Add(new SrsCardReview
+        {
+            SrsCardReviewId = 1,
+            UserId = userId,
+            WordId = 1,
+            NextReviewAt = FixedNowUtc.AddHours(-1),
+            BuriedUntil = FixedNowUtc.AddHours(8),
+        });
+        await context.SaveChangesAsync();
+
+        var result = await CreateController(context, userId).SubmitReview(new SrsReviewSubmitDto
+        {
+            SrsCardReviewId = 1,
+            Grade = 2,
+        });
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Contains("card_buried", conflict.Value?.ToString() ?? "");
+        Assert.Equal(0, await context.SrsReviewLogs.CountAsync());
+    }
+
+    [Fact]
+    public async Task PreviewCardContent_RejectsCrossUserOrWrongLanguageSources_AndInvalidExampleCombinations()
+    {
+        await using var context = CreateContext();
+        var userA = Guid.NewGuid();
+        var userB = Guid.NewGuid();
+        context.Languages.AddRange(
+            new Language { LanguageId = 1, Name = "Spanish", Code = "es" },
+            new Language { LanguageId = 2, Name = "French", Code = "fr" });
+        context.Words.AddRange(
+            new Word { WordId = 1, UserId = userA, LanguageId = 1, Term = "gato", Status = 2 },
+            new Word { WordId = 2, UserId = userB, LanguageId = 1, Term = "perro", Status = 2 });
+        context.Texts.AddRange(
+            new Text { TextId = 10, UserId = userA, LanguageId = 2, Title = "WrongLang", Content = "gato" },
+            new Text { TextId = 11, UserId = userB, LanguageId = 1, Title = "OtherUser", Content = "gato" });
+        context.SrsPhrases.Add(new SrsPhrase
+        {
+            SrsPhraseId = 20, UserId = userB, WordId = 2, Sentence = "El perro corre.", CreatedAt = FixedNowUtc,
+        });
+        context.SrsCardReviews.Add(new SrsCardReview
+        {
+            SrsCardReviewId = 30, UserId = userA, WordId = 1, NextReviewAt = FixedNowUtc,
+        });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userA);
+
+        // Wrong-language TextId -> 404
+        Assert.IsType<NotFoundObjectResult>((await controller.PreviewCardContent(30, new SrsCardPreviewRequestDto
+        {
+            Example = new SrsCardExampleSelectionDto { Sentence = "El gato duerme.", TextId = 10 },
+        })).Result);
+
+        // Cross-user TextId -> 404
+        Assert.IsType<NotFoundObjectResult>((await controller.PreviewCardContent(30, new SrsCardPreviewRequestDto
+        {
+            Example = new SrsCardExampleSelectionDto { Sentence = "El gato duerme.", TextId = 11 },
+        })).Result);
+
+        // Cross-user PhraseId -> 404
+        Assert.IsType<NotFoundObjectResult>((await controller.PreviewCardContent(30, new SrsCardPreviewRequestDto
+        {
+            Example = new SrsCardExampleSelectionDto { PhraseId = 20 },
+        })).Result);
+
+        // AdditionalExamples without Example -> 400
+        Assert.IsType<BadRequestObjectResult>((await controller.PreviewCardContent(30, new SrsCardPreviewRequestDto
+        {
+            AdditionalExamples = [new SrsCardAdditionalExampleDto("El gato salta.")],
+        })).Result);
+
+        // PhraseId + Sentence together -> 400
+        Assert.IsType<BadRequestObjectResult>((await controller.PreviewCardContent(30, new SrsCardPreviewRequestDto
+        {
+            Example = new SrsCardExampleSelectionDto { PhraseId = 20, Sentence = "El gato duerme." },
+        })).Result);
+
+        // Default "translation" cardType never reports FallsBackToTranslation even without an example.
+        var translationModePreview = Unwrap(await controller.PreviewCardContent(30));
+        Assert.Equal("translation", translationModePreview.CardType);
+        Assert.False(translationModePreview.FallsBackToTranslation);
     }
 }

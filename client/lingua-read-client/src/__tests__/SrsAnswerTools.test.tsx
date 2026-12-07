@@ -1,5 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom';
 import SrsAnswerTools from '../components/srs/SrsAnswerTools';
@@ -681,5 +682,51 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     ], 'cadeia');
 
     expect(links.map(l => l.label)).toEqual(['Reverso Context', 'Reverso Conjugator', 'Google', 'Context']);
+  });
+
+  it('blocks data-router navigation when modal SrsCardEditor has unsaved changes and supports Keep editing / Discard changes', async () => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: '/srs',
+          element: (
+            <SrsCardEditor
+              cardId={2783}
+              term="velas"
+              sourceLanguageCode="pt"
+              targetLanguageCode="EN"
+              onClose={vi.fn()}
+              onSaved={vi.fn()}
+            />
+          ),
+        },
+        { path: '/other', element: <div>Other route</div> },
+      ],
+      { initialEntries: ['/srs'] }
+    );
+
+    render(<RouterProvider router={router} />);
+
+    const textarea = await screen.findByLabelText('Translation');
+    fireEvent.change(textarea, { target: { value: 'dirty candles' } });
+
+    await act(async () => {
+      void router.navigate('/other');
+    });
+
+    const discardModal = await screen.findByTestId('unsaved-changes-modal');
+    expect(within(discardModal).getByText('Unsaved changes')).toBeInTheDocument();
+    fireEvent.click(within(discardModal).getByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByTestId('unsaved-changes-modal')).not.toBeInTheDocument());
+    expect(router.state.location.pathname).toBe('/srs');
+    expect(screen.getByLabelText('Translation')).toHaveValue('dirty candles');
+
+    await act(async () => {
+      void router.navigate('/other');
+    });
+    const discardModal2 = await screen.findByTestId('unsaved-changes-modal');
+    fireEvent.click(within(discardModal2).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/other'));
+    expect(screen.getByText('Other route')).toBeInTheDocument();
   });
 });

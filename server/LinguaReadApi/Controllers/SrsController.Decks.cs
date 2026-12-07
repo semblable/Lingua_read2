@@ -36,14 +36,13 @@ public partial class SrsController
             .Select(g => new { LanguageId = g.Key, TotalCards = g.Count() })
             .ToDictionaryAsync(g => g.LanguageId, g => g.TotalCards, cancellationToken);
 
-        var deckSettingsLanguageIds = await _context.SrsDeckSettings
+        var deckSettings = await _context.SrsDeckSettings
             .AsNoTracking()
             .Where(ds => ds.UserId == userId)
-            .Select(ds => ds.LanguageId)
-            .ToListAsync(cancellationToken);
+            .ToDictionaryAsync(ds => ds.LanguageId, cancellationToken);
 
         var deckLanguageIds = cardTotals.Keys
-            .Concat(deckSettingsLanguageIds)
+            .Concat(deckSettings.Keys)
             .Distinct()
             .ToArray();
 
@@ -58,7 +57,9 @@ public partial class SrsController
             settings,
             day,
             dueCardsQuery,
-            otherDeckIds: deckLanguageIds);
+            otherDeckIds: deckLanguageIds,
+            preloadedDeckSettings: deckSettings,
+            cancellationToken: cancellationToken);
 
         var languages = await _context.Languages
             .AsNoTracking()
@@ -147,7 +148,7 @@ public partial class SrsController
             filteredQuery = filteredQuery.Where(scr =>
                 (scr.IsSuspended && scr.SuspendReason == SrsSuspendReasons.Leech) ||
                 (scr.Tags != null &&
-                 ("," + scr.Tags.Replace(", ", ",").Replace(" ,", ",").Trim().ToLower() + ",").Contains(leechToken)));
+                 SrsTagHelpers.NormalizeForMatch(scr.Tags).Contains(leechToken)));
         }
 
         if (missingTranslation)
@@ -177,10 +178,11 @@ public partial class SrsController
             }
         }
 
+        bool hasFilters = !ReferenceEquals(filteredQuery, baseQuery);
         var orderedQuery = ApplyDeckSort(filteredQuery, sortBy);
 
         int deckTotalCards = await baseQuery.CountAsync(cancellationToken);
-        int totalCount = await filteredQuery.CountAsync(cancellationToken);
+        int totalCount = hasFilters ? await filteredQuery.CountAsync(cancellationToken) : deckTotalCards;
         int totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling((double)totalCount / pageSize);
 
         var dueQuery = AvailableDeckCards(userId, now, languageId)
@@ -191,7 +193,8 @@ public partial class SrsController
             settings,
             day,
             dueQuery,
-            otherDeckIds: [languageId]);
+            otherDeckIds: [languageId],
+            cancellationToken: cancellationToken);
         var budget = budgets.GetValueOrDefault(languageId);
         int dueCount = budget == null ? 0 : budget.Due.Learning + budget.Due.NewCards + budget.Due.Reviews;
         int availableToday = budget == null ? 0 : budget.Due.Learning + budget.ReviewableReviews + budget.ReviewableNew;
@@ -200,8 +203,10 @@ public partial class SrsController
             .Where(scr => scr.Tags != null && scr.Tags != "")
             .Select(scr => scr.Tags!)
             .Distinct()
+            .OrderBy(t => t)
             .ToListAsync(cancellationToken);
         var availableTags = rawTags
+            .OrderBy(t => t, StringComparer.Ordinal)
             .SelectMany(SrsTagHelpers.Split)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
@@ -358,7 +363,7 @@ public partial class SrsController
         };
     }
 
-    private static IQueryable<SrsCardReview> ApplyDeckTagFilter(IQueryable<SrsCardReview> query, string? tags)
+    internal static IQueryable<SrsCardReview> ApplyDeckTagFilter(IQueryable<SrsCardReview> query, string? tags)
     {
         if (string.IsNullOrWhiteSpace(tags)) return query;
         var tagList = tags
@@ -366,13 +371,14 @@ public partial class SrsController
             .Select(t => t.ToLowerInvariant())
             .Where(t => t.Length > 0)
             .Distinct()
+            .Take(SrsTagHelpers.MaxTagEditsPerRequest)
             .ToList();
         foreach (var tag in tagList)
         {
             var token = "," + tag + ",";
             query = query.Where(scr =>
                 scr.Tags != null &&
-                ("," + scr.Tags.Replace(", ", ",").Replace(" ,", ",").Trim().ToLower() + ",").Contains(token));
+                SrsTagHelpers.NormalizeForMatch(scr.Tags).Contains(token));
         }
         return query;
     }

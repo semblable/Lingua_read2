@@ -91,11 +91,13 @@ export function parseDeckBrowserParams(searchParams: URLSearchParams): DeckBrows
   const rawSort = (searchParams.get('sort') ?? '').trim().toLowerCase();
   const sortBy: DeckSortBy = VALID_SORTS.has(rawSort) ? (rawSort as DeckSortBy) : DEFAULT_DECK_SORT;
 
-  const parsedPage = Number.parseInt(searchParams.get('page') ?? '1', 10);
-  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+  const rawPage = (searchParams.get('page') ?? '').trim();
+  const parsedPage = /^\d+$/.test(rawPage) ? Number.parseInt(rawPage, 10) : 1;
+  const page = Number.isSafeInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
 
-  const parsedCardId = Number.parseInt(searchParams.get('cardId') ?? '', 10);
-  const cardId = Number.isFinite(parsedCardId) && parsedCardId > 0 ? parsedCardId : null;
+  const rawCardId = (searchParams.get('cardId') ?? '').trim();
+  const parsedCardId = /^\d+$/.test(rawCardId) ? Number.parseInt(rawCardId, 10) : NaN;
+  const cardId = Number.isSafeInteger(parsedCardId) && parsedCardId > 0 ? parsedCardId : null;
 
   return {
     search,

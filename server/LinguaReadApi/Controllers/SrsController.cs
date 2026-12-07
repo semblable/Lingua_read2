@@ -660,7 +660,8 @@ namespace LinguaReadApi.Controllers
                 .ToListAsync(cancellationToken);
 
             var budgetsByDeck = await LoadDeckBudgetsAsync(userId, languageId, settings, day,
-                cardQuery.Where(IsDue(now, day.TomorrowStartUtc)), cardCounts.Select(c => c.LanguageId));
+                cardQuery.Where(IsDue(now, day.TomorrowStartUtc)), cardCounts.Select(c => c.LanguageId),
+                cancellationToken: cancellationToken);
             var budgets = budgetsByDeck.Values;
             int dueLearnCount = budgets.Sum(budget => budget.Due.Learning);
             int dueNewCount = budgets.Sum(budget => budget.Due.NewCards);
@@ -751,8 +752,13 @@ namespace LinguaReadApi.Controllers
                             .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
                         if (card == null) return (NotFound(), 0, false);
 
+                        var settings = await _context.UserSettings
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+                        bool retireKnown = SrsCardLifecycle.KnownCardAction(settings) == SrsCardLifecycle.KnownAction.Suspend;
+
                         if (card.Word.Status == SrsCardLifecycle.StatusIgnored ||
-                            (card.IsSuspended && card.SuspendReason == SrsSuspendReasons.Known))
+                            (card.IsSuspended && card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
                         {
                             return (BadRequest(new
                             {
@@ -803,7 +809,7 @@ namespace LinguaReadApi.Controllers
 
         // POST: api/srs/unsuspend/{cardId}
         [HttpPost("unsuspend/{cardId}")]
-        public async Task<IActionResult> UnsuspendCard(int cardId)
+        public async Task<IActionResult> UnsuspendCard(int cardId, CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
             try
@@ -814,16 +820,22 @@ namespace LinguaReadApi.Controllers
                     {
                         var card = await _context.SrsCardReviews
                             .Include(scr => scr.Word)
-                            .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId);
+                            .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
                         if (card == null) return NotFound();
+
+                        var settings = await _context.UserSettings
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+                        bool retireKnown = SrsCardLifecycle.KnownCardAction(settings) == SrsCardLifecycle.KnownAction.Suspend;
+
                         // Ignored words never come up in review; changing the word's status lifts that suspension.
                         if (card.Word.Status == SrsCardLifecycle.StatusIgnored)
                             return BadRequest(new { Message = "The word is ignored; change its status in the reader to review it again." });
-                        if (card.SuspendReason == SrsSuspendReasons.Known && card.Word.Status == SrsCardLifecycle.StatusKnown)
+                        if (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown)
                             return BadRequest(new { Message = "The word is marked Known and retired from review; change its status in the reader or update Known-word SRS settings to review it again." });
                         card.IsSuspended = false;
                         card.SuspendReason = null;
-                        await _context.SaveChangesAsync();
+                        await _context.SaveChangesAsync(cancellationToken);
                         return Ok(new { Message = "Card unsuspended." });
                     });
             }
@@ -894,6 +906,8 @@ namespace LinguaReadApi.Controllers
 
             List<string> addTags = new();
             List<string> removeTags = new();
+            bool replaceTags = dto.Tags != null;
+            string? replacementTags = null;
             if (hasTagDelta)
             {
                 if (!SrsTagHelpers.TryValidateTagEdits(dto.AddTags, out addTags, out var addError))
@@ -901,54 +915,41 @@ namespace LinguaReadApi.Controllers
                 if (!SrsTagHelpers.TryValidateTagEdits(dto.RemoveTags, out removeTags, out var removeError))
                     return BadRequest(new { Message = removeError });
             }
+            else if (replaceTags)
+            {
+                var rawTags = SrsTagHelpers.Split(dto.Tags);
+                if (!SrsTagHelpers.TryValidateTagEdits(rawTags, out var normalizedTags, out var tagsError))
+                    return BadRequest(new { Message = tagsError });
+                replacementTags = SrsTagHelpers.Format(normalizedTags);
+            }
 
             var userId = GetUserId();
-            if (hasTagDelta)
+            for (var attempt = 1; ; attempt++)
             {
-                for (var attempt = 1; ; attempt++)
+                try
                 {
-                    try
-                    {
-                        return await LessonStudyActivity.AtomicAsync(
-                            _context,
-                            userId,
-                            () => UpdateCardDeltaAsync(cardId, userId, dto.Flag, addTags, removeTags, cancellationToken));
-                    }
-                    catch (DbUpdateConcurrencyException) when (attempt < ReviewSaveAttempts)
-                    {
-                        _context.ChangeTracker.Clear();
-                    }
-                    catch (DbUpdateConcurrencyException)
-                    {
-                        return Conflict(new { Message = "The card changed in another session. Try again." });
-                    }
+                    return await RunWithPostgresUserLockAsync(
+                        userId,
+                        () => UpdateCardCoreAsync(
+                            cardId, userId, dto.Flag, replaceTags, replacementTags, addTags, removeTags, cancellationToken));
                 }
-            }
-
-            var card = await _context.SrsCardReviews
-                .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
-            if (card == null) return NotFound();
-
-            if (dto.Flag.HasValue)
-                card.Flag = Math.Clamp(dto.Flag.Value, 0, 4);
-            if (dto.Tags != null)
-                card.Tags = SrsTagHelpers.Format(SrsTagHelpers.Split(dto.Tags));
-
-            try
-            {
-                await _context.SaveChangesAsync(cancellationToken);
-                return Ok(ToCardPatchResult(card));
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                return Conflict(new { Message = "The card changed in another session. Try again." });
+                catch (DbUpdateConcurrencyException) when (attempt < ReviewSaveAttempts)
+                {
+                    _context.ChangeTracker.Clear();
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return Conflict(new { Message = "The card changed in another session. Try again." });
+                }
             }
         }
 
-        private async Task<ActionResult<SrsCardPatchResultDto>> UpdateCardDeltaAsync(
+        private async Task<ActionResult<SrsCardPatchResultDto>> UpdateCardCoreAsync(
             int cardId,
             Guid userId,
             int? flag,
+            bool replaceTags,
+            string? replacementTags,
             IReadOnlyList<string> addTags,
             IReadOnlyList<string> removeTags,
             CancellationToken cancellationToken)
@@ -959,7 +960,9 @@ namespace LinguaReadApi.Controllers
 
             if (flag.HasValue)
                 card.Flag = Math.Clamp(flag.Value, 0, 4);
-            if (addTags.Count > 0 || removeTags.Count > 0)
+            if (replaceTags)
+                card.Tags = replacementTags;
+            else if (addTags.Count > 0 || removeTags.Count > 0)
                 card.Tags = SrsTagHelpers.ApplyDelta(card.Tags, addTags, removeTags);
 
             await _context.SaveChangesAsync(cancellationToken);
@@ -1213,7 +1216,9 @@ namespace LinguaReadApi.Controllers
 
         private async Task<Dictionary<int, SrsDeckBudget>> LoadDeckBudgetsAsync(Guid userId, int? languageId,
             UserSettings? settings, SrsDayContext day, IQueryable<SrsCardReview> dueCards,
-            IEnumerable<int>? otherDeckIds = null)
+            IEnumerable<int>? otherDeckIds = null,
+            Dictionary<int, SrsDeckSettings>? preloadedDeckSettings = null,
+            CancellationToken cancellationToken = default)
         {
             var due = await dueCards.GroupBy(card => card.Word.LanguageId)
                 .Select(g => new
@@ -1223,7 +1228,7 @@ namespace LinguaReadApi.Controllers
                     NewCards = g.Count(card => !card.IsLearning && card.LastReviewedAt == null),
                     Reviews = g.Count(card => !card.IsLearning && card.LastReviewedAt != null)
                 })
-                .ToDictionaryAsync(g => g.LanguageId, g => new SrsDueCounts(g.Learning, g.NewCards, g.Reviews));
+                .ToDictionaryAsync(g => g.LanguageId, g => new SrsDueCounts(g.Learning, g.NewCards, g.Reviews), cancellationToken);
 
             // Older reviews predate recorded study days. Use their timestamps and
             // pre-review states to carry existing usage into the deck budgets.
@@ -1246,15 +1251,16 @@ namespace LinguaReadApi.Controllers
                     NewCards = g.Count(entry => entry.IsNewCard),
                     Reviews = g.Count(entry => !entry.IsNewCard)
                 })
-                .ToDictionaryAsync(g => g.LanguageId, g => new SrsStudyCounts(g.NewCards, g.Reviews));
+                .ToDictionaryAsync(g => g.LanguageId, g => new SrsStudyCounts(g.NewCards, g.Reviews), cancellationToken);
 
             var deckIds = languageId is int deckId ? new[] { deckId }
                 : due.Keys.Concat(studied.Keys).Concat(otherDeckIds ?? []).Distinct().ToArray();
             if (deckIds.Length == 0) return new();
 
-            var decks = await _context.SrsDeckSettings.AsNoTracking()
-                .Where(deck => deck.UserId == userId && deckIds.Contains(deck.LanguageId))
-                .ToDictionaryAsync(deck => deck.LanguageId);
+            var decks = preloadedDeckSettings
+                ?? await _context.SrsDeckSettings.AsNoTracking()
+                    .Where(deck => deck.UserId == userId && deckIds.Contains(deck.LanguageId))
+                    .ToDictionaryAsync(deck => deck.LanguageId, cancellationToken);
             var defaults = SrsDeckLimits.FromDefaults(settings);
             return deckIds.ToDictionary(id => id, id => new SrsDeckBudget(
                 defaults.WithOverrides(decks.GetValueOrDefault(id), day.Today, day.NowUtc),
@@ -1935,7 +1941,8 @@ namespace LinguaReadApi.Controllers
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
             var day = DayContext(settings, timezoneOffsetMinutes, now);
             var baseQuery = AvailableCards(userId, now, languageId).Where(IsDue(now, day.TomorrowStartUtc));
-            var budgets = await LoadDeckBudgetsAsync(userId, languageId, settings, day, baseQuery);
+            var budgets = await LoadDeckBudgetsAsync(userId, languageId, settings, day, baseQuery,
+                cancellationToken: cancellationToken);
             if (!budgets.TryGetValue(languageId, out var budget) || budget.ReviewableNew <= 0)
                 return null;
 

@@ -152,6 +152,7 @@ local state = {
   word_cache = {},           -- key -> { wordId, status, translation }
   manually_graded = {},      -- key -> true (protects against background auto-translate overwrite)
   term_save_seq = {},        -- key -> monotonic save sequence
+  term_status_seq = {},      -- key -> monotonic explicit grade sequence
   next_save_seq = 0,
   appending_terms = {},      -- key -> true while + AI request is in flight
 
@@ -194,6 +195,7 @@ local state = {
   popup_rect = nil,
   text_input_active = false,
   text_input_timer = nil,
+  text_input_seq = 0,
   drag = nil, -- { cue_idx, anchor_idx, current_idx, start_vx, start_vy, moved }
   token_rects = {},
   sub_zone_rect = nil,
@@ -254,6 +256,7 @@ local update_keybindings
 local close_popup
 local recompute_hover_from_mouse
 local sync_cues_for_pos
+local point_in_rect
 
 ---------------------------------------------------------------------------
 -- Pure-Lua JSON encoder (handles nil-omission, UTF-8 pass-through, arrays)
@@ -1690,6 +1693,7 @@ local function set_window_dragging_suppressed(suppress)
 end
 
 local function cancel_text_input()
+  state.text_input_seq = (state.text_input_seq or 0) + 1
   if state.text_input_timer then
     state.text_input_timer:kill()
     state.text_input_timer = nil
@@ -1720,6 +1724,7 @@ local function reset_active_session_fields()
   state.word_cache = {}
   state.manually_graded = {}
   state.term_save_seq = {}
+  state.term_status_seq = {}
   state.next_save_seq = 0
   state.appending_terms = {}
   state.current_cue_idx = nil
@@ -1923,6 +1928,9 @@ local function fetch_lookup(mode, include_sentence)
   local target_term = p.term
   local target_popup = p
   local effective_mode = mode or "word"
+  if effective_mode == "context" and p.appending then
+    return
+  end
   local has_existing_trans = (type(p.translation) == "string" and trim(p.translation) ~= "")
   local sentence_only = (include_sentence == true and effective_mode == "word" and has_existing_trans)
 
@@ -1948,7 +1956,7 @@ local function fetch_lookup(mode, include_sentence)
     mode = effective_mode,
     includeSentenceTranslation = include_sentence and true or false,
   }, { timeout = 30, playback_only = true }, function(ok, data, _, err)
-    if state.session_gen ~= gen or state.popup ~= target_popup or target_popup.term ~= target_term then
+    if state.session_gen ~= gen or state.popup ~= target_popup then
       return
     end
     if sentence_only then
@@ -1979,9 +1987,18 @@ local function fetch_lookup(mode, include_sentence)
     end
     if type(data.translation) == "string" and data.translation ~= "" then
       target_popup.translation = data.translation
-      local existing = state.word_cache[target_term] or { status = target_popup.status or 0 }
-      existing.translation = data.translation
-      state.word_cache[target_term] = existing
+      if effective_mode ~= "context" then
+        local cache_key = (target_popup.term and target_popup.term ~= "") and target_popup.term or target_term
+        local existing = state.word_cache[cache_key]
+        if not existing then
+          state.word_cache[cache_key] = {
+            status = target_popup.status or 0,
+            translation = data.translation,
+          }
+        elseif existing.translation == nil or trim(existing.translation) == "" then
+          existing.translation = data.translation
+        end
+      end
     end
     if type(data.provider) == "string" and data.provider ~= "" then
       target_popup.provider = data.provider
@@ -2113,6 +2130,7 @@ local function open_word_popup(cue_idx, start_idx, end_idx, anchor_idx)
     word_id = word_id,
     status = status,
     translation = translation,
+    saved_translation = (translation and translation ~= "") and translation or nil,
     provider = provider,
     sentence_translation = nil,
     loading = false,
@@ -2291,12 +2309,25 @@ local function apply_word_save_response(term, gen, data, fallback_status, save_s
     return
   end
 
+  local canon_cur = (canon and canon ~= term) and state.word_cache[canon] or nil
   local server_status = (type(data.status) == "number" and data.status >= 1) and data.status or nil
-  local apply_status = server_status ~= nil and (accept_server_status == true or cur.status == nil or cur.status == 0)
+  local term_explicit = (state.term_status_seq[term] or 0) > 0
+  local canon_explicit = (canon ~= nil and canon ~= term and (state.term_status_seq[canon] or 0) > 0)
+  local has_explicit_grade = term_explicit or canon_explicit
+  local apply_status = server_status ~= nil
+    and not (canon_explicit and not term_explicit)
+    and (cur.status == nil or cur.status == 0 or (accept_server_status == true and not has_explicit_grade))
   local status_changed = false
+  local resolved_status = nil
   if apply_status then
     status_changed = (cur.status ~= server_status)
     cur.status = server_status
+    resolved_status = server_status
+  elseif canon_explicit and not term_explicit and accept_server_status == true
+    and canon_cur and type(canon_cur.status) == "number" and canon_cur.status >= 1 then
+    status_changed = (cur.status ~= canon_cur.status)
+    cur.status = canon_cur.status
+    resolved_status = canon_cur.status
   elseif cur.status == nil then
     cur.status = fallback_status
   end
@@ -2310,6 +2341,7 @@ local function apply_word_save_response(term, gen, data, fallback_status, save_s
     if save_seq then
       state.term_save_seq[canon] = math.max(state.term_save_seq[canon] or 0, save_seq)
     end
+    state.term_status_seq[canon] = math.max(state.term_status_seq[canon] or 0, state.term_status_seq[term] or 0)
     state.word_cache[canon] = {
       wordId = cur.wordId,
       status = cur.status or fallback_status,
@@ -2325,7 +2357,7 @@ local function apply_word_save_response(term, gen, data, fallback_status, save_s
           if tk.isWord and (tk.term == term or (canon and tk.term == canon)) then
             if canon then tk.term = canon end
             tk.wordId = data.wordId
-            if apply_status then tk.status = server_status end
+            if resolved_status then tk.status = resolved_status end
             if saved_translation then tk.translation = saved_translation end
           end
         end
@@ -2335,11 +2367,12 @@ local function apply_word_save_response(term, gen, data, fallback_status, save_s
   local popup_changed = false
   if state.popup and (state.popup.term == term or (canon and state.popup.term == canon)) then
     state.popup.word_id = data.wordId
-    if apply_status then
-      state.popup.status = server_status
+    if resolved_status then
+      state.popup.status = resolved_status
     end
     if saved_translation then
       state.popup.translation = saved_translation
+      state.popup.saved_translation = saved_translation
       if not state.popup.provider or state.popup.provider == "" then
         state.popup.provider = "cached"
       end
@@ -2383,6 +2416,7 @@ local function grade_active_word(new_status)
 
   -- 0ms optimistic update
   local save_seq = next_term_save_seq(term)
+  state.term_status_seq[term] = save_seq
   state.manually_graded[term] = true
   state.word_cache[term] = {
     wordId = cached and cached.wordId or (state.popup and state.popup.word_id) or nil,
@@ -2440,6 +2474,7 @@ local function save_term_translation(term, cue_idx, new_translation, provider_la
   }
   if popup_match then
     state.popup.translation = clearing and nil or new_translation
+    state.popup.saved_translation = clearing and nil or new_translation
     state.popup.status = status
     state.popup.provider = clearing and nil or provider_label
     state.popup.error = nil
@@ -2500,6 +2535,7 @@ local function fetch_ai_append()
   if not state.popup or not state.language_id then return end
   local p = state.popup
   local target_term = p.term
+  local target_popup = p
   if not target_term or target_term == "" then return end
   if p.appending or state.appending_terms[target_term] then return end
 
@@ -2525,8 +2561,12 @@ local function fetch_ai_append()
     if state.session_gen ~= gen then
       return
     end
+    local same_popup = (state.popup == target_popup) or (state.popup ~= nil and state.popup.term == target_term)
     state.appending_terms[target_term] = nil
-    local same_popup = state.popup and state.popup.term == target_term
+    if same_popup and state.popup.term ~= target_term then
+      state.appending_terms[state.popup.term] = nil
+    end
+    target_popup.appending = false
     if same_popup then
       state.popup.appending = false
     end
@@ -2550,12 +2590,15 @@ local function fetch_ai_append()
       end
       return
     end
-    local existing = ""
-    if same_popup and type(state.popup.translation) == "string" then
-      existing = state.popup.translation
-    elseif state.word_cache[target_term] and type(state.word_cache[target_term].translation) == "string" then
-      existing = state.word_cache[target_term].translation
+    local save_term = same_popup and state.popup.term or target_term
+    local function non_empty_str(v)
+      return (type(v) == "string" and trim(v) ~= "") and v or nil
     end
+    local existing = (same_popup and non_empty_str(state.popup.saved_translation))
+      or (state.word_cache[save_term] and non_empty_str(state.word_cache[save_term].translation))
+      or (state.word_cache[target_term] and non_empty_str(state.word_cache[target_term].translation))
+      or (same_popup and (state.popup.provider ~= "ai") and non_empty_str(state.popup.translation))
+      or ""
     local prov = (type(data.provider) == "string" and data.provider ~= "") and data.provider or "ai"
     local combined = append_translation(existing, new_trans)
     if not combined then
@@ -2570,7 +2613,7 @@ local function fetch_ai_append()
     if prov ~= "ai" then
       show_toast("AI unavailable — added " .. prov .. " translation.", 3.0)
     end
-    save_term_translation(target_term, cue_idx, combined, (prov == "ai") and "ai" or prov)
+    save_term_translation(save_term, cue_idx, combined, (prov == "ai") and "ai" or prov)
   end)
 end
 
@@ -2586,11 +2629,14 @@ local function edit_translation()
     return
   end
 
-  local term = state.popup.term
-  local cue_idx = state.popup.cue_idx
+  local target_popup = state.popup
+  local term = target_popup.term
+  local cue_idx = target_popup.cue_idx
   local gen = state.session_gen
-  local current_single = (state.popup.translation or ""):gsub("\r?\n", " ")
+  local current_single = (target_popup.translation or ""):gsub("\r?\n", " ")
 
+  state.text_input_seq = (state.text_input_seq or 0) + 1
+  local seq = state.text_input_seq
   state.text_input_active = true
   update_keybindings()
   if should_pause_on_click() then
@@ -2600,12 +2646,14 @@ local function edit_translation()
   local done = false
   local opened_seen = false
   local function clear_timer()
+    if state.text_input_seq ~= seq then return end
     if state.text_input_timer then
       state.text_input_timer:kill()
       state.text_input_timer = nil
     end
   end
   local function finish()
+    if state.text_input_seq ~= seq then return end
     clear_timer()
     state.text_input_active = false
     update_keybindings()
@@ -2613,6 +2661,7 @@ local function edit_translation()
   end
 
   state.text_input_timer = mp.add_timeout(1.5, function()
+    if state.text_input_seq ~= seq then return end
     if not done and not opened_seen then
       done = true
       if type(input.terminate) == "function" then
@@ -2628,14 +2677,17 @@ local function edit_translation()
     default_text = current_single,
     cursor_position = #current_single + 1,
     opened = function()
+      if state.text_input_seq ~= seq then return end
       opened_seen = true
       clear_timer()
     end,
     edited = function()
+      if state.text_input_seq ~= seq then return end
       opened_seen = true
       clear_timer()
     end,
     submit = function(text)
+      if state.text_input_seq ~= seq then return end
       if not done then
         done = true
         if type(input.terminate) == "function" then
@@ -2647,14 +2699,19 @@ local function edit_translation()
         local orig = trim(current_single)
         if t == orig then
           show_toast("Translation unchanged.", 1.5)
-        elseif t == "" then
-          save_term_translation(term, cue_idx, "", nil, true)
         else
-          save_term_translation(term, cue_idx, t, "edited")
+          local save_term = (state.popup == target_popup and type(target_popup.term) == "string" and target_popup.term ~= "") and target_popup.term or term
+          local save_cue_idx = (state.popup == target_popup and target_popup.cue_idx) or cue_idx
+          if t == "" then
+            save_term_translation(save_term, save_cue_idx, "", nil, true)
+          else
+            save_term_translation(save_term, save_cue_idx, t, "edited")
+          end
         end
       end
     end,
     closed = function()
+      if state.text_input_seq ~= seq then return end
       if not done then
         done = true
         finish()
@@ -3374,7 +3431,9 @@ local function cycle_draft_field(row_id, dir)
   elseif row_id == "ref_track" then
     local options_ids = { false }
     for i = 1, #d.tracks do
-      options_ids[#options_ids + 1] = d.tracks[i].id
+      if d.tracks[i].id ~= d.study_track_id then
+        options_ids[#options_ids + 1] = d.tracks[i].id
+      end
     end
     local idx = 1
     for i = 1, #options_ids do
@@ -3518,6 +3577,10 @@ local function init_menu_draft()
   if not state.active and not ref_track then
     ref_track = pick_default_ref_track(tracks, study_track and study_track.id, state.server_prefs.translationTargetLanguageCode)
     ref_track_auto = (ref_track ~= nil)
+  end
+  if study_track and ref_track and ref_track.id == study_track.id then
+    ref_track = nil
+    ref_track_auto = false
   end
 
   local lang_id = state.active and state.language_id
@@ -4502,7 +4565,7 @@ end
 ---------------------------------------------------------------------------
 -- Dynamic OSD dimensions, mouse hit-testing, & mpv.net-safe keybind manager
 ---------------------------------------------------------------------------
-local function point_in_rect(x, y, r)
+point_in_rect = function(x, y, r)
   return r and x >= r.x0 and x <= r.x1 and y >= r.y0 and y <= r.y1
 end
 
@@ -5233,6 +5296,7 @@ local function on_live_sub_text(_, val)
     state.drag = nil
   end
   if had_popup then
+    cancel_text_input()
     state.popup = nil
     state.popup_rect = nil
     state.hover_button_idx = nil

@@ -2,7 +2,7 @@ import '@testing-library/jest-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getInitialSettings, SettingsContext } from '../contexts/SettingsContext';
+import { getInitialSettings, SettingsContext, type Settings } from '../contexts/SettingsContext';
 import SrsDeckBrowser from '../pages/SrsDeckBrowser';
 import SrsDecks from '../pages/SrsDecks';
 import { ApiError } from '../utils/api/client';
@@ -174,7 +174,7 @@ const samplePreview = (overrides: Partial<SrsCardPreview> = {}): SrsCardPreview 
   ...overrides,
 });
 
-function renderDeckRoutes(initialEntries: string[]) {
+function renderDeckRoutes(initialEntries: string[], settingsOverrides: Partial<Settings> = {}) {
   const router = createMemoryRouter(
     [
       { path: '/srs/decks', element: <SrsDecks /> },
@@ -193,6 +193,7 @@ function renderDeckRoutes(initialEntries: string[]) {
           wordTranslationProvider: 'deepl',
           srsCardType: 'mixed',
           srsExampleSentenceDisplay: 'front',
+          ...settingsOverrides,
         },
         updateSetting: vi.fn(),
         loadingSettings: false,
@@ -674,5 +675,276 @@ describe('SrsDeckBrowser & SrsDecks', () => {
     fireEvent.click(within(modal).getByRole('button', { name: 'Keep editing' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(searchBox).toHaveValue('');
+  });
+
+  it('preserves trailing spaces in Search and trailing commas/spaces in Tags across debounced URL sync', async () => {
+    renderDeckRoutes(['/srs/decks/1']);
+    await screen.findByRole('table');
+
+    const searchBox = screen.getByLabelText('Search term or translation');
+    fireEvent.change(searchBox, { target: { value: 'el ' } });
+    await waitFor(() => {
+      expect(mockedGetSrsDeckCards).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ search: 'el' }),
+        expect.any(AbortSignal)
+      );
+    });
+    expect(searchBox).toHaveValue('el ');
+
+    fireEvent.change(searchBox, { target: { value: 'el gato' } });
+    await waitFor(() => {
+      expect(mockedGetSrsDeckCards).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ search: 'el gato' }),
+        expect.any(AbortSignal)
+      );
+    });
+    expect(searchBox).toHaveValue('el gato');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const tagBox = screen.getByLabelText('Tag (exact, comma-separated)');
+    fireEvent.change(tagBox, { target: { value: 'leech, ' } });
+    await waitFor(() => {
+      expect(mockedGetSrsDeckCards).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ tags: ['leech'] }),
+        expect.any(AbortSignal)
+      );
+    });
+    expect(tagBox).toHaveValue('leech, ');
+
+    fireEvent.change(tagBox, { target: { value: 'leech, verb' } });
+    await waitFor(() => {
+      expect(mockedGetSrsDeckCards).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ tags: ['leech', 'verb'] }),
+        expect.any(AbortSignal)
+      );
+    });
+    expect(tagBox).toHaveValue('leech, verb');
+  });
+
+  it('prevents dirty search debounce from clobbering an active card-switch pendingAction', async () => {
+    mockedGetSrsDeckCards.mockResolvedValue(
+      samplePage({
+        totalCount: 2,
+        items: [
+          sampleRow({ srsCardReviewId: 101, term: 'sanção' }),
+          sampleRow({ srsCardReviewId: 102, wordId: 12, term: 'livro', translation: 'book' }),
+        ],
+      })
+    );
+
+    const { router } = renderDeckRoutes(['/srs/decks/1?cardId=101']);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+    const editor = await screen.findByTestId('srs-inline-card-editor');
+    fireEvent.change(within(editor).getByLabelText('Translation'), { target: { value: 'unsaved draft' } });
+
+    const searchBox = screen.getByLabelText('Search term or translation');
+    fireEvent.change(searchBox, { target: { value: 'pending search' } });
+
+    const desktopTable = screen.getByRole('table');
+    fireEvent.click(within(desktopTable).getByRole('button', { name: 'livro' }));
+    const modal = await screen.findByRole('dialog');
+
+    // Wait past the 300ms debounce timer so it fires while the modal is already open
+    await new Promise(resolve => setTimeout(resolve, 400));
+
+    fireEvent.click(within(modal).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.search).toContain('cardId=102'));
+    expect(router.state.location.search).not.toContain('q=pending');
+    expect(searchBox).toHaveValue('');
+  });
+
+  it('resets tagInput when switching cards and isolates stale async mutation errors', async () => {
+    let rejectFlagUpdate!: (err: Error) => void;
+    mockedUpdateSrsCard.mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectFlagUpdate = reject; })
+    );
+    mockedGetSrsDeckCards.mockResolvedValue(
+      samplePage({
+        totalCount: 2,
+        items: [
+          sampleRow({ srsCardReviewId: 101, term: 'sanção' }),
+          sampleRow({ srsCardReviewId: 102, wordId: 12, term: 'livro', translation: 'book' }),
+        ],
+      })
+    );
+    mockedGetSrsCardInfo.mockImplementation(async (id) =>
+      id === 102
+        ? sampleCardInfo({ srsCardReviewId: 102, wordId: 12, term: 'livro', translation: 'book' })
+        : sampleCardInfo()
+    );
+
+    renderDeckRoutes(['/srs/decks/1?cardId=101']);
+    const detail = await screen.findByTestId('srs-deck-card-detail');
+    fireEvent.change(within(detail).getByLabelText('Add tag'), { target: { value: 'unsent-tag' } });
+
+    // Start async flag mutation on card 101
+    fireEvent.change(within(detail).getByLabelText('Flag'), { target: { value: '4' } });
+
+    // Switch to card 102 before card 101 mutation settles
+    const desktopTable = screen.getByRole('table');
+    fireEvent.click(within(desktopTable).getByRole('button', { name: 'livro' }));
+
+    const nextDetail = await screen.findByTestId('srs-deck-card-detail');
+    await waitFor(() => expect(within(nextDetail).getByRole('heading', { name: 'livro' })).toBeInTheDocument());
+    expect(within(nextDetail).getByLabelText('Add tag')).toHaveValue('');
+
+    // Reject late card 101 mutation
+    await act(async () => {
+      rejectFlagUpdate(new Error('Card 101 flag failed'));
+    });
+    expect(screen.queryByText('Card 101 flag failed')).not.toBeInTheDocument();
+  });
+
+  it('shows exclusion banner when suspending a buried card under availability=buried and never renders Due + Suspended together', async () => {
+    const buriedRow = sampleRow({
+      srsCardReviewId: 101,
+      isBuried: true,
+      isDue: false,
+      isSuspended: false,
+      buriedUntil: '2099-01-01T00:00:00Z',
+      nextReviewAt: '2020-01-01T00:00:00Z',
+    });
+    mockedGetSrsDeckCards
+      .mockResolvedValueOnce(samplePage({ items: [buriedRow] }))
+      .mockResolvedValueOnce(samplePage({ totalCount: 0, items: [] }));
+    mockedGetSrsCardInfo
+      .mockResolvedValueOnce(
+        sampleCardInfo({
+          isSuspended: false,
+          buriedUntil: '2099-01-01T00:00:00Z',
+          nextReviewAt: '2020-01-01T00:00:00Z',
+        })
+      )
+      .mockResolvedValueOnce(
+        sampleCardInfo({
+          isSuspended: true,
+          suspendReason: 'manual',
+          buriedUntil: '2099-01-01T00:00:00Z',
+          nextReviewAt: '2020-01-01T00:00:00Z',
+        })
+      );
+    mockedSuspendSrsCard.mockResolvedValue({ message: 'Card suspended.' });
+
+    renderDeckRoutes(['/srs/decks/1?availability=buried&cardId=101']);
+    const detail = await screen.findByTestId('srs-deck-card-detail');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Suspend' }));
+
+    const banner = await screen.findByTestId('srs-deck-status-banner');
+    expect(banner).toHaveTextContent('it is not buried');
+
+    await waitFor(() => expect(within(detail).getByText(/Suspended \(manual\)/)).toBeInTheDocument());
+    expect(within(detail).queryByText('Due')).not.toBeInTheDocument();
+    expect(within(detail).queryByText('Buried')).not.toBeInTheDocument();
+  });
+
+  it('preserves card details and renders preview errors inside SrsCardPreview', async () => {
+    mockedGetSrsCardInfo.mockResolvedValue(sampleCardInfo());
+    mockedPreviewSrsCard
+      .mockRejectedValueOnce(new Error('Preview service down'))
+      .mockResolvedValueOnce(samplePreview());
+
+    renderDeckRoutes(['/srs/decks/1?cardId=101']);
+    const detail = await screen.findByTestId('srs-deck-card-detail');
+    expect(within(detail).getByRole('heading', { name: 'sanção' })).toBeInTheDocument();
+    expect(within(detail).getByRole('button', { name: 'Edit card' })).toBeInTheDocument();
+
+    const preview = within(detail).getByTestId('srs-card-preview');
+    expect(within(preview).getByText('Preview service down')).toBeInTheDocument();
+
+    fireEvent.click(within(preview).getByRole('button', { name: 'Retry' }));
+    expect(await within(preview).findByText(/La ___ es clara\./)).toBeInTheDocument();
+  });
+
+  it('shows Resume button for known-suspended cards when srsKnownCardAction is keep and hides it when suspend', async () => {
+    mockedGetSrsCardInfo.mockResolvedValue(
+      sampleCardInfo({ wordStatus: 5, isSuspended: true, suspendReason: 'known' })
+    );
+
+    const rKeep = renderDeckRoutes(['/srs/decks/1?cardId=101'], { srsKnownCardAction: 'keep' });
+    const detailKeep = await screen.findByTestId('srs-deck-card-detail');
+    expect(within(detailKeep).getByRole('button', { name: 'Resume card' })).toBeInTheDocument();
+    expect(within(detailKeep).queryByTestId('srs-status-suspension-notice')).not.toBeInTheDocument();
+    rKeep.unmount();
+
+    renderDeckRoutes(['/srs/decks/1?cardId=101'], { srsKnownCardAction: 'suspend' });
+    const detailSuspend = await screen.findByTestId('srs-deck-card-detail');
+    expect(within(detailSuspend).queryByRole('button', { name: 'Resume card' })).not.toBeInTheDocument();
+    expect(within(detailSuspend).getByTestId('srs-status-suspension-notice')).toBeInTheDocument();
+  });
+
+  it('does not reopen the inline editor across clean Back/Forward navigation', async () => {
+    const { router } = renderDeckRoutes(['/srs/decks/1', '/srs/decks/1?cardId=101']);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+    expect(await screen.findByTestId('srs-inline-card-editor')).toBeInTheDocument();
+
+    await act(async () => {
+      void router.navigate(-1);
+    });
+    await waitFor(() => expect(router.state.location.search).not.toContain('cardId='));
+    expect(screen.queryByTestId('srs-inline-card-editor')).not.toBeInTheDocument();
+
+    await act(async () => {
+      void router.navigate(1);
+    });
+    await waitFor(() => expect(router.state.location.search).toContain('cardId=101'));
+    expect(await screen.findByTestId('srs-deck-card-detail')).toBeInTheDocument();
+    expect(screen.queryByTestId('srs-inline-card-editor')).not.toBeInTheDocument();
+  });
+
+  it('clears clozeSentence immediately and preserves phraseCount when disabling examples on a cloze card', async () => {
+    mockedGetSrsDeckCards
+      .mockResolvedValueOnce(samplePage({ items: [sampleRow({ savedExampleCount: 1 })] }))
+      .mockResolvedValueOnce(samplePage({ totalCount: 0, items: [] }));
+    mockedGetSrsCardInfo
+      .mockResolvedValueOnce(sampleCardInfo({ phraseCount: 1 }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    mockedPreviewSrsCard
+      .mockResolvedValueOnce(
+        samplePreview({
+          cardType: 'cloze',
+          clozeSentence: 'La ___ es clara.',
+          fallsBackToTranslation: false,
+        })
+      )
+      .mockImplementationOnce(() => new Promise(() => {}));
+    mockedSaveSrsCardContent.mockResolvedValueOnce({
+      translation: 'sanction',
+      selectedExamplePhraseId: null,
+      primaryExamplePhraseId: null,
+      phrases: [],
+      clozeSentence: null,
+    });
+
+    renderDeckRoutes(['/srs/decks/1?example=has_saved&cardId=101']);
+    const preview = await screen.findByTestId('srs-card-preview');
+    expect(within(preview).getByText(/La ___ es clara\./)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit card' }));
+    const editor = await screen.findByTestId('srs-inline-card-editor');
+    fireEvent.click(within(editor).getByRole('radio', { name: /Hide examples on this card/ }));
+    fireEvent.click(within(editor).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(screen.queryByTestId('srs-inline-card-editor')).not.toBeInTheDocument());
+
+    // Optimistic preview update clears clozeSentence immediately before refetch settles
+    const updatedPreview = screen.getByTestId('srs-card-preview');
+    expect(within(updatedPreview).getByTestId('srs-preview-examples-off')).toBeInTheDocument();
+    expect(within(updatedPreview).queryByText(/La ___ es clara\./)).not.toBeInTheDocument();
+    expect(within(updatedPreview).queryByTestId('cloze-input')).not.toBeInTheDocument();
+    expect(within(updatedPreview).queryByTestId('srs-preview-fallback')).not.toBeInTheDocument();
+
+    // Preserved phraseCount=1 (alongside disabled=true) drives accurate exclusion feedback
+    expect(screen.getByTestId('srs-deck-status-banner')).toHaveTextContent('examples are turned off on this card');
+
+    // Subsequent action before refetch settles still preserves phraseCount=1 in summary
+    mockedUpdateSrsCard.mockResolvedValueOnce({ flag: 3, tags: 'verb,core', isLeech: false });
+    const detailAfterSave = screen.getByTestId('srs-deck-card-detail');
+    fireEvent.change(within(detailAfterSave).getByLabelText('Flag'), { target: { value: '3' } });
+    await waitFor(() => expect(mockedUpdateSrsCard).toHaveBeenCalledWith(101, { flag: 3 }));
+    expect(screen.getByTestId('srs-deck-status-banner')).toHaveTextContent('examples are turned off on this card');
   });
 });

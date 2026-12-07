@@ -57,7 +57,8 @@ type ListFetchState = {
 
 export default function SrsDeckBrowser() {
   const { languageId: rawLanguageId } = useParams<{ languageId: string }>();
-  const languageId = Number.parseInt(rawLanguageId ?? '', 10);
+  const trimmedLanguageId = rawLanguageId?.trim() ?? '';
+  const languageId = /^\d+$/.test(trimmedLanguageId) ? Number.parseInt(trimmedLanguageId, 10) : 0;
   const validLanguageParam = Number.isInteger(languageId) && languageId > 0;
   const [searchParams, setSearchParams] = useSearchParams();
   const urlState = useMemo(() => parseDeckBrowserParams(searchParams), [searchParams]);
@@ -74,7 +75,9 @@ export default function SrsDeckBrowser() {
   const [prevUrlSearch, setPrevUrlSearch] = useState(urlState.search);
   if (prevUrlSearch !== urlState.search) {
     setPrevUrlSearch(urlState.search);
-    setSearchInput(urlState.search);
+    if (searchInput.trim() !== urlState.search.trim()) {
+      setSearchInput(urlState.search);
+    }
   }
 
   const urlTagsJoined = urlState.tags.join(', ');
@@ -82,18 +85,28 @@ export default function SrsDeckBrowser() {
   const [prevUrlTags, setPrevUrlTags] = useState(urlTagsJoined);
   if (prevUrlTags !== urlTagsJoined) {
     setPrevUrlTags(urlTagsJoined);
-    setTagFilterInput(urlTagsJoined);
+    if (splitCardTags(tagFilterInput).join(',').toLowerCase() !== urlState.tags.join(',').toLowerCase()) {
+      setTagFilterInput(urlTagsJoined);
+    }
   }
 
   // Inline editor + unsaved draft guard state
   const [editingCardId, setEditingCardId] = useState<number | null>(null);
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
+  const [prevUrlCardId, setPrevUrlCardId] = useState<number | null>(urlState.cardId);
+  if (prevUrlCardId !== urlState.cardId) {
+    setPrevUrlCardId(urlState.cardId);
+    if (!hasUnsavedDraft) {
+      setEditingCardId(null);
+    }
+  }
   const dirtyRef = useRef(false);
   const focusEditorRef = useRef<(() => void) | null>(null);
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const [blockedNav, setBlockedNav] = useState<Blocker | null>(null);
+  const hasPendingModalRef = useRef(false);
+  const pendingActionKindRef = useRef<'search' | 'tags' | 'other' | null>(null);
   const restoreFocusOnModalCloseRef = useRef(false);
-  const pendingFilterOriginRef = useRef<'search' | 'tags' | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(() => hasActiveDeckFilters(urlState));
   const tagListId = useId();
   const desktopRowButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -129,7 +142,8 @@ export default function SrsDeckBrowser() {
 
   const requestGuardedAction = useCallback((action: () => void) => {
     if (dirtyRef.current) {
-      pendingFilterOriginRef.current = null;
+      hasPendingModalRef.current = true;
+      pendingActionKindRef.current = 'other';
       setPendingAction(() => action);
       return;
     }
@@ -138,22 +152,28 @@ export default function SrsDeckBrowser() {
     action();
   }, []);
 
+  useEffect(() => {
+    hasPendingModalRef.current = pendingAction != null || blockedNav?.state === 'blocked';
+  }, [pendingAction, blockedNav]);
+
   // Debounce search query changes into the URL
   useEffect(() => {
-    if (searchInput === urlState.search) return;
+    if (searchInput.trim() === urlState.search.trim()) return;
     const timer = setTimeout(() => {
       if (dirtyRef.current) {
-        pendingFilterOriginRef.current = 'search';
+        if (hasPendingModalRef.current) return;
+        hasPendingModalRef.current = true;
+        pendingActionKindRef.current = 'search';
         setPendingAction(() => () => {
           setEditingCardId(null);
           setHasUnsavedDraft(false);
-          applyUrlState(prev => ({ ...prev, search: searchInput, page: 1 }));
+          applyUrlState(prev => ({ ...prev, search: searchInput, page: 1 }), { replace: true });
         });
         return;
       }
       setEditingCardId(null);
       setHasUnsavedDraft(false);
-      applyUrlState(prev => ({ ...prev, search: searchInput, page: 1 }));
+      applyUrlState(prev => ({ ...prev, search: searchInput, page: 1 }), { replace: true });
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput, urlState.search, applyUrlState]);
@@ -161,20 +181,22 @@ export default function SrsDeckBrowser() {
   // Debounce tag filter input changes into the URL
   useEffect(() => {
     const parsedInput = splitCardTags(tagFilterInput);
-    if (parsedInput.join(',') === urlState.tags.join(',')) return;
+    if (parsedInput.join(',').toLowerCase() === urlState.tags.join(',').toLowerCase()) return;
     const timer = setTimeout(() => {
       if (dirtyRef.current) {
-        pendingFilterOriginRef.current = 'tags';
+        if (hasPendingModalRef.current) return;
+        hasPendingModalRef.current = true;
+        pendingActionKindRef.current = 'tags';
         setPendingAction(() => () => {
           setEditingCardId(null);
           setHasUnsavedDraft(false);
-          applyUrlState(prev => ({ ...prev, tags: parsedInput, page: 1 }));
+          applyUrlState(prev => ({ ...prev, tags: parsedInput, page: 1 }), { replace: true });
         });
         return;
       }
       setEditingCardId(null);
       setHasUnsavedDraft(false);
-      applyUrlState(prev => ({ ...prev, tags: parsedInput, page: 1 }));
+      applyUrlState(prev => ({ ...prev, tags: parsedInput, page: 1 }), { replace: true });
     }, 300);
     return () => clearTimeout(timer);
   }, [tagFilterInput, urlState.tags, applyUrlState]);
@@ -221,7 +243,7 @@ export default function SrsDeckBrowser() {
       .then(data => {
         if (controller.signal.aborted) return;
         const totalPages = data.totalPages ?? 0;
-        if ((totalPages > 0 && urlState.page > totalPages) || (totalPages === 0 && urlState.page > 1)) {
+        if (!dirtyRef.current && ((totalPages > 0 && urlState.page > totalPages) || (totalPages === 0 && urlState.page > 1))) {
           applyUrlState(prev => ({ ...prev, page: Math.max(1, totalPages) }), { replace: true });
           return;
         }
@@ -274,6 +296,8 @@ export default function SrsDeckBrowser() {
   }, [urlState.cardId]);
 
   const handleBlocked = useCallback((blocker: Blocker) => {
+    hasPendingModalRef.current = true;
+    pendingActionKindRef.current = 'other';
     setBlockedNav(blocker);
   }, []);
 
@@ -283,11 +307,12 @@ export default function SrsDeckBrowser() {
 
   const handleKeepEditing = () => {
     restoreFocusOnModalCloseRef.current = true;
-    const filterOrigin = pendingFilterOriginRef.current;
-    pendingFilterOriginRef.current = null;
-    if (filterOrigin === 'search') {
+    hasPendingModalRef.current = false;
+    pendingActionKindRef.current = null;
+    if (searchInput.trim() !== urlState.search.trim()) {
       setSearchInput(urlState.search);
-    } else if (filterOrigin === 'tags') {
+    }
+    if (splitCardTags(tagFilterInput).join(',').toLowerCase() !== urlState.tags.join(',').toLowerCase()) {
       setTagFilterInput(urlTagsJoined);
     }
     const navBlocker = blockedNav;
@@ -301,7 +326,15 @@ export default function SrsDeckBrowser() {
 
   const handleDiscardChanges = () => {
     restoreFocusOnModalCloseRef.current = false;
-    pendingFilterOriginRef.current = null;
+    hasPendingModalRef.current = false;
+    const kind = pendingActionKindRef.current;
+    pendingActionKindRef.current = null;
+    if (kind !== 'search') {
+      setSearchInput(urlState.search);
+    }
+    if (kind !== 'tags') {
+      setTagFilterInput(urlTagsJoined);
+    }
     dirtyRef.current = false;
     setHasUnsavedDraft(false);
     setEditingCardId(null);
@@ -716,8 +749,8 @@ export default function SrsDeckBrowser() {
               <>
                 <div className="d-flex justify-content-between align-items-center small text-muted mb-2">
                   <span>
-                    Showing {((urlState.page - 1) * PAGE_SIZE + 1).toLocaleString()}–
-                    {Math.min(urlState.page * PAGE_SIZE, totalCount).toLocaleString()} of {totalCount.toLocaleString()} cards
+                    Showing {(((pageData?.page ?? urlState.page) - 1) * PAGE_SIZE + 1).toLocaleString()}–
+                    {Math.min((pageData?.page ?? urlState.page) * PAGE_SIZE, totalCount).toLocaleString()} of {totalCount.toLocaleString()} cards
                   </span>
                   {loading && <Spinner animation="border" size="sm" aria-label="Refreshing cards" />}
                 </div>
@@ -858,23 +891,24 @@ export default function SrsDeckBrowser() {
           {selectedCardId != null && (
             <div className="srs-deck-detail-column">
               <SrsDeckCardDetail
+                key={selectedCardId}
                 cardId={selectedCardId}
                 languageId={languageId}
                 language={currentLanguage}
                 selectedRow={selectedRow}
                 targetLanguageCode={settings?.translationTargetLanguageCode || 'EN'}
                 wordTranslationProvider={settings?.wordTranslationProvider || 'deepl'}
+                knownCardAction={settings?.srsKnownCardAction}
+                dayStartHour={settings?.srsDayStartHour}
                 editing={isEditingSelected}
                 dirtyRef={dirtyRef}
                 focusEditorRef={focusEditorRef}
                 refreshToken={detailRefreshToken}
                 onDirtyChange={setHasUnsavedDraft}
                 onStartEdit={() => setEditingCardId(selectedCardId)}
-                onRequestCancelEdit={() => {
-                  dirtyRef.current = false;
-                  setHasUnsavedDraft(false);
+                onRequestCancelEdit={() => requestGuardedAction(() => {
                   setEditingCardId(null);
-                }}
+                })}
                 onCloseDetail={() => requestGuardedAction(() => {
                   applyUrlState(prev => ({ ...prev, cardId: null }));
                 })}

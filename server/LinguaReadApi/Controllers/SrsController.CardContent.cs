@@ -394,7 +394,7 @@ public partial class SrsController
         var primary = PlacePrimaryExampleFirst(card, examples, word.Language, SourceLanguage,
             emitCloze, out var cloze, explicitSelected);
         int? primaryId = primary?.SrsPhraseId is > 0 ? primary.SrsPhraseId : null;
-        bool fallsBackToTranslation = (cardType is "cloze" or "mixed") && string.IsNullOrEmpty(cloze);
+        bool fallsBackToTranslation = emitCloze && string.IsNullOrEmpty(cloze);
 
         return Ok(new SrsCardPreviewDto(
             card.SrsCardReviewId,

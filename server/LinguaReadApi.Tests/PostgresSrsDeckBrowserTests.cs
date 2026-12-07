@@ -166,6 +166,67 @@ public class PostgresSrsDeckBrowserTests
         Assert.True(patched.IsLeech);
     }
 
+    [PostgresStudyFact]
+    public async Task LegacyWhitespaceAndTabTags_FilterInPostgresSql_AndConcurrentCardPatch_SerializesDeltaAndNonDelta()
+    {
+        await using var db = await Database.Create();
+        await using (var setup = db.Context())
+        {
+            setup.Users.Add(new User { Id = UserId, UserName = "pg_tags" });
+            setup.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+            setup.Words.AddRange(
+                new Word { WordId = 1, UserId = UserId, LanguageId = 1, Term = "uno", Status = 2 },
+                new Word { WordId = 2, UserId = UserId, LanguageId = 1, Term = "dos", Status = 2 },
+                new Word { WordId = 3, UserId = UserId, LanguageId = 1, Term = "tres", Status = 2 });
+            setup.SrsCardReviews.AddRange(
+                new SrsCardReview
+                {
+                    SrsCardReviewId = 10, UserId = UserId, WordId = 1,
+                    Tags = "verb,  leech", Flag = 1, Stability = 3.0, NextReviewAt = FixedNowUtc,
+                },
+                new SrsCardReview
+                {
+                    SrsCardReviewId = 11, UserId = UserId, WordId = 2,
+                    Tags = "verb,\tleech", Flag = 0, Stability = 3.0, NextReviewAt = FixedNowUtc,
+                },
+                new SrsCardReview
+                {
+                    SrsCardReviewId = 12, UserId = UserId, WordId = 3,
+                    Tags = "  verb \r\n,\t noun  ", Flag = 0, Stability = 3.0, NextReviewAt = FixedNowUtc,
+                });
+            await setup.SaveChangesAsync();
+        }
+
+        await using (var reader = db.Context())
+        {
+            var controller = CreateController(reader);
+
+            var byTag = (await controller.GetDeckCards(1, tags: "leech")).Value!;
+            Assert.Equal(new[] { 10, 11 }, byTag.Items.Select(i => i.SrsCardReviewId).OrderBy(id => id));
+
+            var byLeech = (await controller.GetDeckCards(1, leech: true)).Value!;
+            Assert.Equal(new[] { 10, 11 }, byLeech.Items.Select(i => i.SrsCardReviewId).OrderBy(id => id));
+
+            var byMultiple = (await controller.GetDeckCards(1, tags: "verb,noun")).Value!;
+            Assert.Equal([12], byMultiple.Items.Select(i => i.SrsCardReviewId));
+        }
+
+        // Concurrent delta (addTags/removeTags) and non-delta (Flag) PATCHes serialize via RunWithPostgresUserLockAsync.
+        await using var ctxA = db.Context();
+        await using var ctxB = db.Context();
+        var taskA = CreateController(ctxA).UpdateCard(10, new SrsCardPatchDto { AddTags = ["important"], RemoveTags = ["verb"] });
+        var taskB = CreateController(ctxB).UpdateCard(10, new SrsCardPatchDto { Flag = 4 });
+        var results = await Task.WhenAll(taskA, taskB);
+
+        Assert.IsType<OkObjectResult>(results[0].Result);
+        Assert.IsType<OkObjectResult>(results[1].Result);
+
+        await using var verify = db.Context();
+        var updated = await verify.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 10);
+        Assert.Equal(4, updated.Flag);
+        Assert.Equal("leech,important", updated.Tags);
+    }
+
     private static string Connection()
     {
         var value = Environment.GetEnvironmentVariable("LINGUA_STUDY_TEST_POSTGRES")!;

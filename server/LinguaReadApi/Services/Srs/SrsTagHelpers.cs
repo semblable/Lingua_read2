@@ -26,13 +26,15 @@ public static class SrsTagHelpers
         if (tags == null) return true;
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rawCount = 0;
         foreach (var raw in tags)
         {
-            if (normalized.Count >= MaxTagEditsPerRequest)
+            if (rawCount >= MaxTagEditsPerRequest)
             {
                 error = $"You can change at most {MaxTagEditsPerRequest} tags at once.";
                 return false;
             }
+            rawCount++;
 
             var trimmed = raw?.Trim() ?? string.Empty;
             if (trimmed.Length == 0)
@@ -81,6 +83,9 @@ public static class SrsTagHelpers
         return list.Count == 0 ? null : string.Join(",", list);
     }
 
+    public static string NormalizeForMatch(string? tags) =>
+        "," + string.Join(",", Split(tags).Select(t => t.ToLowerInvariant())) + ",";
+
     public static bool ContainsTag(string? tags, string tag)
     {
         if (string.IsNullOrWhiteSpace(tags) || string.IsNullOrWhiteSpace(tag)) return false;
@@ -96,7 +101,7 @@ public static class SrsTagHelpers
         if (removeTags != null)
         {
             var toRemove = new HashSet<string>(
-                removeTags.Select(t => t.Trim()).Where(t => t.Length > 0),
+                removeTags.Select(t => t?.Trim()).Where(t => !string.IsNullOrEmpty(t)).Select(t => t!),
                 StringComparer.OrdinalIgnoreCase);
             if (toRemove.Count > 0)
                 current.RemoveAll(t => toRemove.Contains(t));

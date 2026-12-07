@@ -1388,6 +1388,9 @@ public class PostgresStudyActivityTests
         Assert.Empty(await c.SrsDeckStudyEntries.ToListAsync());
         Assert.Empty(await c.SrsDeckSettings.ToListAsync());
         Assert.Empty(await c.LessonStudyEvents.ToListAsync());
+        Assert.Equal(0, await c.SrsCardReviews.Select(card => card.MetadataRevision).SingleAsync());
+        Assert.Empty(await c.SrsBulkOperations.ToListAsync());
+        Assert.Empty(await c.SrsBulkOperationItems.ToListAsync());
         Assert.Equal(beforeData, await Snapshot(c));
         await migrator.MigrateAsync(before); // Empty ledger can be removed.
         Assert.Equal(beforeData, await Snapshot(c));
@@ -1909,7 +1912,7 @@ public class PostgresStudyActivityTests
             FROM "SrsReviewLogs" log ORDER BY "SrsReviewLogId"
             """).ToArrayAsync();
         var cards = await c.Database.SqlQueryRaw<string>("""
-            SELECT (to_jsonb(card) - 'ExampleSentenceDisabled' - 'SelectedExamplePhraseId')::text AS "Value"
+            SELECT (to_jsonb(card) - 'ExampleSentenceDisabled' - 'SelectedExamplePhraseId' - 'MetadataRevision')::text AS "Value"
             FROM "SrsCardReviews" card ORDER BY "SrsCardReviewId"
             """).ToArrayAsync();
         Array[] rows = [await c.WordTranslations.ToArrayAsync(), await c.SrsPhrases.ToArrayAsync(),

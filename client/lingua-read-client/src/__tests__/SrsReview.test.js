@@ -2233,5 +2233,60 @@ describe('SrsReview', () => {
       expect(screen.getByRole('button', { name: /Start Review/i })).toBeInTheDocument();
       await waitFor(() => expect(getSrsStats).toHaveBeenCalledWith('2'));
     });
+
+    it('clears prior load error and ignores late getSrsDueCards resolution when ?languageId= switches via URL', async () => {
+      let resolveSlowDueCards;
+      getSrsDueCards
+        .mockRejectedValueOnce(new Error('Lang 1 load failed'))
+        .mockImplementationOnce(() => new Promise(resolve => { resolveSlowDueCards = resolve; }));
+
+      const router = createMemoryRouter(
+        [{ path: '/srs', element: <SrsReview /> }],
+        { initialEntries: ['/srs?languageId=1'] }
+      );
+
+      render(
+        <SettingsContext.Provider
+          value={{ settings: mockSettings, updateSetting: vi.fn(), loadingSettings: false }}
+        >
+          <RouterProvider router={router} />
+        </SettingsContext.Provider>
+      );
+
+      await waitFor(() => expect(screen.getByLabelText('Language')).toHaveValue('1'));
+      const startBtn = screen.getByRole('button', { name: /Start Review/i });
+      await waitFor(() => expect(startBtn).toBeEnabled());
+      fireEvent.click(startBtn);
+
+      expect(await screen.findByText(/Failed to load cards: Lang 1 load failed/)).toBeInTheDocument();
+
+      await act(async () => {
+        await router.navigate('/srs?languageId=2');
+      });
+
+      await waitFor(() => expect(screen.getByLabelText('Language')).toHaveValue('2'));
+      expect(screen.queryByText(/Lang 1 load failed/)).not.toBeInTheDocument();
+
+      await act(async () => {
+        await router.navigate('/srs?languageId=1');
+      });
+      await waitFor(() => expect(screen.getByLabelText('Language')).toHaveValue('1'));
+      const startBtnAgain = screen.getByRole('button', { name: /Start Review/i });
+      await waitFor(() => expect(startBtnAgain).toBeEnabled());
+      fireEvent.click(startBtnAgain);
+      await waitFor(() => expect(getSrsDueCards).toHaveBeenCalledTimes(2));
+
+      await act(async () => {
+        await router.navigate('/srs?languageId=2');
+      });
+      await waitFor(() => expect(screen.getByLabelText('Language')).toHaveValue('2'));
+
+      await act(async () => {
+        resolveSlowDueCards([mockCards[0]]);
+      });
+
+      expect(screen.queryByText(/duerme/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Start Review/i })).toBeInTheDocument();
+    });
   });
 });

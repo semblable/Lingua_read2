@@ -283,6 +283,17 @@ export default function SrsDeckBrowser() {
     applyUrlState,
   ]);
 
+  const isCurrentList = listFetchState?.key === listQueryKey;
+  const currentPageData = isCurrentList ? listFetchState.data : null;
+
+  useEffect(() => {
+    if (hasUnsavedDraft || dirtyRef.current || !currentPageData) return;
+    const tp = currentPageData.totalPages ?? 0;
+    if ((tp > 0 && urlState.page > tp) || (tp === 0 && urlState.page > 1)) {
+      applyUrlState(prev => ({ ...prev, page: Math.max(1, tp) }), { replace: true });
+    }
+  }, [hasUnsavedDraft, currentPageData, urlState.page, applyUrlState]);
+
   // Restore focus to row button when closing detail pane
   useEffect(() => {
     const prevId = prevCardIdRef.current;
@@ -419,7 +430,6 @@ export default function SrsDeckBrowser() {
     );
   }
 
-  const isCurrentList = listFetchState?.key === listQueryKey;
   const loading = !isCurrentList;
   const deckNotFound = isCurrentList ? listFetchState.notFound : false;
   const error = isCurrentList ? listFetchState.error : null;

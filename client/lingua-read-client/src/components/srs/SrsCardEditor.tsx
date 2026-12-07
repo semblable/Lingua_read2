@@ -474,6 +474,7 @@ export default function SrsCardEditor({
       checked={(choice?.value ?? currentChoice) === value}
       onChange={() => {
         choseExampleRef.current = true;
+        setAutoChoiceValue(null);
         if (value === 'manual') {
           let seed = manualSentence;
           if (!seed) {

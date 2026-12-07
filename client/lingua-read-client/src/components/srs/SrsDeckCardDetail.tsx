@@ -234,6 +234,7 @@ export default function SrsDeckCardDetail({
   const notFound = hasSameCard ? fetchState.notFound : false;
   const error = hasSameCard ? fetchState.error : null;
   const previewError = hasSameCard ? fetchState.previewError : null;
+  const previewLoading = !isCurrent && (preview == null || previewError != null);
   const fetchedAtMs = hasSameCard ? fetchState.fetchedAtMs : 0;
 
   const patchLocalInfo = (updater: (current: SrsCardInfo) => SrsCardInfo) => {
@@ -641,7 +642,7 @@ export default function SrsDeckCardDetail({
 
             <SrsCardPreview
               preview={preview}
-              loading={loading}
+              loading={previewLoading}
               error={previewError}
               onRetry={() => setLocalReloadToken(t => t + 1)}
             />

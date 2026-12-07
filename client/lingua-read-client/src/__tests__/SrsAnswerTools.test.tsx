@@ -729,4 +729,45 @@ describe('SrsAnswerTools, SrsCardEditor & helpers', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/other'));
     expect(screen.getByText('Other route')).toBeInTheDocument();
   });
+
+  it('treats switching away from auto-selected text-0 and back to text-0 in find-example mode as an unsaved change', async () => {
+    const onClose = vi.fn();
+    mockedGetSrsCardExamples.mockResolvedValueOnce({
+      translation: 'candles',
+      selectedExamplePhraseId: null,
+      exampleSentenceDisabled: false,
+      saved: [],
+      sources: [
+        { sentence: 'First text sentence.', textId: 1, textTitle: 'Text 1' },
+        { sentence: 'Second text sentence.', textId: 2, textTitle: 'Text 2' },
+      ],
+    });
+
+    render(
+      <SrsCardEditor
+        cardId={2783}
+        term="velas"
+        mode="find-example"
+        sourceLanguageCode="pt"
+        targetLanguageCode="EN"
+        onClose={onClose}
+        onSaved={vi.fn()}
+      />
+    );
+
+    const firstRadio = await screen.findByRole('radio', { name: /First text sentence\./ });
+    expect(firstRadio).toBeChecked();
+
+    fireEvent.click(screen.getByText(/More matches \(1\)/));
+    const secondRadio = screen.getByRole('radio', { name: /Second text sentence\./ });
+    fireEvent.click(secondRadio);
+    expect(secondRadio).toBeChecked();
+
+    fireEvent.click(firstRadio);
+    expect(firstRadio).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('unsaved-changes-modal')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

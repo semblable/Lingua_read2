@@ -1,6 +1,6 @@
 import storage from '../utils/storage';
 import { hasModalKeyboardOwner, isInteractiveKeyboardTarget } from '../utils/keyboard';
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, Modal } from 'react-bootstrap';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SettingsContext } from '../contexts/SettingsContext';
@@ -280,6 +280,7 @@ const SrsReview = () => {
 
   const resetLanguageSessionState = () => {
     setLoading(false);
+    setError(null);
     setStatusNotice(null);
     setStats(null);
     setStatsLoading(false);
@@ -294,14 +295,18 @@ const SrsReview = () => {
     setSubmitting(false);
     setSessionStarted(false);
     setSessionComplete(false);
+    setRevealedClozePrompt(undefined);
+    setReviewedCount(0);
+    setSessionDurationMs(0);
     setQueue({ unseen: [], learning: [] });
     setCurrentCard(null);
     setLastGrade(null);
     setUndoVisible(false);
+    setUndoTimer(0);
   };
 
   const prevLanguageForSessionRef = useRef(selectedLanguage);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevLanguageForSessionRef.current !== selectedLanguage) {
       prevLanguageForSessionRef.current = selectedLanguage;
       sessionIdRef.current++;
@@ -802,6 +807,7 @@ const SrsReview = () => {
     const langId = e.target.value;
     if (langId === selectedLanguage) return;
     sessionIdRef.current++;
+    prevLanguageForSessionRef.current = langId;
     gradedCardIdsRef.current.clear();
     setSelectedLanguage(langId);
     storage.setItem('srsSelectedLanguage', langId);

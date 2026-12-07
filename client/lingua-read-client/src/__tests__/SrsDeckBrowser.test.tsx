@@ -947,4 +947,61 @@ describe('SrsDeckBrowser & SrsDecks', () => {
     await waitFor(() => expect(mockedUpdateSrsCard).toHaveBeenCalledWith(101, { flag: 3 }));
     expect(screen.getByTestId('srs-deck-status-banner')).toHaveTextContent('examples are turned off on this card');
   });
+
+  it('shows Loading preview spinner while preview retry is in flight and renders preview once resolved', async () => {
+    let resolveRetry!: (value: SrsCardPreview) => void;
+    mockedGetSrsCardInfo.mockResolvedValue(sampleCardInfo());
+    mockedPreviewSrsCard
+      .mockRejectedValueOnce(new Error('Preview service down'))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveRetry = resolve; }));
+
+    renderDeckRoutes(['/srs/decks/1?cardId=101']);
+    const detail = await screen.findByTestId('srs-deck-card-detail');
+    const preview = within(detail).getByTestId('srs-card-preview');
+    expect(within(preview).getByText('Preview service down')).toBeInTheDocument();
+
+    fireEvent.click(within(preview).getByRole('button', { name: 'Retry' }));
+    expect(within(preview).getByLabelText('Loading preview')).toBeInTheDocument();
+    expect(within(preview).queryByText('Preview service down')).not.toBeInTheDocument();
+
+    await waitFor(() => expect(mockedPreviewSrsCard).toHaveBeenCalledTimes(2));
+    expect(within(preview).getByLabelText('Loading preview')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveRetry(samplePreview());
+    });
+    expect(await within(preview).findByText(/La ___ es clara\./)).toBeInTheDocument();
+    expect(within(preview).queryByLabelText('Loading preview')).not.toBeInTheDocument();
+  });
+
+  it('clamps an out-of-range page back to page 1 after discarding an inline edit', async () => {
+    let resolvePage2!: (value: SrsDeckCardsPage) => void;
+    mockedGetSrsDeckCards
+      .mockImplementationOnce(() => new Promise(resolve => { resolvePage2 = resolve; }))
+      .mockResolvedValue(samplePage({ page: 1, totalPages: 1 }));
+
+    const { router } = renderDeckRoutes(['/srs/decks/1?page=2&cardId=101']);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+    const editor = await screen.findByTestId('srs-inline-card-editor');
+    fireEvent.change(within(editor).getByLabelText('Translation'), { target: { value: 'dirty draft' } });
+
+    await waitFor(() => expect(mockedGetSrsDeckCards).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      resolvePage2(samplePage({ page: 2, totalPages: 1, totalCount: 1, items: [] }));
+    });
+    expect(router.state.location.search).toContain('page=2');
+
+    fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
+    const discardModal = await screen.findByTestId('unsaved-changes-modal');
+    fireEvent.click(within(discardModal).getByRole('button', { name: 'Discard changes' }));
+
+    await waitFor(() => expect(router.state.location.search).not.toContain('page=2'));
+    await waitFor(() =>
+      expect(mockedGetSrsDeckCards).toHaveBeenLastCalledWith(
+        1,
+        expect.objectContaining({ page: 1 }),
+        expect.any(AbortSignal)
+      )
+    );
+  });
 });

@@ -1990,13 +1990,18 @@ local function fetch_lookup(mode, include_sentence)
       if effective_mode ~= "context" then
         local cache_key = (target_popup.term and target_popup.term ~= "") and target_popup.term or target_term
         local existing = state.word_cache[cache_key]
-        if not existing then
-          state.word_cache[cache_key] = {
-            status = target_popup.status or 0,
-            translation = data.translation,
-          }
-        elseif existing.translation == nil or trim(existing.translation) == "" then
-          existing.translation = data.translation
+        local is_saved_or_graded = state.manually_graded[cache_key] == true
+          or (existing ~= nil and (existing.status or 0) >= 1)
+          or ((target_popup.status or 0) >= 1)
+        if not is_saved_or_graded then
+          if not existing then
+            state.word_cache[cache_key] = {
+              status = 0,
+              translation = data.translation,
+            }
+          elseif existing.translation == nil or trim(existing.translation) == "" then
+            existing.translation = data.translation
+          end
         end
       end
     end

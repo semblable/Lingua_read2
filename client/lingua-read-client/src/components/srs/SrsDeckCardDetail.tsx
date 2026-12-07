@@ -14,6 +14,7 @@ import {
 } from '../../utils/api/srsCardContent';
 import { WORD_STATUS_LABELS, WORD_STATUS_VARIANTS, type WordStatus } from '../../types/wordStatus';
 import { splitCardTags } from '../../utils/srsDeckBrowserQuery';
+import { tzOffsetMinutes } from '../../utils/timezone';
 import SrsCardEditor from './SrsCardEditor';
 import SrsCardInfoModal from './SrsCardInfoModal';
 import SrsCardPreview from './SrsCardPreview';
@@ -64,18 +65,27 @@ type FetchState = {
 } | null;
 
 const LEARN_AHEAD_MS = 20 * 60 * 1000;
+const MIN_TZ_OFFSET_MINUTES = -14 * 60;
+const MAX_TZ_OFFSET_MINUTES = 14 * 60;
 
-function computeCardIsDue(
+function parseUtcMs(value: string | null | undefined): number {
+  if (!value) return NaN;
+  const trimmed = value.trim();
+  const hasZone = /([Zz]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+  return Date.parse(hasZone ? trimmed : `${trimmed}Z`);
+}
+
+export function computeCardIsDue(
   stage: string,
   nextReviewAt: string | null | undefined,
   isSuspended: boolean,
   isBuried: boolean,
   nowMs: number,
-  dayStartHour: number = 4
+  dayStartHour: number = 4,
+  timezoneOffsetMinutes: number = tzOffsetMinutes()
 ): boolean {
   if (isSuspended || isBuried) return false;
-  if (!nextReviewAt) return false;
-  const nextReviewMs = Date.parse(nextReviewAt);
+  const nextReviewMs = parseUtcMs(nextReviewAt);
   if (!Number.isFinite(nextReviewMs)) return false;
 
   const normalizedStage = stage.toLowerCase();
@@ -83,13 +93,14 @@ function computeCardIsDue(
     return nextReviewMs <= nowMs + LEARN_AHEAD_MS;
   }
 
+  const rawTz = Number.isFinite(timezoneOffsetMinutes) ? Math.trunc(timezoneOffsetMinutes) : 0;
+  const clampedTz = Math.max(MIN_TZ_OFFSET_MINUTES, Math.min(MAX_TZ_OFFSET_MINUTES, rawTz));
+  const tzMs = clampedTz * 60_000;
   const startHour = Number.isInteger(dayStartHour) && dayStartHour >= 0 && dayStartHour <= 23 ? dayStartHour : 4;
-  const now = new Date(nowMs);
-  const nextRollover = new Date(now.getFullYear(), now.getMonth(), now.getDate(), startHour, 0, 0, 0);
-  if (nextRollover.getTime() <= nowMs) {
-    nextRollover.setDate(nextRollover.getDate() + 1);
-  }
-  return nextReviewMs < nextRollover.getTime();
+  const shifted = new Date(nowMs + tzMs - startHour * 3_600_000);
+  const userDayStartMs = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
+  const tomorrowStartUtcMs = userDayStartMs + 86_400_000 + startHour * 3_600_000 - tzMs;
+  return nextReviewMs < tomorrowStartUtcMs;
 }
 
 const STAGE_BADGES: Record<string, { label: string; bg: string; text?: 'dark' }> = {
@@ -167,7 +178,7 @@ export default function SrsDeckCardDetail({
     (async () => {
       let cardInfo: SrsCardInfo;
       try {
-        cardInfo = await getSrsCardInfo(cardId);
+        cardInfo = await getSrsCardInfo(cardId, controller.signal);
       } catch (err) {
         if (controller.signal.aborted) return;
         const missing = isNotFound(err);
@@ -499,7 +510,7 @@ export default function SrsDeckCardDetail({
             <p className="mb-2">
               This card belongs to the <strong>{info.languageName || `Language ${info.languageId}`}</strong> deck, not this deck.
             </p>
-            <Link to={`/srs/decks/${info.languageId}?cardId=${cardId}`} className="btn btn-sm btn-outline-dark">
+            <Link to={`/srs/decks/${info.languageId}?cardId=${cardId}`} className="btn btn-sm srs-alert-action-btn">
               Open in {info.languageName || 'its'} deck
             </Link>
           </Alert>

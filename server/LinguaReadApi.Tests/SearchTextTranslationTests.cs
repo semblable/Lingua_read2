@@ -46,13 +46,26 @@ public class SearchTextTranslationTests
         var sql = SrsController.ApplyDeckTagFilter(context.SrsCardReviews, "verb,leech").ToQueryString();
 
         Assert.Contains("regexp_replace", sql);
-        Assert.Contains("btrim", sql);
         Assert.Contains("lower", sql);
         Assert.Contains("concat", sql);
-        Assert.Contains(@"btrim(lower(s.""Tags""), ' 	", sql);
-        Assert.Contains(@"[[:space:]]*,[[:space:]]*", sql);
+        Assert.Contains(@"^[[:space:],]+|[[:space:],]+$", sql);
+        Assert.Contains(@"[[:space:]]*(,[[:space:]]*)+", sql);
         Assert.Contains("LIKE @token_contains", sql);
         Assert.Contains("LIKE @token1_contains", sql);
+        Assert.Contains("%,verb,%", sql);
+        Assert.Contains("%,leech,%", sql);
+    }
+
+    [Fact]
+    public void DueCardsTagFilter_NormalizesLegacyTagsWithOrInSql()
+    {
+        using var context = CreateNpgsqlContext();
+
+        var sql = SrsController.ApplyAnyTagFilter(context.SrsCardReviews, "verb,leech").ToQueryString();
+
+        Assert.Contains("regexp_replace", sql);
+        Assert.Contains("OR", sql);
+        Assert.Contains("LIKE", sql);
         Assert.Contains("%,verb,%", sql);
         Assert.Contains("%,leech,%", sql);
     }

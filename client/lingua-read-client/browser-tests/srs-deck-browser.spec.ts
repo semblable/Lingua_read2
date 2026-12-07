@@ -2,10 +2,12 @@ import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './srs-deck-browser.fixture';
 import { expectPageFits } from './bounds';
 
-async function selectTheme(page: Page, theme: string) {
+async function selectTheme(page: Page, theme: 'light' | 'dark' | 'high-contrast-dark') {
   await page.evaluate(selected => {
-    document.documentElement.setAttribute('data-bs-theme', selected);
-    document.documentElement.setAttribute('data-theme', selected);
+    const classes = ['light-theme', 'dark-theme', 'classic-dark-theme', 'high-contrast-light-theme', 'high-contrast-dark-theme'];
+    document.body.classList.remove(...classes);
+    document.body.classList.add(`${selected}-theme`);
+    document.body.style.colorScheme = selected === 'light' ? 'light' : 'dark';
   }, theme);
 }
 
@@ -33,7 +35,7 @@ test.describe('SRS Deck Browser & Editor', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Flashcard decks' })).toBeVisible();
 
     // Verify deck list fits viewport across light & dark themes
-    for (const theme of ['light', 'dark']) {
+    for (const theme of ['light', 'dark'] as const) {
       await selectTheme(page, theme);
       await expectPageFits(page);
     }
@@ -160,5 +162,94 @@ test.describe('SRS Deck Browser & Editor', () => {
     await expect(page).toHaveURL(/\/srs\?languageId=21$/);
     await expect(page.getByLabel('Language')).toHaveValue('21');
     await expect(page.getByRole('link', { name: 'Browse cards' })).toHaveAttribute('href', '/srs/decks/21');
+  });
+
+  test('supports adding cards from saved terms or creating new terms, bulk selection, bulk actions, and bulk Undo with conflict feedback', async ({ page, harness }) => {
+    await harness.openHome();
+
+    const navToggle = page.getByRole('button', { name: 'Toggle navigation' });
+    if (await navToggle.isVisible()) {
+      await navToggle.click();
+    }
+    await page.locator('#srs-dropdown').click();
+    await page.locator('.dropdown-menu.show').getByRole('link', { name: 'Flashcard decks' }).click();
+    await expect(page).toHaveURL(/\/srs\/decks$/);
+
+    const francaisCard = page.locator('.srs-deck-summary-card', { hasText: 'Français' });
+    await francaisCard.getByRole('link', { name: 'Browse cards' }).click();
+    await expect(page).toHaveURL(/\/srs\/decks\/21$/);
+
+    // 1. Add card from saved term ("château")
+    await page.getByRole('button', { name: '+ Add card' }).click();
+    const addModal = page.getByTestId('srs-add-deck-card-modal');
+    await expect(addModal).toBeVisible();
+    await addModal.getByLabel(/Search saved Français terms/).fill('chateau');
+    const chateauRow = addModal.locator('.list-group-item', { hasText: 'château' });
+    await expect(chateauRow).toBeVisible();
+    await chateauRow.getByRole('button', { name: 'Add card' }).click();
+
+    await expect(addModal).toBeHidden();
+    await expect(page.getByTestId('srs-deck-status-banner')).toContainText('Added card for "château".');
+    await expect(page.getByTestId('srs-deck-card-detail')).toContainText('château');
+
+    // Close detail on mobile/desktop before bulk selection
+    const isMobile = page.viewportSize()!.width < 992;
+    await page.getByTestId('srs-deck-card-detail').getByRole('button', { name: isMobile ? /Back to cards/ : 'Close' }).click();
+    await expect(page).not.toHaveURL(/cardId=/);
+
+    // 2. Open existing card from saved terms ("époustouflant")
+    await page.getByRole('button', { name: '+ Add card' }).click();
+    await expect(addModal).toBeVisible();
+    await addModal.getByLabel(/Search saved Français terms/).fill('epoustouflant');
+    const existingRow = addModal.locator('.list-group-item', { hasText: 'époustouflant' });
+    await existingRow.getByRole('button', { name: 'Open card' }).click();
+    await expect(addModal).toBeHidden();
+    await expect(page).toHaveURL(/cardId=501/);
+    await expect(page.getByTestId('srs-deck-status-banner')).toContainText('already exists — opened it');
+
+    await page.getByTestId('srs-deck-card-detail').getByRole('button', { name: isMobile ? /Back to cards/ : 'Close' }).click();
+
+    // 3. Create new term + card together ("lumière")
+    await page.getByRole('button', { name: '+ Add card' }).click();
+    await expect(addModal).toBeVisible();
+    await addModal.getByRole('tab', { name: 'Create new term' }).click();
+    await addModal.getByRole('textbox', { name: 'Term', exact: true }).fill('lumière');
+    await addModal.getByLabel('Translation (optional)', { exact: true }).fill('light');
+    await addModal.getByLabel('Example sentence (optional)', { exact: true }).fill('La lumière est vive.');
+    await addModal.getByRole('button', { name: 'Create term & card' }).click();
+    await expect(addModal).toBeHidden();
+    await expect(page.getByTestId('srs-deck-status-banner')).toContainText('Created term and card for "lumière".');
+
+    await page.getByTestId('srs-deck-card-detail').getByRole('button', { name: isMobile ? /Back to cards/ : 'Close' }).click();
+
+    // 4. Bulk selection, bulk tagging, and bulk Undo
+    const listContainer = isMobile ? page.locator('.d-lg-none') : page.locator('.srs-deck-table');
+    await listContainer.getByLabel('Select époustouflant').check();
+    await listContainer.getByLabel('Select silence').check();
+
+    const bulkBar = page.getByTestId('srs-bulk-action-bar');
+    await expect(bulkBar).toContainText('2 selected');
+
+    for (const theme of ['light', 'dark', 'high-contrast-dark'] as const) {
+      await selectTheme(page, theme);
+      await expectPageFits(page);
+    }
+    await selectTheme(page, 'light');
+
+    await bulkBar.getByLabel('Bulk tags').fill('focus');
+    await bulkBar.getByRole('button', { name: 'Add tags' }).click();
+    const bulkBanner = page.getByTestId('srs-bulk-result-banner');
+    await expect(bulkBanner).toContainText('Added tags to 2 cards.');
+    await expect(listContainer).toContainText('focus');
+
+    await page.getByTestId('srs-bulk-undo-button').click();
+    await expect(page.getByTestId('srs-deck-status-banner')).toContainText('Undid bulk action for 2 cards.');
+
+    // 5. Bulk suspend + conflict notice on Undo
+    await bulkBar.getByRole('button', { name: 'Suspend' }).click();
+    await expect(bulkBanner).toContainText('Suspended 2 cards.');
+    harness.setConflictOnNextUndo(503);
+    await page.getByTestId('srs-bulk-undo-button').click();
+    await expect(page.getByTestId('srs-deck-status-banner')).toContainText('Skipped 1 card that could not be restored (silence).');
   });
 });

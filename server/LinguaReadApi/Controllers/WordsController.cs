@@ -957,9 +957,17 @@ namespace LinguaReadApi.Controllers
             return new TermsBatchPlan(wordsToCreate, wordsWithNewStatus, translationsToUpsert, batchWords);
         }
 
-        private async Task<List<Word>> LoadMatchingWordsAsync(Guid userId, Language language, List<string> keys)
+        private Task<List<Word>> LoadMatchingWordsAsync(Guid userId, Language language, List<string> keys) =>
+            LoadMatchingWordsAsync(_context, userId, language, keys);
+
+        internal static async Task<List<Word>> LoadMatchingWordsAsync(
+            AppDbContext context,
+            Guid userId,
+            Language language,
+            List<string> keys,
+            CancellationToken cancellationToken = default)
         {
-            var query = _context.Words.Where(w => w.UserId == userId && w.LanguageId == language.LanguageId);
+            var query = context.Words.Where(w => w.UserId == userId && w.LanguageId == language.LanguageId);
             if (Tokenizer.RequiresNormalizedVocabularyLookup(language.Code)
                 || Tokenizer.RequiresLookupFallback(language.Code))
             {
@@ -968,7 +976,7 @@ namespace LinguaReadApi.Controllers
                 // Writes never peel an elision to update a different headword.
                 // Keep the indexed lower(Term) path for unchanged Latin languages.
                 var rows = await query.AsNoTracking().Select(w => new
-                    { w.WordId, w.Term, w.Status, HasTranslation = w.Translation != null }).ToListAsync();
+                    { w.WordId, w.Term, w.Status, HasTranslation = w.Translation != null }).ToListAsync(cancellationToken);
                 var byExactKey = rows.GroupBy(w => Tokenizer.NormalizeKey(w.Term, language), StringComparer.Ordinal)
                     .ToDictionary(g => g.Key, g => g.OrderByDescending(w => w.Status > 0).ThenByDescending(w => w.HasTranslation)
                         .ThenBy(w => w.Term, StringComparer.Ordinal).ThenBy(w => w.WordId).First().WordId, StringComparer.Ordinal);
@@ -981,7 +989,7 @@ namespace LinguaReadApi.Controllers
                 query = query.Where(w => ids.Contains(w.WordId));
             }
             else query = query.Where(w => keys.Contains(w.Term.ToLower()));
-            return await query.Include(w => w.Translation).OrderBy(w => w.WordId).ToListAsync();
+            return await query.Include(w => w.Translation).OrderBy(w => w.WordId).ToListAsync(cancellationToken);
         }
 
         // The status a batch term asks for: 1-6 (including Ignored), Known when left out.
@@ -1095,7 +1103,7 @@ namespace LinguaReadApi.Controllers
 
 
 
-        private static DateTime WordEditTime(DateTimeOffset? clientUpdatedAt)
+        internal static DateTime WordEditTime(DateTimeOffset? clientUpdatedAt)
         {
             var now = DateTime.UtcNow;
             var time = clientUpdatedAt is { } client && client.UtcDateTime < now ? client.UtcDateTime : now;
@@ -1104,10 +1112,10 @@ namespace LinguaReadApi.Controllers
             return time.AddTicks(-(time.Ticks % 10));
         }
 
-        private static string? NormalizeTranslationEdit(string? translation) =>
+        internal static string? NormalizeTranslationEdit(string? translation) =>
             translation != null && string.IsNullOrWhiteSpace(translation) ? "" : translation;
 
-        private static DateTime? LatestWordEdit(Word word)
+        internal static DateTime? LatestWordEdit(Word word)
         {
             // Older rows only record creation and translation edits. A status-0
             // placeholder created by the linker is not a user edit.
@@ -1120,9 +1128,9 @@ namespace LinguaReadApi.Controllers
         private static string WordRevision(Word word, DateTime? latest) =>
             $"{word.WordId:x}-{(latest ?? word.CreatedAt).Ticks:x}";
 
-        private sealed record WordEdit(DateTime Revision, DateTime? StatusTime, DateTime? TranslationTime);
+        internal sealed record WordEdit(DateTime Revision, DateTime? StatusTime, DateTime? TranslationTime);
 
-        private static DateTime AdvanceRevision(DateTime? previous, DateTime time) =>
+        internal static DateTime AdvanceRevision(DateTime? previous, DateTime time) =>
             previous is { } revision && revision >= time ? revision.AddMicroseconds(1) : time;
 
         private static DateTime? LatestStatusEdit(Word word) => word.LastStatusEditedAt ?? word.LastEditedAt
@@ -1131,7 +1139,7 @@ namespace LinguaReadApi.Controllers
         private static DateTime? LatestTranslationEdit(Word word) => word.LastTranslationEditedAt
             ?? word.Translation?.UpdatedAt ?? word.Translation?.CreatedAt;
 
-        private static void ApplyWordEdit(Word word, int status, WordEdit edit)
+        internal static void ApplyWordEdit(Word word, int status, WordEdit edit)
         {
             // Preserve the effective status clock before a first definition edit advances the row revision.
             if (!edit.StatusTime.HasValue) word.LastStatusEditedAt ??= LatestStatusEdit(word);
@@ -1226,7 +1234,7 @@ namespace LinguaReadApi.Controllers
             return true;
         }
 
-        private static void SetWordTranslation(AppDbContext context, Word word, string? translation)
+        internal static void SetWordTranslation(AppDbContext context, Word word, string? translation)
         {
             if (translation == null || translation == (word.Translation?.Translation ?? "")) return;
             if (translation.Length == 0)

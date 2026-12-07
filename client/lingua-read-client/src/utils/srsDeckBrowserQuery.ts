@@ -160,15 +160,21 @@ export type CardFilterSnapshot = {
 
 export function explainCardFilterExclusion(
   card: CardFilterSnapshot,
-  state: DeckBrowserState
+  state: DeckBrowserState,
+  mode: 'updated' | 'created' = 'updated'
 ): string[] {
+  const created = mode === 'created';
   const reasons: string[] = [];
   const query = foldForSearch(state.search.trim());
   if (query) {
     const matchesTerm = foldForSearch(card.term).includes(query);
     const matchesTranslation = foldForSearch(card.translation).includes(query);
     if (!matchesTerm && !matchesTranslation) {
-      reasons.push(`it no longer matches "${state.search.trim()}"`);
+      reasons.push(
+        created
+          ? `it does not match "${state.search.trim()}"`
+          : `it no longer matches "${state.search.trim()}"`
+      );
     }
   }
 
@@ -181,41 +187,42 @@ export function explainCardFilterExclusion(
   } else if (state.availability === 'buried' && !card.isBuried) {
     reasons.push('it is not buried');
   } else if (state.availability === 'suspended' && !card.isSuspended) {
-    reasons.push('it is no longer suspended');
+    reasons.push(created ? 'it is not suspended' : 'it is no longer suspended');
   }
 
   if (state.tags.length > 0) {
     const cardTags = new Set(splitCardTags(card.tags).map(t => t.toLowerCase()));
     const missingTags = state.tags.filter(t => !cardTags.has(t.toLowerCase()));
     if (missingTags.length > 0) {
-      reasons.push(`it no longer has tag ${missingTags.map(t => `"${t}"`).join(', ')}`);
+      const joined = missingTags.map(t => `"${t}"`).join(', ');
+      reasons.push(created ? `it does not have tag ${joined}` : `it no longer has tag ${joined}`);
     }
   }
 
   if (state.flag === 'any' && card.flag <= 0) {
-    reasons.push('its flag was cleared');
+    reasons.push(created ? 'it is unflagged' : 'its flag was cleared');
   } else if (state.flag === 'none' && card.flag !== 0) {
-    reasons.push('it now has a flag');
+    reasons.push(created ? 'it has a flag' : 'it now has a flag');
   } else if (/^[1-4]$/.test(state.flag) && String(card.flag) !== state.flag) {
-    reasons.push('its flag changed');
+    reasons.push(created ? 'its flag does not match the filter' : 'its flag changed');
   }
 
   if (state.leech && !card.isLeech) {
-    reasons.push('it is no longer marked as a leech');
+    reasons.push(created ? 'it is not a leech' : 'it is no longer marked as a leech');
   }
 
   if (state.missingTranslation && card.translation.trim().length > 0) {
-    reasons.push('it now has a translation');
+    reasons.push(created ? 'it has a translation' : 'it now has a translation');
   }
 
   if (state.exampleState === 'none') {
     if (card.exampleSentenceDisabled) {
-      reasons.push('examples are now turned off on this card');
+      reasons.push(created ? 'examples are turned off on this card' : 'examples are now turned off on this card');
     } else if (card.savedExampleCount > 0) {
-      reasons.push('it now has a saved example');
+      reasons.push(created ? 'it already has a saved example' : 'it now has a saved example');
     }
   } else if (state.exampleState === 'disabled' && !card.exampleSentenceDisabled) {
-    reasons.push('examples are now enabled on this card');
+    reasons.push(created ? 'examples are enabled on this card' : 'examples are now enabled on this card');
   } else if (state.exampleState === 'has_saved') {
     if (card.exampleSentenceDisabled) {
       reasons.push('examples are turned off on this card');

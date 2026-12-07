@@ -5,21 +5,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getInitialSettings, SettingsContext, type Settings } from '../contexts/SettingsContext';
 import SrsDeckBrowser from '../pages/SrsDeckBrowser';
 import SrsDecks from '../pages/SrsDecks';
+import { computeCardIsDue } from '../components/srs/SrsDeckCardDetail';
 import { ApiError } from '../utils/api/client';
 import { getAllLanguages } from '../utils/api/languages';
 import {
+  bulkUpdateSrsDeckCards,
+  createSrsDeckCard,
   getSrsCardInfo,
   getSrsDeckCards,
   getSrsDecks,
+  getSrsDeckSavedTerms,
   getSrsDeckSettings,
   getSrsStats,
   suspendSrsCard,
+  undoBulkSrsDeckCards,
   unsuspendSrsCard,
   updateSrsCard,
   updateSrsDeckSettings,
+  type SrsBulkCardActionResult,
+  type SrsBulkUndoResult,
   type SrsCardInfo,
+  type SrsCreateDeckCardResult,
   type SrsDeckCardRow,
   type SrsDeckCardsPage,
+  type SrsDeckSavedTermsPage,
 } from '../utils/api/srs';
 import {
   generateSrsCardExamples,
@@ -38,6 +47,10 @@ vi.mock('../utils/api/languages', () => ({
 vi.mock('../utils/api/srs', () => ({
   getSrsDecks: vi.fn(),
   getSrsDeckCards: vi.fn(),
+  getSrsDeckSavedTerms: vi.fn(),
+  createSrsDeckCard: vi.fn(),
+  bulkUpdateSrsDeckCards: vi.fn(),
+  undoBulkSrsDeckCards: vi.fn(),
   getSrsCardInfo: vi.fn(),
   updateSrsCard: vi.fn(),
   suspendSrsCard: vi.fn(),
@@ -67,6 +80,10 @@ vi.mock('../utils/readerLanguageVocabularyCache', () => ({
 const mockedGetAllLanguages = vi.mocked(getAllLanguages);
 const mockedGetSrsDecks = vi.mocked(getSrsDecks);
 const mockedGetSrsDeckCards = vi.mocked(getSrsDeckCards);
+const mockedGetSrsDeckSavedTerms = vi.mocked(getSrsDeckSavedTerms);
+const mockedCreateSrsDeckCard = vi.mocked(createSrsDeckCard);
+const mockedBulkUpdateSrsDeckCards = vi.mocked(bulkUpdateSrsDeckCards);
+const mockedUndoBulkSrsDeckCards = vi.mocked(undoBulkSrsDeckCards);
 const mockedGetSrsCardInfo = vi.mocked(getSrsCardInfo);
 const mockedUpdateSrsCard = vi.mocked(updateSrsCard);
 const mockedSuspendSrsCard = vi.mocked(suspendSrsCard);
@@ -217,6 +234,40 @@ describe('SrsDeckBrowser & SrsDecks', () => {
       { languageId: 2, languageName: 'French', languageCode: 'fr', totalCards: 5, dueCount: 0, availableTodayCount: 0 },
     ]);
     mockedGetSrsDeckCards.mockResolvedValue(samplePage());
+    mockedGetSrsDeckSavedTerms.mockResolvedValue({
+      languageId: 1,
+      totalCount: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 0,
+      items: [],
+    });
+    mockedCreateSrsDeckCard.mockResolvedValue({
+      created: true,
+      alreadyExisted: false,
+      wordCreated: false,
+      card: sampleRow(),
+    });
+    mockedBulkUpdateSrsDeckCards.mockResolvedValue({
+      operationId: 'op-default',
+      action: 'add_tags',
+      requestedCount: 1,
+      affectedCount: 1,
+      skippedCount: 0,
+      affectedCardIds: [101],
+      skipped: [],
+      canUndo: true,
+      replayed: false,
+    });
+    mockedUndoBulkSrsDeckCards.mockResolvedValue({
+      operationId: 'op-default',
+      action: 'add_tags',
+      undoneCount: 1,
+      conflictCount: 0,
+      undoneCardIds: [101],
+      conflicts: [],
+      alreadyUndone: false,
+    });
     mockedGetSrsCardInfo.mockResolvedValue(sampleCardInfo());
     mockedPreviewSrsCard.mockResolvedValue(samplePreview());
     mockedGetSrsCardExamples.mockResolvedValue({
@@ -1003,5 +1054,330 @@ describe('SrsDeckBrowser & SrsDecks', () => {
         expect.any(AbortSignal)
       )
     );
+  });
+
+  it('computes computeCardIsDue consistently with fixed timezoneOffsetMinutes and dayStartHour', () => {
+    // UTC+2 (+120m), dayStartHour=4 -> 2026-11-15 02:30 UTC is 04:30 local (after rollover).
+    // Tomorrow rollover is 2026-11-16 04:00 local = 2026-11-16 02:00 UTC.
+    const nowUtc = Date.parse('2026-11-15T02:30:00Z');
+    expect(computeCardIsDue('review', '2026-11-16T01:59:00Z', false, false, nowUtc, 4, 120)).toBe(true);
+    expect(computeCardIsDue('review', '2026-11-16T02:00:00Z', false, false, nowUtc, 4, 120)).toBe(false);
+
+    // UTC-5 (-300m), dayStartHour=4 -> 2026-11-15 08:30 UTC is 03:30 local (before 04:00 rollover).
+    // Current study day rollover is 2026-11-15 04:00 local = 2026-11-15 09:00 UTC.
+    const nowNeg = Date.parse('2026-11-15T08:30:00Z');
+    expect(computeCardIsDue('review', '2026-11-15T08:59:00Z', false, false, nowNeg, 4, -300)).toBe(true);
+    expect(computeCardIsDue('review', '2026-11-15T09:00:00Z', false, false, nowNeg, 4, -300)).toBe(false);
+  });
+
+  it('adds a card from saved terms, opens an existing card, and creates a new term with filter-exclusion feedback', async () => {
+    const termsPage: SrsDeckSavedTermsPage = {
+      languageId: 1,
+      totalCount: 3,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      items: [
+        { wordId: 201, term: 'puente', translation: 'bridge', wordStatus: 2, srsCardReviewId: null, isIgnored: false },
+        { wordId: 202, term: 'sanção', translation: 'sanction', wordStatus: 2, srsCardReviewId: 101, isIgnored: false },
+        { wordId: 203, term: 'ignorado', translation: '', wordStatus: 6, srsCardReviewId: null, isIgnored: true },
+      ],
+    };
+    mockedGetSrsDeckSavedTerms.mockResolvedValue(termsPage);
+
+    const addedResult: SrsCreateDeckCardResult = {
+      created: true,
+      alreadyExisted: false,
+      wordCreated: false,
+      card: sampleRow({ srsCardReviewId: 2010, wordId: 201, term: 'puente', translation: 'bridge', stage: 'new', isDue: true }),
+    };
+    const createdNewResult: SrsCreateDeckCardResult = {
+      created: true,
+      alreadyExisted: false,
+      wordCreated: true,
+      card: sampleRow({ srsCardReviewId: 2011, wordId: 204, term: 'montaña', translation: 'mountain', stage: 'new', isDue: true }),
+    };
+    mockedCreateSrsDeckCard
+      .mockResolvedValueOnce(addedResult)
+      .mockRejectedValueOnce(new Error('Sentence must contain the term.'))
+      .mockResolvedValueOnce(createdNewResult);
+
+    const { router } = renderDeckRoutes(['/srs/decks/1?stage=review']);
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add card' }));
+    const modal = await screen.findByTestId('srs-add-deck-card-modal');
+
+    expect(await within(modal).findByText('puente')).toBeInTheDocument();
+    expect(within(modal).getByText('Ignored in reader')).toBeInTheDocument();
+
+    // Open existing card directly
+    fireEvent.click(within(modal).getByRole('button', { name: 'Open card' }));
+    await waitFor(() => expect(router.state.location.search).toContain('cardId=101'));
+    expect(screen.getByTestId('srs-deck-status-banner')).toHaveTextContent('already exists — opened it');
+
+    // Reopen modal and add card from saved term
+    fireEvent.click(screen.getByRole('button', { name: '+ Add card' }));
+    const modal2 = await screen.findByTestId('srs-add-deck-card-modal');
+    expect(await within(modal2).findByText('puente')).toBeInTheDocument();
+    fireEvent.click(within(modal2).getByRole('button', { name: 'Add card' }));
+
+    await waitFor(() => expect(mockedCreateSrsDeckCard).toHaveBeenCalledWith(1, { wordId: 201 }));
+    await waitFor(() => expect(router.state.location.search).toContain('cardId=2010'));
+    // Because stage=review filter is active and the new card's stage is "new", exclusion reason is shown!
+    expect(screen.getByTestId('srs-deck-status-banner')).toHaveTextContent('Added card for "puente".');
+    expect(screen.getByTestId('srs-deck-status-banner')).toHaveTextContent('its stage is new');
+
+    // Reopen modal -> switch to Create new term tab -> test error retention then success
+    fireEvent.click(screen.getByRole('button', { name: '+ Add card' }));
+    const modal3 = await screen.findByTestId('srs-add-deck-card-modal');
+    fireEvent.click(within(modal3).getByRole('tab', { name: 'Create new term' }));
+
+    fireEvent.change(within(modal3).getByLabelText('Term'), { target: { value: 'montaña' } });
+    fireEvent.change(within(modal3).getByLabelText('Translation (optional)'), { target: { value: 'mountain' } });
+    fireEvent.change(within(modal3).getByLabelText('Example sentence (optional)'), { target: { value: 'Bad sentence.' } });
+    fireEvent.click(within(modal3).getByRole('button', { name: 'Create term & card' }));
+
+    expect(await within(modal3).findByText('Sentence must contain the term.')).toBeInTheDocument();
+    expect(within(modal3).getByLabelText('Term')).toHaveValue('montaña');
+
+    fireEvent.change(within(modal3).getByLabelText('Example sentence (optional)'), { target: { value: 'La montaña es alta.' } });
+    fireEvent.click(within(modal3).getByRole('button', { name: 'Create term & card' }));
+
+    await waitFor(() => expect(mockedCreateSrsDeckCard).toHaveBeenLastCalledWith(1, {
+      term: 'montaña',
+      translation: 'mountain',
+      wordStatus: 1,
+      exampleSentence: 'La montaña es alta.',
+      tags: undefined,
+    }));
+    expect(screen.getByTestId('srs-deck-status-banner')).toHaveTextContent('Created term and card for "montaña".');
+  });
+
+  it('supports cross-page bulk selection, bulk actions, Undo, conflict warnings, and unsaved draft guard', async () => {
+    const page1 = samplePage({
+      totalCount: 3,
+      page: 1,
+      totalPages: 2,
+      items: [
+        sampleRow({ srsCardReviewId: 101, term: 'uno' }),
+        sampleRow({ srsCardReviewId: 102, wordId: 12, term: 'dos' }),
+      ],
+    });
+    const page2 = samplePage({
+      totalCount: 3,
+      page: 2,
+      totalPages: 2,
+      items: [
+        sampleRow({ srsCardReviewId: 103, wordId: 13, term: 'tres' }),
+      ],
+    });
+
+    mockedGetSrsDeckCards.mockImplementation(async (_langId, filters) =>
+      filters?.page === 2 ? page2 : page1
+    );
+
+    const bulkTagResult: SrsBulkCardActionResult = {
+      operationId: 'op-tags',
+      action: 'add_tags',
+      requestedCount: 3,
+      affectedCount: 3,
+      skippedCount: 0,
+      affectedCardIds: [101, 102, 103],
+      skipped: [],
+      canUndo: true,
+      replayed: false,
+    };
+    const undoConflictResult: SrsBulkUndoResult = {
+      operationId: 'op-tags',
+      action: 'add_tags',
+      undoneCount: 2,
+      conflictCount: 1,
+      undoneCardIds: [101, 103],
+      conflicts: [{ srsCardReviewId: 102, term: 'dos', reason: 'card_modified', message: 'Modified afterwards.' }],
+      alreadyUndone: false,
+    };
+    mockedBulkUpdateSrsDeckCards.mockResolvedValueOnce(bulkTagResult);
+    mockedUndoBulkSrsDeckCards.mockResolvedValueOnce(undoConflictResult);
+
+    renderDeckRoutes(['/srs/decks/1']);
+    const table1 = await screen.findByRole('table');
+
+    // Select single card then select all on page 1
+    fireEvent.click(within(table1).getByLabelText('Select uno'));
+    const bar = await screen.findByTestId('srs-bulk-action-bar');
+    expect(bar).toHaveTextContent('1 selected');
+    const selectAllP1 = within(table1).getByLabelText('Select all cards on this page') as HTMLInputElement;
+    expect(selectAllP1.indeterminate).toBe(true);
+
+    fireEvent.click(selectAllP1);
+    expect(bar).toHaveTextContent('2 selected');
+
+    // Navigate to page 2 -> selection persists and shows off-page breakdown -> select tres
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    const table2 = await screen.findByRole('table');
+    await within(table2).findByRole('button', { name: 'tres' });
+    expect(screen.getByTestId('srs-bulk-action-bar')).toHaveTextContent('2 selected');
+    expect(screen.getByTestId('srs-bulk-action-bar')).toHaveTextContent('(0 on this page; 2 on other pages or hidden by filters)');
+
+    fireEvent.click(within(table2).getByLabelText('Select tres'));
+    expect(screen.getByTestId('srs-bulk-action-bar')).toHaveTextContent('3 selected');
+    expect(screen.getByTestId('srs-bulk-action-bar')).toHaveTextContent('(1 on this page; 2 on other pages or hidden by filters)');
+
+    // Apply bulk add tags
+    fireEvent.change(screen.getByLabelText('Bulk tags'), { target: { value: 'batch1, batch2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add tags' }));
+
+    await waitFor(() =>
+      expect(mockedBulkUpdateSrsDeckCards).toHaveBeenCalledWith(1, expect.objectContaining({
+        action: 'add_tags',
+        cardIds: [101, 102, 103],
+        tags: ['batch1', 'batch2'],
+      }))
+    );
+    expect(screen.getByLabelText('Bulk tags')).toHaveValue('');
+
+    const undoBanner = await screen.findByTestId('srs-bulk-result-banner');
+    expect(undoBanner).toHaveTextContent('Added tags to 3 cards.');
+
+    // Make an unsaved inline draft before clicking Undo -> UnsavedChangesModal guards Undo!
+    fireEvent.click(within(table2).getByRole('button', { name: 'tres' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit card' }));
+    const editor = await screen.findByTestId('srs-inline-card-editor');
+    fireEvent.change(within(editor).getByLabelText('Translation'), { target: { value: 'dirty' } });
+
+    fireEvent.click(screen.getByTestId('srs-bulk-undo-button'));
+    const guardModal = await screen.findByTestId('unsaved-changes-modal');
+    fireEvent.click(within(guardModal).getByRole('button', { name: 'Discard changes' }));
+
+    await waitFor(() => expect(mockedUndoBulkSrsDeckCards).toHaveBeenCalledWith(1, 'op-tags'));
+    const statusBanner = await screen.findByTestId('srs-deck-status-banner');
+    expect(statusBanner).toHaveTextContent('Undid 2 cards. Skipped 1 card that could not be restored (dos).');
+    expect(statusBanner).toHaveClass('alert-warning');
+  });
+
+  it('shows created-mode filter exclusion, Known-retired notice, alreadyUndone notice, 500-card limit, and cancels stale deck bulk responses', async () => {
+    // 1. Known-retired creation notice + created-mode filter-exclusion copy
+    mockedGetSrsDeckSavedTerms.mockResolvedValue({
+      languageId: 1,
+      totalCount: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      items: [
+        { wordId: 301, term: 'viejo', translation: 'old', wordStatus: 5, srsCardReviewId: null, isIgnored: false },
+      ],
+    });
+    mockedCreateSrsDeckCard.mockResolvedValueOnce({
+      created: true,
+      alreadyExisted: false,
+      wordCreated: false,
+      card: sampleRow({
+        srsCardReviewId: 3010,
+        wordId: 301,
+        term: 'viejo',
+        translation: 'old',
+        wordStatus: 5,
+        stage: 'new',
+        isDue: false,
+        isSuspended: true,
+        suspendReason: 'known',
+      }),
+    });
+
+    const { router } = renderDeckRoutes(['/srs/decks/1?q=nomatch'], { srsKnownCardAction: 'suspend' });
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add card' }));
+    const modal = await screen.findByTestId('srs-add-deck-card-modal');
+    expect(await within(modal).findByText('Will be added suspended (Known cards retired)')).toBeInTheDocument();
+    fireEvent.click(within(modal).getByRole('button', { name: 'Add card' }));
+
+    const createdBanner = await screen.findByTestId('srs-deck-status-banner');
+    expect(createdBanner).toHaveTextContent('Created suspended because Known cards are retired.');
+    expect(createdBanner).toHaveTextContent('it does not match "nomatch"');
+
+    // 2. All-skipped bulk action (canUndo: false) hides Undo button, and alreadyUndone shows clear message
+    mockedBulkUpdateSrsDeckCards
+      .mockResolvedValueOnce({
+        operationId: 'op-all-skipped',
+        action: 'suspend',
+        requestedCount: 1,
+        affectedCount: 0,
+        skippedCount: 1,
+        affectedCardIds: [],
+        skipped: [{ srsCardReviewId: 101, term: 'sanção', reason: 'already_suspended' }],
+        canUndo: false,
+        replayed: false,
+      })
+      .mockResolvedValueOnce({
+        operationId: 'op-already-undone',
+        action: 'add_tags',
+        requestedCount: 1,
+        affectedCount: 1,
+        skippedCount: 0,
+        affectedCardIds: [101],
+        skipped: [],
+        canUndo: true,
+        replayed: false,
+      });
+    mockedUndoBulkSrsDeckCards.mockResolvedValueOnce({
+      operationId: 'op-already-undone',
+      action: 'add_tags',
+      undoneCount: 1,
+      conflictCount: 0,
+      undoneCardIds: [101],
+      conflicts: [],
+      alreadyUndone: true,
+    });
+
+    const table = screen.getByRole('table');
+    fireEvent.click(within(table).getByLabelText('Select sanção'));
+    const bar = await screen.findByTestId('srs-bulk-action-bar');
+    fireEvent.click(within(bar).getByRole('button', { name: 'Suspend' }));
+
+    const skippedBanner = await screen.findByTestId('srs-bulk-result-banner');
+    expect(skippedBanner).toHaveTextContent('No cards were changed.');
+    expect(screen.queryByTestId('srs-bulk-undo-button')).not.toBeInTheDocument();
+
+    fireEvent.change(within(bar).getByLabelText('Bulk tags'), { target: { value: 'tag1' } });
+    fireEvent.click(within(bar).getByRole('button', { name: 'Add tags' }));
+    const undoBtn = await screen.findByTestId('srs-bulk-undo-button');
+    fireEvent.click(undoBtn);
+
+    expect(await screen.findByTestId('srs-deck-status-banner')).toHaveTextContent('That bulk action was already undone.');
+
+    // 3. Switching decks mid-flight drops Deck 1's bulk response instead of polluting Deck 2
+    let resolveDeck1Bulk!: (value: SrsBulkCardActionResult) => void;
+    mockedBulkUpdateSrsDeckCards.mockImplementationOnce(
+      () => new Promise(resolve => { resolveDeck1Bulk = resolve; })
+    );
+    fireEvent.click(within(bar).getByRole('button', { name: 'Suspend' }));
+
+    mockedGetSrsDeckCards.mockResolvedValueOnce(samplePage({
+      languageId: 2,
+      languageName: 'French',
+      languageCode: 'fr',
+      items: [sampleRow({ srsCardReviewId: 202, wordId: 22, term: 'lune', translation: 'moon' })],
+    }));
+    await act(async () => {
+      await router.navigate('/srs/decks/2');
+    });
+    await screen.findByRole('heading', { level: 1, name: 'French deck' });
+
+    await act(async () => {
+      resolveDeck1Bulk({
+        operationId: 'op-stale-deck1',
+        action: 'suspend',
+        requestedCount: 1,
+        affectedCount: 1,
+        skippedCount: 0,
+        affectedCardIds: [101],
+        skipped: [],
+        canUndo: true,
+        replayed: false,
+      });
+    });
+    expect(screen.queryByTestId('srs-bulk-result-banner')).not.toBeInTheDocument();
   });
 });

@@ -5,10 +5,48 @@
 
 .srs-deck-summary-card,
 .srs-deck-detail-card,
-.srs-deck-preview-card {
+.srs-deck-preview-card,
+.srs-bulk-action-bar {
   background: var(--theme-surface-bg, var(--bs-body-bg, #fff));
   border-color: var(--theme-border-color, var(--bs-border-color, #dee2e6));
   color: var(--theme-text, var(--bs-body-color));
+}
+
+.srs-deck-select-col {
+  width: 2.5rem;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.srs-deck-select-col .form-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-left: 0;
+  margin-bottom: 0;
+  min-height: 1.5rem;
+}
+
+.srs-deck-select-col .form-check-input {
+  float: none;
+  margin: 0;
+  cursor: pointer;
+}
+
+.srs-mobile-select-check {
+  padding-left: 0;
+  margin-bottom: 0;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.srs-mobile-select-check .form-check-input {
+  float: none;
+  margin: 0;
+  cursor: pointer;
 }
 
 .srs-deck-browser-layout {
@@ -39,10 +77,16 @@
 .srs-deck-table {
   table-layout: fixed;
   width: 100%;
+  --bs-table-bg: var(--theme-surface-bg, var(--bs-body-bg, #fff));
+  --bs-table-color: var(--theme-text, var(--bs-body-color));
+  --bs-table-border-color: var(--theme-border-color, var(--bs-border-color, #dee2e6));
+  --bs-table-hover-bg: color-mix(in srgb, var(--theme-text, var(--bs-body-color)) 8%, var(--theme-surface-bg, var(--bs-body-bg, #fff)));
+  --bs-table-hover-color: var(--theme-text, var(--bs-body-color));
 }
 
-.srs-deck-row-selected {
-  background-color: rgba(13, 110, 253, 0.1) !important;
+.srs-deck-row-selected > * {
+  --bs-table-bg: color-mix(in srgb, var(--accent-color, #0d6efd) 14%, var(--theme-surface-bg, var(--bs-body-bg, #fff)));
+  --bs-table-accent-bg: var(--bs-table-bg);
 }
 
 .srs-deck-row-button {
@@ -75,4 +119,57 @@
 .srs-inline-card-editor {
   background: var(--theme-surface-bg, var(--bs-body-bg, #fff));
   border-color: var(--theme-border-color, var(--bs-border-color, #dee2e6)) !important;
+}
+
+.srs-alert-action-btn {
+  color: currentColor;
+  border-color: currentColor;
+  background: transparent;
+}
+
+.srs-alert-action-btn:hover,
+.srs-alert-action-btn:focus-visible {
+  color: currentColor;
+  border-color: currentColor;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+/* Bootstrap alerts stay light-pastel in .dark-theme / .high-contrast-dark-theme when data-bs-theme is not dark; keep close icon dark on alerts. */
+:root:not([data-bs-theme="dark"]) :is(.dark-theme, .classic-dark-theme, .high-contrast-dark-theme) .srs-deck-browser-page .alert .btn-close {
+  filter: none;
+}
+
+.srs-bulk-clear-btn {
+  color: var(--link-color, #0d6efd);
+}
+
+:is(.dark-theme, .classic-dark-theme) .srs-bulk-action-bar .btn-outline-secondary {
+  color: var(--theme-text, #eef2f6);
+  border-color: color-mix(in srgb, var(--theme-text, #eef2f6) 45%, transparent);
+}
+
+:is(.dark-theme, .classic-dark-theme) .srs-bulk-action-bar .btn-outline-primary {
+  color: var(--link-color, #67e8f9);
+  border-color: var(--link-color, #67e8f9);
+}
+
+:is(.dark-theme, .classic-dark-theme) .srs-bulk-action-bar .btn-outline-success {
+  color: #7ee2b8;
+  border-color: #7ee2b8;
+}
+
+:is(.dark-theme, .classic-dark-theme) .srs-bulk-action-bar .btn-outline-primary:hover,
+:is(.dark-theme, .classic-dark-theme) .srs-bulk-action-bar .btn-outline-secondary:hover,
+:is(.dark-theme, .classic-dark-theme) .srs-bulk-action-bar .btn-outline-success:hover {
+  background-color: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+:is(.dark-theme, .classic-dark-theme, .high-contrast-dark-theme) .srs-deck-browser-page .badge.bg-dark {
+  border: 1px solid color-mix(in srgb, var(--theme-text, #fff) 35%, transparent);
+}
+
+:is(.dark-theme, .classic-dark-theme, .high-contrast-dark-theme) .srs-add-card-modal .list-group-item {
+  background: var(--theme-surface-bg, var(--bs-body-bg));
+  color: var(--theme-text, var(--bs-body-color));
+  border-color: var(--theme-border-color, var(--bs-border-color));
 }

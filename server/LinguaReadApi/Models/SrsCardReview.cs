@@ -55,6 +55,9 @@ namespace LinguaReadApi.Models
         [ConcurrencyCheck]
         public bool ExampleSentenceDisabled { get; set; }
 
+        [ConcurrencyCheck]
+        public int MetadataRevision { get; set; } = 0;
+
         // Navigation properties
         public virtual SrsPhrase? SelectedExamplePhrase { get; set; }
         public virtual Word Word { get; set; } = null!;

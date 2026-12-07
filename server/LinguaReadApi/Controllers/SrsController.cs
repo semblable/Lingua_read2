@@ -11,6 +11,7 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Reflection;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Logging;
 using LinguaReadApi.Data;
@@ -33,6 +34,10 @@ namespace LinguaReadApi.Controllers
         private static readonly bool ClozeReviewEnabled = true;
         private const int ReviewSaveAttempts = 3;
         private static readonly SemaphoreSlim SimulationGate = new(2, 2);
+        private static readonly MethodInfo NormalizeTagsForMatchMethod =
+            typeof(SrsTagHelpers).GetMethod(nameof(SrsTagHelpers.NormalizeForMatch), [typeof(string)])!;
+        private static readonly MethodInfo StringContainsMethod =
+            typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
         private readonly AppDbContext _context;
         private readonly IStoryGenerationServiceFactory _storyGenerationServiceFactory;
         private readonly TimeProvider _clock;
@@ -51,6 +56,38 @@ namespace LinguaReadApi.Controllers
         }
 
         private DateTime UtcNow => _clock.GetUtcNow().UtcDateTime;
+
+        internal static IQueryable<SrsCardReview> ApplyAnyTagFilter(IQueryable<SrsCardReview> query, string? tags)
+        {
+            if (string.IsNullOrWhiteSpace(tags)) return query;
+            var tagList = tags
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(t => t.ToLowerInvariant())
+                .Where(t => t.Length > 0)
+                .Distinct()
+                .Take(SrsTagHelpers.MaxTagEditsPerRequest)
+                .ToList();
+            if (tagList.Count == 0) return query;
+
+            var param = Expression.Parameter(typeof(SrsCardReview), "scr");
+            var tagsProp = Expression.Property(param, nameof(SrsCardReview.Tags));
+            var notNull = Expression.NotEqual(tagsProp, Expression.Constant(null, typeof(string)));
+            var normalized = Expression.Call(NormalizeTagsForMatchMethod, tagsProp);
+
+            Expression? orChain = null;
+            foreach (var tag in tagList)
+            {
+                var token = "," + tag + ",";
+                Expression<Func<string>> tokenExpr = () => token;
+                var match = Expression.Call(normalized, StringContainsMethod, tokenExpr.Body);
+                orChain = orChain == null ? match : Expression.OrElse(orChain, match);
+            }
+
+            var predicate = Expression.Lambda<Func<SrsCardReview, bool>>(
+                Expression.AndAlso(notNull, orChain!),
+                param);
+            return query.Where(predicate);
+        }
 
         [HttpGet("decks/{languageId}/settings")]
         public async Task<ActionResult<SrsDeckSettingsDto>> GetDeckSettings(int languageId,
@@ -174,13 +211,7 @@ namespace LinguaReadApi.Controllers
             if (flag.HasValue && flag.Value > 0)
                 query = query.Where(scr => scr.Flag == flag.Value);
 
-            if (!string.IsNullOrEmpty(tags))
-            {
-                var tagList = tags.Split(',').Select(t => t.Trim().ToLowerInvariant()).Where(t => t.Length > 0).ToList();
-                if (tagList.Any())
-                    query = query.Where(scr => scr.Tags != null && tagList.Any(t =>
-                        ("," + scr.Tags.ToLower() + ",").Contains("," + t + ",")));
-            }
+            query = ApplyAnyTagFilter(query, tags);
 
             // 1T requires a saved sentence containing the card's word; pre-filter phraseless cards in SQL
             // so high-frequency words without examples don't exhaust the over-fetch window.
@@ -758,11 +789,11 @@ namespace LinguaReadApi.Controllers
                         bool retireKnown = SrsCardLifecycle.KnownCardAction(settings) == SrsCardLifecycle.KnownAction.Suspend;
 
                         if (card.Word.Status == SrsCardLifecycle.StatusIgnored ||
-                            (card.IsSuspended && card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
+                            (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
                         {
                             return (BadRequest(new
                             {
-                                Message = "This card is already suspended because of the word's status in the reader."
+                                Message = "This card's suspension follows the word's status in the reader."
                             }), 0, false);
                         }
 
@@ -774,6 +805,7 @@ namespace LinguaReadApi.Controllers
                         bool replace = request?.ReplaceNew == true && card.GetState() == SrsCardState.New;
                         card.IsSuspended = true;
                         card.SuspendReason = SrsSuspendReasons.Manual;
+                        card.MetadataRevision++;
                         await _context.SaveChangesAsync(cancellationToken);
                         return (null, card.Word.LanguageId, replace);
                     });
@@ -833,8 +865,12 @@ namespace LinguaReadApi.Controllers
                             return BadRequest(new { Message = "The word is ignored; change its status in the reader to review it again." });
                         if (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown)
                             return BadRequest(new { Message = "The word is marked Known and retired from review; change its status in the reader or update Known-word SRS settings to review it again." });
-                        card.IsSuspended = false;
-                        card.SuspendReason = null;
+                        if (card.IsSuspended || card.SuspendReason != null)
+                        {
+                            card.IsSuspended = false;
+                            card.SuspendReason = null;
+                            card.MetadataRevision++;
+                        }
                         await _context.SaveChangesAsync(cancellationToken);
                         return Ok(new { Message = "Card unsuspended." });
                     });
@@ -850,15 +886,29 @@ namespace LinguaReadApi.Controllers
         // Cards suspended for their word's status (Ignored, or Known when Known cards are
         // retired) aren't listed: they follow the status, so changing it brings them back.
         [HttpGet("suspended")]
-        public async Task<ActionResult<List<SrsSuspendedCardDto>>> GetSuspendedCards([FromQuery] int? languageId = null)
+        public async Task<ActionResult<List<SrsSuspendedCardDto>>> GetSuspendedCards(
+            [FromQuery] int? languageId = null,
+            CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
+            var settings = await _context.UserSettings
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+            bool retireKnown = SrsCardLifecycle.KnownCardAction(settings) == SrsCardLifecycle.KnownAction.Suspend;
+
             var query = _context.SrsCardReviews
                 .AsNoTracking()
-                .Where(scr => scr.UserId == userId && scr.IsSuspended
+                .Where(scr => scr.UserId == userId
+                    && scr.Word.UserId == userId
+                    && scr.IsSuspended
                     && scr.SuspendReason != SrsSuspendReasons.Ignored
-                    && scr.SuspendReason != SrsSuspendReasons.Known
                     && scr.Word.Status != SrsCardLifecycle.StatusIgnored);
+            if (retireKnown)
+            {
+                query = query.Where(scr =>
+                    scr.SuspendReason != SrsSuspendReasons.Known
+                    && scr.Word.Status != SrsCardLifecycle.StatusKnown);
+            }
             if (languageId.HasValue)
                 query = query.Where(scr => scr.Word.LanguageId == languageId.Value);
 
@@ -876,7 +926,7 @@ namespace LinguaReadApi.Controllers
                     SuspendReason = scr.SuspendReason,
                     Lapses = scr.Lapses,
                 })
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
         }
 
         // POST: api/srs/bury/{cardId}?timezoneOffsetMinutes=120
@@ -958,12 +1008,17 @@ namespace LinguaReadApi.Controllers
                 .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
             if (card == null) return NotFound();
 
+            var beforeFlag = card.Flag;
+            var beforeTags = card.Tags;
             if (flag.HasValue)
                 card.Flag = Math.Clamp(flag.Value, 0, 4);
             if (replaceTags)
                 card.Tags = replacementTags;
             else if (addTags.Count > 0 || removeTags.Count > 0)
                 card.Tags = SrsTagHelpers.ApplyDelta(card.Tags, addTags, removeTags);
+
+            if (card.Flag != beforeFlag || !string.Equals(card.Tags, beforeTags, StringComparison.Ordinal))
+                card.MetadataRevision++;
 
             await _context.SaveChangesAsync(cancellationToken);
             return Ok(ToCardPatchResult(card));

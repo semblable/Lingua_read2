@@ -211,6 +211,20 @@ public class PostgresSrsDeckBrowserTests
             Assert.Equal([12], byMultiple.Items.Select(i => i.SrsCardReviewId));
         }
 
+        // Verify form-feed and vertical-tab tag whitespace matches C# SrsTagHelpers.NormalizeForMatch in Postgres SQL.
+        await using (var extra = db.Context())
+        {
+            extra.Words.Add(new Word { WordId = 4, UserId = UserId, LanguageId = 1, Term = "cuatro", Status = 2 });
+            extra.SrsCardReviews.Add(new SrsCardReview
+            {
+                SrsCardReviewId = 13, UserId = UserId, WordId = 4,
+                Tags = "\f verb \v , \t leech \f", Flag = 0, Stability = 3.0, NextReviewAt = FixedNowUtc,
+            });
+            await extra.SaveChangesAsync();
+            var byFf = (await CreateController(extra).GetDeckCards(1, tags: "leech")).Value!;
+            Assert.Contains(13, byFf.Items.Select(i => i.SrsCardReviewId));
+        }
+
         // Concurrent delta (addTags/removeTags) and non-delta (Flag) PATCHes serialize via RunWithPostgresUserLockAsync.
         await using var ctxA = db.Context();
         await using var ctxB = db.Context();
@@ -225,6 +239,31 @@ public class PostgresSrsDeckBrowserTests
         var updated = await verify.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 10);
         Assert.Equal(4, updated.Flag);
         Assert.Equal("leech,important", updated.Tags);
+
+        // Transactional bulk add_tags + post-batch conflict detection on Undo in Postgres.
+        await using var bulkCtx = db.Context();
+        var bulkController = CreateController(bulkCtx);
+        var bulkResult = Assert.IsType<SrsBulkCardActionResultDto>(
+            Assert.IsType<OkObjectResult>((await bulkController.BulkUpdateDeckCards(1, new SrsBulkCardActionRequestDto
+            {
+                OperationId = "pg-bulk-1",
+                Action = "add_tags",
+                CardIds = [10, 11],
+                Tags = ["pgbatch"],
+            })).Result).Value);
+        Assert.Equal(new[] { 10, 11 }, bulkResult.AffectedCardIds);
+
+        await using (var raceCtx = db.Context())
+        {
+            Assert.IsType<OkObjectResult>((await CreateController(raceCtx).UpdateCard(11, new SrsCardPatchDto { AddTags = ["later"] })).Result);
+        }
+
+        await using var undoCtx = db.Context();
+        var undoResult = Assert.IsType<SrsBulkUndoResultDto>(
+            Assert.IsType<OkObjectResult>((await CreateController(undoCtx).UndoBulkDeckCards(1, "pg-bulk-1")).Result).Value);
+        Assert.Equal([10], undoResult.UndoneCardIds);
+        Assert.Equal(1, undoResult.ConflictCount);
+        Assert.Equal("card_modified", Assert.Single(undoResult.Conflicts).Reason);
     }
 
     private static string Connection()

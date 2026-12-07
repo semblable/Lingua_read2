@@ -5,7 +5,7 @@ import { newClientEventId } from '../offline/clientEventId';
 import { removePending } from '../offline/syncQueue';
 import { tzOffsetMinutes as tzOffset } from '../timezone';
 import type { SrsExampleSentenceDisplay } from './settings';
-import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
+import { clearLanguageVocabularyCache, invalidateLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 
 export type SrsDueCards = ResponseOf<'/api/Srs/due', 'get'>;
 export type SrsStats = ResponseOf<'/api/Srs/stats', 'get'>;
@@ -33,6 +33,13 @@ export type SrsDeckSummary = ResponseOf<'/api/Srs/decks', 'get'>[number];
 export type SrsDeckCardsPage = ResponseOf<'/api/Srs/decks/{languageId}/cards', 'get'>;
 export type SrsDeckCardRow = NonNullable<SrsDeckCardsPage['items']>[number];
 export type SrsCardPatchResult = ResponseOf<'/api/Srs/cards/{cardId}', 'patch'>;
+export type SrsDeckSavedTermsPage = ResponseOf<'/api/Srs/decks/{languageId}/terms', 'get'>;
+export type SrsDeckSavedTerm = NonNullable<SrsDeckSavedTermsPage['items']>[number];
+export type SrsCreateDeckCardRequest = RequestBodyOf<'/api/Srs/decks/{languageId}/cards', 'post'>;
+export type SrsCreateDeckCardResult = ResponseOf<'/api/Srs/decks/{languageId}/cards', 'post'>;
+export type SrsBulkCardActionRequest = RequestBodyOf<'/api/Srs/decks/{languageId}/cards/bulk', 'post'>;
+export type SrsBulkCardActionResult = ResponseOf<'/api/Srs/decks/{languageId}/cards/bulk', 'post'>;
+export type SrsBulkUndoResult = ResponseOf<'/api/Srs/decks/{languageId}/cards/bulk/{operationId}/undo', 'post'>;
 export type SrsSimulationRequest = RequestBodyOf<'/api/Srs/stats/simulate', 'post'>;
 export type SrsSimulationResult = ResponseOf<'/api/Srs/stats/simulate', 'post'>;
 
@@ -166,6 +173,64 @@ export const getSrsDeckCards = async (
   if (filters.page && filters.page > 1) params.set('page', String(filters.page));
   if (filters.pageSize) params.set('pageSize', String(filters.pageSize));
   return await fetchApi<SrsDeckCardsPage>(srsUrl(`decks/${languageId}/cards`, params), { signal });
+};
+
+export type SrsDeckSavedTermsFilters = {
+  search?: string;
+  onlyWithoutCard?: boolean;
+  page?: number;
+  pageSize?: number;
+};
+
+export const getSrsDeckSavedTerms = async (
+  languageId: number | string,
+  filters: SrsDeckSavedTermsFilters = {},
+  signal?: AbortSignal
+): Promise<SrsDeckSavedTermsPage> => {
+  const params = new URLSearchParams();
+  if (filters.search?.trim()) params.set('search', filters.search.trim());
+  if (filters.onlyWithoutCard) params.set('onlyWithoutCard', 'true');
+  if (filters.page && filters.page > 1) params.set('page', String(filters.page));
+  if (filters.pageSize) params.set('pageSize', String(filters.pageSize));
+  const query = params.toString();
+  return await fetchApi<SrsDeckSavedTermsPage>(
+    `/srs/decks/${languageId}/terms${query ? `?${query}` : ''}`,
+    { signal }
+  );
+};
+
+export const createSrsDeckCard = async (
+  languageId: number | string,
+  payload: SrsCreateDeckCardRequest
+): Promise<SrsCreateDeckCardResult> => {
+  const result = await fetchApi<SrsCreateDeckCardResult>(srsUrl(`decks/${languageId}/cards`), {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (result.created || result.wordCreated) {
+    invalidateLanguageVocabularyCache(languageId);
+  }
+  return result;
+};
+
+export const bulkUpdateSrsDeckCards = async (
+  languageId: number | string,
+  payload: SrsBulkCardActionRequest
+): Promise<SrsBulkCardActionResult> => {
+  return await fetchApi<SrsBulkCardActionResult>(`/srs/decks/${languageId}/cards/bulk`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const undoBulkSrsDeckCards = async (
+  languageId: number | string,
+  operationId: string
+): Promise<SrsBulkUndoResult> => {
+  return await fetchApi<SrsBulkUndoResult>(
+    `/srs/decks/${languageId}/cards/bulk/${encodeURIComponent(operationId)}/undo`,
+    { method: 'POST' }
+  );
 };
 
 export const getSrsDeckSettings = (languageId: number): Promise<SrsDeckSettings> =>
@@ -319,8 +384,8 @@ export const getSrsDetailedStats = async ({
   return await fetchApi<SrsDetailedStats>(srsUrl('stats/detailed', params));
 };
 
-export const getSrsCardInfo = async (cardId: number | string): Promise<SrsCardInfo> => {
-  return await fetchApi<SrsCardInfo>(srsUrl(`cards/${cardId}/info`));
+export const getSrsCardInfo = async (cardId: number | string, signal?: AbortSignal): Promise<SrsCardInfo> => {
+  return await fetchApi<SrsCardInfo>(srsUrl(`cards/${cardId}/info`), { signal });
 };
 
 export const getSrsCardInfoByWord = async (wordId: number | string): Promise<SrsCardInfo> => {

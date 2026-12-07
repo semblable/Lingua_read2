@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Alert, Badge, Button, Card, Col, Collapse, Container, Form, Pagination, Row, Spinner, Table } from 'react-bootstrap';
 import { Link, useParams, useSearchParams, type Blocker } from 'react-router-dom';
+import SrsAddDeckCardModal from '../components/srs/SrsAddDeckCardModal';
+import SrsBulkActionBar from '../components/srs/SrsBulkActionBar';
 import SrsDeckCardDetail, { type CardMutationSummary } from '../components/srs/SrsDeckCardDetail';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
 import UnsavedChangesModal from '../components/srs/UnsavedChangesModal';
@@ -9,7 +11,15 @@ import { SettingsContext } from '../contexts/SettingsContext';
 import { useBeforeUnloadGuard } from '../hooks/useBeforeUnloadGuard';
 import { getAllLanguages, type Language } from '../utils/api/languages';
 import { ApiError } from '../utils/api/client';
-import { getSrsDeckCards, type SrsDeckCardRow, type SrsDeckCardsPage } from '../utils/api/srs';
+import {
+  bulkUpdateSrsDeckCards,
+  getSrsDeckCards,
+  undoBulkSrsDeckCards,
+  type SrsCreateDeckCardResult,
+  type SrsDeckCardRow,
+  type SrsDeckCardsPage,
+} from '../utils/api/srs';
+import { newClientEventId } from '../utils/offline/clientEventId';
 import {
   buildDeckBrowserParams,
   DECK_STAGES,
@@ -36,6 +46,7 @@ const STAGE_META: Record<string, { label: string; bg: string; text?: 'dark' }> =
 };
 
 const FLAG_COLORS = ['', '🟥', '🟧', '🟨', '🟩'];
+const FLAG_LABELS = ['', 'Red flag', 'Orange flag', 'Yellow flag', 'Green flag'];
 
 const formatDueShort = (row: SrsDeckCardRow): string => {
   if (row.stage === 'new' && !row.isSuspended && !row.isBuried) return 'New';
@@ -55,6 +66,51 @@ type ListFetchState = {
   error: string | null;
 } | null;
 
+type StatusBanner = {
+  message: string;
+  variant: 'success' | 'warning';
+};
+
+type BulkUndoState = {
+  operationId: string;
+  action: string;
+  summary: string;
+  canUndo: boolean;
+};
+
+const BULK_ACTION_LABELS: Record<string, string> = {
+  add_tags: 'Added tags to',
+  remove_tags: 'Removed tags from',
+  suspend: 'Suspended',
+  resume: 'Resumed',
+};
+
+function formatBulkActionSummary(
+  action: string,
+  affectedCount: number,
+  skipped: Array<{ reason?: string | null }>
+): string {
+  const verb = BULK_ACTION_LABELS[action] ?? 'Updated';
+  const base =
+    affectedCount > 0
+      ? `${verb} ${affectedCount} card${affectedCount === 1 ? '' : 's'}.`
+      : 'No cards were changed.';
+  if (skipped.length === 0) return base;
+
+  const statusBlocked = skipped.filter(
+    s => s.reason === 'status_suspended' || s.reason === 'ignored_word' || s.reason === 'known_retired'
+  ).length;
+  const parts: string[] = [];
+  if (statusBlocked > 0) {
+    parts.push(`${statusBlocked} controlled by reader word status`);
+  }
+  const other = skipped.length - statusBlocked;
+  if (other > 0) {
+    parts.push(`${other} already matched or unavailable`);
+  }
+  return `${base} Skipped ${skipped.length} (${parts.join(', ')}).`;
+}
+
 export default function SrsDeckBrowser() {
   const { languageId: rawLanguageId } = useParams<{ languageId: string }>();
   const trimmedLanguageId = rawLanguageId?.trim() ?? '';
@@ -66,9 +122,47 @@ export default function SrsDeckBrowser() {
   const { settings } = useContext(SettingsContext);
   const [languages, setLanguages] = useState<Language[]>([]);
   const [listFetchState, setListFetchState] = useState<ListFetchState>(null);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<StatusBanner | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
+  const [showAddCardModal, setShowAddCardModal] = useState(false);
+
+  // Bulk selection & undo state (persists across page changes; resets on deck change)
+  const [selectedBulkIds, setSelectedBulkIds] = useState<Set<number>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const [bulkUndo, setBulkUndo] = useState<BulkUndoState | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [prevDeckLanguageId, setPrevDeckLanguageId] = useState(languageId);
+  if (prevDeckLanguageId !== languageId) {
+    setPrevDeckLanguageId(languageId);
+    setSelectedBulkIds(new Set());
+    setBulkUndo(null);
+    setBulkError(null);
+    setStatusBanner(null);
+    setShowAddCardModal(false);
+  }
+  const mountedRef = useRef(true);
+  const activeLanguageIdRef = useRef(languageId);
+  const selectedCardIdRef = useRef(urlState.cardId);
+  const bulkInFlightRef = useRef(false);
+  const selectAllDesktopRef = useRef<HTMLInputElement | null>(null);
+  const selectAllMobileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeLanguageIdRef.current = languageId;
+  }, [languageId]);
+
+  useEffect(() => {
+    selectedCardIdRef.current = urlState.cardId;
+  }, [urlState.cardId]);
 
   // Local search and tag filter inputs synced with URL (render-time sync + debounced writeback)
   const [searchInput, setSearchInput] = useState(urlState.search);
@@ -242,11 +336,6 @@ export default function SrsDeckBrowser() {
     )
       .then(data => {
         if (controller.signal.aborted) return;
-        const totalPages = data.totalPages ?? 0;
-        if (!dirtyRef.current && ((totalPages > 0 && urlState.page > totalPages) || (totalPages === 0 && urlState.page > 1))) {
-          applyUrlState(prev => ({ ...prev, page: Math.max(1, totalPages) }), { replace: true });
-          return;
-        }
         setListFetchState({
           key: listQueryKey,
           data,
@@ -280,7 +369,6 @@ export default function SrsDeckBrowser() {
     urlState.exampleState,
     urlState.sortBy,
     urlState.page,
-    applyUrlState,
   ]);
 
   const isCurrentList = listFetchState?.key === listQueryKey;
@@ -367,21 +455,212 @@ export default function SrsDeckBrowser() {
   ) => {
     dirtyRef.current = false;
     setHasUnsavedDraft(false);
+    setBulkError(null);
     if (options?.keepEditingClosed) {
       setEditingCardId(null);
     }
     const exclusionReasons = explainCardFilterExclusion(summary, urlState);
     if (exclusionReasons.length > 0) {
-      setStatusBanner(
-        `${message} It no longer appears in these filtered results because ${exclusionReasons.join(', ')}.`
-      );
+      setStatusBanner({
+        variant: 'success',
+        message: `${message} It no longer appears in these filtered results because ${exclusionReasons.join(', ')}.`,
+      });
     } else {
-      setStatusBanner(message);
+      setStatusBanner({ variant: 'success', message });
     }
     setRefreshToken(token => token + 1);
     if (!options?.keepEditingClosed) {
       setDetailRefreshToken(token => token + 1);
     }
+  };
+
+  const handleOpenExistingCard = (cardId: number, term: string) => {
+    setShowAddCardModal(false);
+    setBulkError(null);
+    setStatusBanner({
+      variant: 'success',
+      message: `Card for "${term}" already exists — opened it.`,
+    });
+    applyUrlState(prev => ({ ...prev, cardId }));
+    if (cardId === urlState.cardId) {
+      setDetailRefreshToken(token => token + 1);
+    }
+  };
+
+  const handleCardCreatedOrOpened = (result: SrsCreateDeckCardResult) => {
+    setShowAddCardModal(false);
+    setBulkError(null);
+    const card = result.card;
+    const cardId = card?.srsCardReviewId ?? null;
+    const term = card?.term ?? '';
+
+    let message = result.alreadyExisted
+      ? `Card for "${term}" already exists — opened it.`
+      : result.wordCreated
+        ? `Created term and card for "${term}".`
+        : `Added card for "${term}".`;
+
+    if (!result.alreadyExisted && card?.isSuspended && card.suspendReason === 'known') {
+      message += ' Created suspended because Known cards are retired.';
+    }
+
+    if (!result.alreadyExisted && card) {
+      const reasons = explainCardFilterExclusion(
+        {
+          term: card.term ?? '',
+          translation: card.translation ?? '',
+          stage: card.stage ?? 'new',
+          isDue: Boolean(card.isDue),
+          isBuried: Boolean(card.isBuried),
+          isSuspended: Boolean(card.isSuspended),
+          tags: card.tags,
+          flag: card.flag ?? 0,
+          isLeech: Boolean(card.isLeech),
+          exampleSentenceDisabled: Boolean(card.exampleSentenceDisabled),
+          savedExampleCount: card.savedExampleCount ?? 0,
+        },
+        urlState,
+        'created'
+      );
+      if (reasons.length > 0) {
+        message += ` It does not appear in these filtered results because ${reasons.join(', ')}.`;
+      }
+    }
+
+    setStatusBanner({ variant: 'success', message });
+    setRefreshToken(token => token + 1);
+    if (cardId != null) {
+      applyUrlState(prev => ({ ...prev, cardId }));
+      if (cardId === urlState.cardId) {
+        setDetailRefreshToken(token => token + 1);
+      }
+    }
+  };
+
+  const toggleBulkCard = (cardId: number) => {
+    setSelectedBulkIds(prev => {
+      const next = new Set(prev);
+      if (next.has(cardId)) next.delete(cardId);
+      else next.add(cardId);
+      return next;
+    });
+  };
+
+  const executeBulkAction = (
+    action: 'add_tags' | 'remove_tags' | 'suspend' | 'resume',
+    tags?: string[],
+    onApplied?: () => void
+  ) => {
+    if (selectedBulkIds.size === 0 || bulkInFlightRef.current || bulkBusy || undoBusy) return;
+    requestGuardedAction(() => {
+      if (bulkInFlightRef.current) return;
+      bulkInFlightRef.current = true;
+      const requestLanguageId = languageId;
+      const operationId = newClientEventId();
+      const cardIds = Array.from(selectedBulkIds);
+      setBulkBusy(true);
+      setBulkError(null);
+      setStatusBanner(null);
+
+      void (async () => {
+        try {
+          const result = await bulkUpdateSrsDeckCards(requestLanguageId, {
+            operationId,
+            action,
+            cardIds,
+            ...(tags && tags.length > 0 ? { tags } : {}),
+          });
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          onApplied?.();
+          const affectedIds = result.affectedCardIds ?? [];
+          const summary = formatBulkActionSummary(
+            result.action ?? action,
+            result.affectedCount ?? affectedIds.length,
+            result.skipped ?? []
+          );
+          setBulkUndo({
+            operationId: result.operationId ?? operationId,
+            action: result.action ?? action,
+            summary,
+            canUndo: Boolean(result.canUndo),
+          });
+          setRefreshToken(token => token + 1);
+          const currentSelectedCardId = selectedCardIdRef.current;
+          if (currentSelectedCardId != null && affectedIds.includes(currentSelectedCardId)) {
+            setDetailRefreshToken(token => token + 1);
+          }
+        } catch (err) {
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          setBulkError(err instanceof Error ? err.message : 'Bulk action failed.');
+        } finally {
+          bulkInFlightRef.current = false;
+          if (mountedRef.current && activeLanguageIdRef.current === requestLanguageId) {
+            setBulkBusy(false);
+          }
+        }
+      })();
+    });
+  };
+
+  const handleUndoBulk = () => {
+    if (!bulkUndo || bulkInFlightRef.current || undoBusy || bulkBusy) return;
+    const targetUndo = bulkUndo;
+    requestGuardedAction(() => {
+      if (bulkInFlightRef.current) return;
+      bulkInFlightRef.current = true;
+      const requestLanguageId = languageId;
+      setUndoBusy(true);
+      setBulkError(null);
+
+      void (async () => {
+        try {
+          const result = await undoBulkSrsDeckCards(requestLanguageId, targetUndo.operationId);
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          setBulkUndo(null);
+          setRefreshToken(token => token + 1);
+          setDetailRefreshToken(token => token + 1);
+          if (result.alreadyUndone) {
+            setStatusBanner({
+              variant: 'success',
+              message: 'That bulk action was already undone.',
+            });
+            return;
+          }
+          const undoneCount = result.undoneCount ?? 0;
+          const conflicts = result.conflicts ?? [];
+          const conflictCount = result.conflictCount ?? conflicts.length;
+          if (conflictCount === 0) {
+            setStatusBanner({
+              variant: 'success',
+              message: `Undid bulk action for ${undoneCount} card${undoneCount === 1 ? '' : 's'}.`,
+            });
+          } else {
+            const terms = conflicts
+              .map(c => c.term)
+              .filter((t): t is string => Boolean(t))
+              .slice(0, 5)
+              .join(', ');
+            const suffix = conflictCount > 5 ? ', …' : '';
+            const details = terms ? ` (${terms}${suffix})` : '';
+            setStatusBanner({
+              variant: 'warning',
+              message:
+                undoneCount > 0
+                  ? `Undid ${undoneCount} card${undoneCount === 1 ? '' : 's'}. Skipped ${conflictCount} card${conflictCount === 1 ? '' : 's'} that could not be restored${details}.`
+                  : `Could not undo: none of the ${conflictCount} card${conflictCount === 1 ? '' : 's'} could be restored${details}.`,
+            });
+          }
+        } catch (err) {
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          setBulkError(err instanceof Error ? err.message : 'Could not undo bulk action.');
+        } finally {
+          bulkInFlightRef.current = false;
+          if (mountedRef.current && activeLanguageIdRef.current === requestLanguageId) {
+            setUndoBusy(false);
+          }
+        }
+      })();
+    });
   };
 
   const toggleStage = (stage: DeckStage) => {
@@ -415,6 +694,58 @@ export default function SrsDeckBrowser() {
     });
   };
 
+  const loading = !isCurrentList;
+  const deckNotFound = isCurrentList ? listFetchState.notFound : false;
+  const error = isCurrentList ? listFetchState.error : null;
+  const pageData = isCurrentList
+    ? listFetchState.data
+    : (listFetchState?.data?.languageId === languageId ? listFetchState.data : null);
+  const rows = pageData?.items ?? [];
+  const totalCount = pageData?.totalCount ?? 0;
+  const totalPages = pageData?.totalPages ?? 0;
+  const deckTotalCards = pageData?.deckTotalCards ?? 0;
+  const dueCount = pageData?.dueCount ?? 0;
+  const availableTodayCount = pageData?.availableTodayCount ?? 0;
+  const languageName = pageData?.languageName ?? currentLanguage?.name ?? `Deck ${rawLanguageId ?? ''}`;
+  const selectedCardId = urlState.cardId;
+  const isEditingSelected = editingCardId != null && editingCardId === selectedCardId;
+  const activeFilters = hasActiveDeckFilters(urlState);
+  const selectedRow = selectedCardId != null ? rows.find(r => r.srsCardReviewId === selectedCardId) : undefined;
+  const isPendingPageClamp =
+    !hasUnsavedDraft &&
+    currentPageData != null &&
+    ((totalPages > 0 && urlState.page > totalPages) || (totalPages === 0 && urlState.page > 1));
+
+  const pageRowIds = useMemo(
+    () => (pageData?.items ?? []).map(r => r.srsCardReviewId ?? 0).filter(id => id > 0),
+    [pageData?.items]
+  );
+  const selectedOnPageCount = pageRowIds.filter(id => selectedBulkIds.has(id)).length;
+  const allPageSelected = pageRowIds.length > 0 && selectedOnPageCount === pageRowIds.length;
+  const somePageSelected = selectedOnPageCount > 0 && !allPageSelected;
+
+  useEffect(() => {
+    if (selectAllDesktopRef.current) {
+      selectAllDesktopRef.current.indeterminate = somePageSelected;
+    }
+    if (selectAllMobileRef.current) {
+      selectAllMobileRef.current.indeterminate = somePageSelected;
+    }
+  }, [somePageSelected]);
+
+  const toggleSelectAllOnPage = () => {
+    if (pageRowIds.length === 0) return;
+    setSelectedBulkIds(prev => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        pageRowIds.forEach(id => next.delete(id));
+      } else {
+        pageRowIds.forEach(id => next.add(id));
+      }
+      return next;
+    });
+  };
+
   if (!validLanguageParam) {
     return (
       <main className="container py-4">
@@ -429,22 +760,6 @@ export default function SrsDeckBrowser() {
       </main>
     );
   }
-
-  const loading = !isCurrentList;
-  const deckNotFound = isCurrentList ? listFetchState.notFound : false;
-  const error = isCurrentList ? listFetchState.error : null;
-  const pageData = isCurrentList ? listFetchState.data : (listFetchState?.data ?? null);
-  const rows = pageData?.items ?? [];
-  const totalCount = pageData?.totalCount ?? 0;
-  const totalPages = pageData?.totalPages ?? 0;
-  const deckTotalCards = pageData?.deckTotalCards ?? 0;
-  const dueCount = pageData?.dueCount ?? 0;
-  const availableTodayCount = pageData?.availableTodayCount ?? 0;
-  const languageName = pageData?.languageName ?? currentLanguage?.name ?? `Deck ${rawLanguageId ?? ''}`;
-  const selectedCardId = urlState.cardId;
-  const isEditingSelected = editingCardId != null && editingCardId === selectedCardId;
-  const activeFilters = hasActiveDeckFilters(urlState);
-  const selectedRow = selectedCardId != null ? rows.find(r => r.srsCardReviewId === selectedCardId) : undefined;
 
   if (deckNotFound) {
     return (
@@ -487,6 +802,14 @@ export default function SrsDeckBrowser() {
           </div>
 
           <div className="d-flex flex-wrap align-items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline-primary"
+              onClick={() => requestGuardedAction(() => setShowAddCardModal(true))}
+            >
+              + Add card
+            </Button>
             <SrsDeckOptions
               language={currentLanguage ?? { languageId, name: languageName } as Language}
               onSaved={() => {
@@ -519,7 +842,7 @@ export default function SrsDeckBrowser() {
                   />
                 </Form.Group>
               </Col>
-              <Col xs={6} md={3} lg={2}>
+              <Col xs={7} sm={6} md={3} lg={2}>
                 <Form.Group controlId="deck-sort">
                   <Form.Label className="small mb-1">Sort by</Form.Label>
                   <Form.Select
@@ -541,7 +864,7 @@ export default function SrsDeckBrowser() {
                   </Form.Select>
                 </Form.Group>
               </Col>
-              <Col xs={6} md={4} lg={3} className="d-flex flex-wrap gap-2">
+              <Col xs={5} sm={6} md={4} lg={3} className="d-flex flex-wrap gap-2">
                 <Button
                   type="button"
                   size="sm"
@@ -698,14 +1021,67 @@ export default function SrsDeckBrowser() {
 
         {statusBanner && (
           <Alert
-            variant="success"
+            variant={statusBanner.variant}
             dismissible
             onClose={() => setStatusBanner(null)}
             className="py-2 small"
             data-testid="srs-deck-status-banner"
           >
-            {statusBanner}
+            {statusBanner.message}
           </Alert>
+        )}
+
+        {bulkError && (
+          <Alert
+            variant="danger"
+            dismissible
+            onClose={() => setBulkError(null)}
+            className="py-2 small"
+            data-testid="srs-bulk-error-banner"
+          >
+            {bulkError}
+          </Alert>
+        )}
+
+        {bulkUndo && (
+          <Alert
+            variant="info"
+            dismissible
+            onClose={() => setBulkUndo(null)}
+            className="py-2 small d-flex flex-wrap align-items-center justify-content-between gap-2"
+            data-testid="srs-bulk-result-banner"
+          >
+            <span>{bulkUndo.summary}</span>
+            {bulkUndo.canUndo && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline-secondary"
+                className="srs-alert-action-btn"
+                disabled={undoBusy || bulkBusy}
+                data-testid="srs-bulk-undo-button"
+                onClick={handleUndoBulk}
+              >
+                {undoBusy ? 'Undoing...' : 'Undo'}
+              </Button>
+            )}
+          </Alert>
+        )}
+
+        {selectedBulkIds.size > 0 && (
+          <div className={selectedCardId != null ? 'd-none d-lg-block' : undefined}>
+            <SrsBulkActionBar
+              selectedCount={selectedBulkIds.size}
+              selectedOnPageCount={selectedOnPageCount}
+              availableTags={pageData?.availableTags ?? []}
+              busy={bulkBusy || undoBusy}
+              onAddTags={(tags, onApplied) => executeBulkAction('add_tags', tags, onApplied)}
+              onRemoveTags={(tags, onApplied) => executeBulkAction('remove_tags', tags, onApplied)}
+              onSuspend={() => executeBulkAction('suspend')}
+              onResume={() => executeBulkAction('resume')}
+              onClearSelection={() => setSelectedBulkIds(new Set())}
+            />
+          </div>
         )}
 
         {error && (
@@ -732,14 +1108,22 @@ export default function SrsDeckBrowser() {
               <Card data-testid="srs-deck-empty">
                 <Card.Body className="text-center py-4">
                   <h2 className="h5 mb-2">This deck is empty</h2>
-                  <p className="text-muted mb-0">
-                    Save learning terms in {languageName} while reading to add flashcards here.
+                  <p className="text-muted mb-3">
+                    Save learning terms in {languageName} while reading or add a flashcard directly.
                   </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    onClick={() => requestGuardedAction(() => setShowAddCardModal(true))}
+                  >
+                    + Add card
+                  </Button>
                 </Card.Body>
               </Card>
             )}
 
-            {!loading && pageData && deckTotalCards > 0 && rows.length === 0 && (
+            {!loading && pageData && deckTotalCards > 0 && rows.length === 0 && !isPendingPageClamp && (
               <Card data-testid="srs-deck-no-matches">
                 <Card.Body className="text-center py-4">
                   <h2 className="h5 mb-2">No matching cards</h2>
@@ -770,21 +1154,39 @@ export default function SrsDeckBrowser() {
                   <Table hover responsive size="sm" className="srs-deck-table align-middle mb-3">
                     <thead>
                       <tr>
-                        <th style={{ width: '23%' }}>Term</th>
-                        <th style={{ width: '27%' }}>Translation</th>
-                        <th style={{ width: '23%' }}>Status</th>
-                        <th style={{ width: '14%' }}>Due</th>
-                        <th style={{ width: '13%' }}>Tags</th>
+                        <th className="srs-deck-select-col">
+                          <Form.Check
+                            ref={selectAllDesktopRef}
+                            type="checkbox"
+                            aria-label="Select all cards on this page"
+                            checked={allPageSelected}
+                            onChange={toggleSelectAllOnPage}
+                          />
+                        </th>
+                        <th style={{ width: '22%' }}>Term</th>
+                        <th>Translation</th>
+                        <th style={{ width: '22%' }}>Status</th>
+                        <th style={{ width: '5.5rem' }}>Due</th>
+                        <th style={{ width: '14%' }}>Tags</th>
                       </tr>
                     </thead>
                     <tbody>
                       {rows.map(row => {
                         const cardReviewId = row.srsCardReviewId ?? 0;
                         const selected = cardReviewId === selectedCardId;
+                        const checkedForBulk = selectedBulkIds.has(cardReviewId);
                         const stageMeta = STAGE_META[row.stage ?? 'new'] ?? STAGE_META.new;
                         const rowTags = splitCardTags(row.tags);
                         return (
                           <tr key={cardReviewId} className={selected ? 'srs-deck-row-selected' : undefined}>
+                            <td className="srs-deck-select-col">
+                              <Form.Check
+                                type="checkbox"
+                                aria-label={`Select ${row.term}`}
+                                checked={checkedForBulk}
+                                onChange={() => toggleBulkCard(cardReviewId)}
+                              />
+                            </td>
                             <td>
                               <button
                                 ref={el => {
@@ -816,7 +1218,15 @@ export default function SrsDeckBrowser() {
                             </td>
                             <td className="small">{formatDueShort(row)}</td>
                             <td className="small text-break">
-                              {(row.flag ?? 0) > 0 && <span className="me-1">{FLAG_COLORS[row.flag!]}</span>}
+                              {(row.flag ?? 0) > 0 && (
+                                <span
+                                  className="me-1"
+                                  role="img"
+                                  aria-label={FLAG_LABELS[row.flag!] ?? 'Flagged'}
+                                >
+                                  {FLAG_COLORS[row.flag!]}
+                                </span>
+                              )}
                               {rowTags.length > 0 ? rowTags.join(', ') : <span className="text-muted">—</span>}
                             </td>
                           </tr>
@@ -828,9 +1238,20 @@ export default function SrsDeckBrowser() {
 
                 {/* Mobile card list */}
                 <div className="d-lg-none d-flex flex-column gap-2 mb-3">
+                  <div className="d-flex align-items-center justify-content-between px-1">
+                    <Form.Check
+                      ref={selectAllMobileRef}
+                      type="checkbox"
+                      id="deck-select-all-mobile"
+                      label="Select all cards on this page"
+                      checked={allPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                    />
+                  </div>
                   {rows.map(row => {
                     const cardReviewId = row.srsCardReviewId ?? 0;
                     const selected = cardReviewId === selectedCardId;
+                    const checkedForBulk = selectedBulkIds.has(cardReviewId);
                     const stageMeta = STAGE_META[row.stage ?? 'new'] ?? STAGE_META.new;
                     const rowTags = splitCardTags(row.tags);
                     return (
@@ -840,22 +1261,38 @@ export default function SrsDeckBrowser() {
                       >
                         <Card.Body className="py-2 px-3">
                           <div className="d-flex justify-content-between align-items-start gap-2">
-                            <button
-                              ref={el => {
-                                if (el) mobileRowButtonRefs.current.set(cardReviewId, el);
-                                else mobileRowButtonRefs.current.delete(cardReviewId);
-                              }}
-                              type="button"
-                              className="srs-deck-row-button fw-semibold"
-                              dir="auto"
-                              aria-current={selected ? 'true' : undefined}
-                              onClick={() => requestGuardedAction(() => {
-                                applyUrlState(prev => ({ ...prev, cardId: cardReviewId }));
-                              })}
-                            >
-                              {row.term}
-                            </button>
-                            {(row.flag ?? 0) > 0 && <span>{FLAG_COLORS[row.flag!]}</span>}
+                            <div className="d-flex align-items-start gap-2 min-w-0 flex-grow-1">
+                              <Form.Check
+                                type="checkbox"
+                                className="srs-mobile-select-check"
+                                aria-label={`Select ${row.term}`}
+                                checked={checkedForBulk}
+                                onChange={() => toggleBulkCard(cardReviewId)}
+                              />
+                              <button
+                                ref={el => {
+                                  if (el) mobileRowButtonRefs.current.set(cardReviewId, el);
+                                  else mobileRowButtonRefs.current.delete(cardReviewId);
+                                }}
+                                type="button"
+                                className="srs-deck-row-button fw-semibold"
+                                dir="auto"
+                                aria-current={selected ? 'true' : undefined}
+                                onClick={() => requestGuardedAction(() => {
+                                  applyUrlState(prev => ({ ...prev, cardId: cardReviewId }));
+                                })}
+                              >
+                                {row.term}
+                              </button>
+                            </div>
+                            {(row.flag ?? 0) > 0 && (
+                              <span
+                                role="img"
+                                aria-label={FLAG_LABELS[row.flag!] ?? 'Flagged'}
+                              >
+                                {FLAG_COLORS[row.flag!]}
+                              </span>
+                            )}
                           </div>
                           <div className="small text-muted text-break mb-1" dir="auto">
                             {row.translation || <em>Missing translation</em>}
@@ -939,6 +1376,17 @@ export default function SrsDeckBrowser() {
             focusEditorRef.current?.();
           }
         }}
+      />
+
+      <SrsAddDeckCardModal
+        show={showAddCardModal}
+        languageId={languageId}
+        languageName={languageName}
+        availableTags={pageData?.availableTags ?? []}
+        knownCardAction={settings?.srsKnownCardAction}
+        onHide={() => setShowAddCardModal(false)}
+        onCardCreatedOrOpened={handleCardCreatedOrOpened}
+        onOpenExistingCard={handleOpenExistingCard}
       />
     </main>
   );

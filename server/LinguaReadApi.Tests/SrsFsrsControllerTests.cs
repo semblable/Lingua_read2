@@ -482,6 +482,7 @@ public class SrsFsrsControllerTests
         using var context = CreateContext();
         var userId = SeedUser(context,
             (1, "gato", 3), (2, "perro", 2), (3, "casa", 5), (4, "mesa", 6), (5, "luna", 2), (6, "sol", 6));
+        context.UserSettings.Single(s => s.UserId == userId).SrsKnownCardAction = SrsCardLifecycle.KnownAction.Suspend;
         context.Languages.Add(new Language { LanguageId = 2, Name = "French", Code = "fr" });
         context.Words.Add(new Word { WordId = 7, UserId = userId, LanguageId = 2, Term = "chat", Status = 2 });
         context.SaveChanges();
@@ -504,6 +505,13 @@ public class SrsFsrsControllerTests
 
         var all = Unwrap(await controller.GetSuspendedCards());
         Assert.Equal(new[] { "chat", "gato", "perro" }, all.Select(c => c.Term).ToArray());
+
+        // Switching knownCardAction back to keep exposes legacy known-suspended cards so they can be resumed.
+        context.UserSettings.Single(s => s.UserId == userId).SrsKnownCardAction = SrsCardLifecycle.KnownAction.Keep;
+        context.SaveChanges();
+        var afterKeep = Unwrap(await controller.GetSuspendedCards(languageId: 1));
+        Assert.Equal(new (string, string?)[] { ("casa", "known"), ("gato", "manual"), ("perro", "leech") },
+            afterKeep.Select(c => (c.Term, c.SuspendReason)).ToArray());
     }
 
     [Fact]

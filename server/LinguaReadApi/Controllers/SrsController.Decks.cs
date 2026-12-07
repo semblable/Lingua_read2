@@ -241,48 +241,28 @@ public partial class SrsController
                 })
                 .ToListAsync(cancellationToken);
 
-        var items = projected.Select(row =>
-        {
-            var stageEnum = SrsCardStates.Derive(row.IsLearning, row.HasEverGraduated, row.LastReviewedAt);
-            string stageName = stageEnum switch
-            {
-                SrsCardState.New => "new",
-                SrsCardState.Learning => "learning",
-                SrsCardState.Relearning => "relearning",
-                _ => "review",
-            };
-            DateTime? activeBuriedUntil = row.BuriedUntil is { } b && SrsDay.AsUtc(b) > now ? SrsDay.AsUtc(b) : null;
-            bool isBuried = !row.IsSuspended && activeBuriedUntil != null;
-            var nextReviewUtc = SrsDay.AsUtc(row.NextReviewAt);
-            bool isDue = !row.IsSuspended && !isBuried &&
-                ((row.IsLearning && nextReviewUtc <= learnAheadUntil) ||
-                 (!row.IsLearning && nextReviewUtc < day.TomorrowStartUtc));
-            bool isLeech = (row.IsSuspended && row.SuspendReason == SrsSuspendReasons.Leech)
-                || SrsTagHelpers.ContainsTag(row.Tags, SrsLeeches.Tag);
-
-            return new SrsDeckCardRowDto
-            {
-                SrsCardReviewId = row.SrsCardReviewId,
-                WordId = row.WordId,
-                Term = row.Term,
-                Translation = row.Translation,
-                WordStatus = row.WordStatus,
-                Stage = stageName,
-                IsDue = isDue,
-                IsBuried = isBuried,
-                IsSuspended = row.IsSuspended,
-                SuspendReason = row.SuspendReason,
-                BuriedUntil = isBuried ? activeBuriedUntil : null,
-                NextReviewAt = nextReviewUtc,
-                CreatedAt = SrsDay.AsUtc(row.CreatedAt),
-                Interval = row.Interval,
-                Flag = row.Flag,
-                Tags = row.Tags,
-                IsLeech = isLeech,
-                ExampleSentenceDisabled = row.ExampleSentenceDisabled,
-                SavedExampleCount = row.SavedExampleCount,
-            };
-        }).ToList();
+        var items = projected.Select(row => BuildDeckCardRowDto(
+            row.SrsCardReviewId,
+            row.WordId,
+            row.Term,
+            row.Translation,
+            row.WordStatus,
+            row.IsLearning,
+            row.HasEverGraduated,
+            row.LastReviewedAt,
+            row.IsSuspended,
+            row.SuspendReason,
+            row.BuriedUntil,
+            row.NextReviewAt,
+            row.CreatedAt,
+            row.Interval,
+            row.Flag,
+            row.Tags,
+            row.ExampleSentenceDisabled,
+            row.SavedExampleCount,
+            now,
+            learnAheadUntil,
+            day.TomorrowStartUtc)).ToList();
 
         return new SrsDeckCardsPageDto
         {
@@ -298,6 +278,70 @@ public partial class SrsController
             TotalPages = totalPages,
             AvailableTags = availableTags,
             Items = items,
+        };
+    }
+
+    private static SrsDeckCardRowDto BuildDeckCardRowDto(
+        int cardId,
+        int wordId,
+        string term,
+        string translation,
+        int wordStatus,
+        bool isLearning,
+        bool hasEverGraduated,
+        DateTime? lastReviewedAt,
+        bool isSuspended,
+        string? suspendReason,
+        DateTime? buriedUntil,
+        DateTime nextReviewAt,
+        DateTime createdAt,
+        int interval,
+        int flag,
+        string? tags,
+        bool exampleSentenceDisabled,
+        int savedExampleCount,
+        DateTime now,
+        DateTime learnAheadUntil,
+        DateTime tomorrowStartUtc)
+    {
+        var stageEnum = SrsCardStates.Derive(isLearning, hasEverGraduated, lastReviewedAt);
+        string stageName = stageEnum switch
+        {
+            SrsCardState.New => "new",
+            SrsCardState.Learning => "learning",
+            SrsCardState.Relearning => "relearning",
+            _ => "review",
+        };
+        DateTime? activeBuriedUntil = buriedUntil is { } b && SrsDay.AsUtc(b) > now ? SrsDay.AsUtc(b) : null;
+        bool isBuried = !isSuspended && activeBuriedUntil != null;
+        var nextReviewUtc = SrsDay.AsUtc(nextReviewAt);
+        bool isDue = !isSuspended && !isBuried &&
+            ((isLearning && nextReviewUtc <= learnAheadUntil) ||
+             (!isLearning && nextReviewUtc < tomorrowStartUtc));
+        bool isLeech = (isSuspended && suspendReason == SrsSuspendReasons.Leech)
+            || SrsTagHelpers.ContainsTag(tags, SrsLeeches.Tag);
+
+        return new SrsDeckCardRowDto
+        {
+            SrsCardReviewId = cardId,
+            WordId = wordId,
+            Term = term,
+            Translation = translation,
+            WordStatus = wordStatus,
+            Stage = stageName,
+            IsDue = isDue,
+            IsBuried = isBuried,
+            IsSuspended = isSuspended,
+            SuspendReason = suspendReason,
+            BuriedUntil = isBuried ? activeBuriedUntil : null,
+            NextReviewAt = nextReviewUtc,
+            CreatedAt = SrsDay.AsUtc(createdAt),
+            Interval = interval,
+            Flag = flag,
+            Tags = tags,
+            IsLeech = isLeech,
+            ExampleSentenceDisabled = exampleSentenceDisabled,
+            SavedExampleCount = savedExampleCount,
         };
     }
 

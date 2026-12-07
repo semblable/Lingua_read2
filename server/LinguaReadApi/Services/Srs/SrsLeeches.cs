@@ -41,11 +41,20 @@ namespace LinguaReadApi.Services.Srs
         public static bool OnLapse(SrsCardReview card, UserSettings? settings)
         {
             if (!TripsAt(card.Lapses, settings)) return false;
+            var beforeTags = card.Tags;
+            var beforeSuspended = card.IsSuspended;
+            var beforeReason = card.SuspendReason;
             card.Tags = AddTag(card.Tags, Tag);
             if (LeechAction(settings) == Actions.Suspend)
             {
                 card.IsSuspended = true;
                 card.SuspendReason = SrsSuspendReasons.Leech;
+            }
+            if (!string.Equals(card.Tags, beforeTags, StringComparison.Ordinal)
+                || card.IsSuspended != beforeSuspended
+                || !string.Equals(card.SuspendReason, beforeReason, StringComparison.Ordinal))
+            {
+                card.MetadataRevision++;
             }
             return true;
         }
@@ -57,6 +66,9 @@ namespace LinguaReadApi.Services.Srs
         public static void OnUndo(SrsCardReview card, int lapsesAfterReview, UserSettings? settings)
         {
             if (lapsesAfterReview == card.Lapses || !TripsAt(lapsesAfterReview, settings)) return;
+            var beforeTags = card.Tags;
+            var beforeSuspended = card.IsSuspended;
+            var beforeReason = card.SuspendReason;
             if (card.IsSuspended && card.SuspendReason == SrsSuspendReasons.Leech)
             {
                 card.IsSuspended = false;
@@ -64,6 +76,12 @@ namespace LinguaReadApi.Services.Srs
             }
             if (card.Lapses < Threshold(settings))
                 card.Tags = RemoveTag(card.Tags, Tag);
+            if (!string.Equals(card.Tags, beforeTags, StringComparison.Ordinal)
+                || card.IsSuspended != beforeSuspended
+                || !string.Equals(card.SuspendReason, beforeReason, StringComparison.Ordinal))
+            {
+                card.MetadataRevision++;
+            }
         }
 
         internal static string AddTag(string? tags, string tag) =>

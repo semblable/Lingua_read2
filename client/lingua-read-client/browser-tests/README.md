@@ -127,5 +127,6 @@ are indexed in `verification/reader-redesign/README.md` at the repository root.
 **Flashcard decks** browser flow across desktop and mobile viewports (deck
 navigation, search and filtering, live card preview, unsaved-changes guards,
 save error/retry, filter-exclusion confirmation banner, URL reload restoration,
-and linking to Study) using an isolated synthetic fixture outside production
-and demo builds.
+adding cards from saved terms or creating new terms, cross-page bulk selection,
+bulk tagging and suspend/resume, bulk Undo with conflict feedback, and linking
+to Study) using an isolated synthetic fixture outside production and demo builds.

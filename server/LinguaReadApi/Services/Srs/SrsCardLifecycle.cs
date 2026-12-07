@@ -141,22 +141,25 @@ namespace LinguaReadApi.Services.Srs
         }
 
         /// <summary>
-        /// For "Mine sentence", an explicit request for a card: creates one whatever the
+        /// For "Mine sentence" and manual card creation, an explicit request for a card: creates one whatever the
         /// auto-create setting (but never for an Ignored word), then applies the status rules
         /// to it, so a Known word's card is created suspended if Known cards are retired. Does not save.
         /// </summary>
-        public static async Task EnsureMinedCardAsync(AppDbContext db, Word word, UserSettings? settings)
+        public static async Task<SrsCardReview?> EnsureMinedCardAsync(AppDbContext db, Word word, UserSettings? settings, DateTime? nowUtc = null)
         {
-            var card = db.SrsCardReviews.Local.FirstOrDefault(c => c.WordId == word.WordId && c.UserId == word.UserId)
-                ?? await db.SrsCardReviews.FirstOrDefaultAsync(c => c.WordId == word.WordId && c.UserId == word.UserId);
+            var card = word.WordId == 0
+                ? db.SrsCardReviews.Local.FirstOrDefault(c => ReferenceEquals(c.Word, word) && c.UserId == word.UserId)
+                : db.SrsCardReviews.Local.FirstOrDefault(c => c.WordId == word.WordId && c.UserId == word.UserId)
+                    ?? await db.SrsCardReviews.FirstOrDefaultAsync(c => c.WordId == word.WordId && c.UserId == word.UserId);
             if (card == null)
             {
-                if (word.Status == StatusIgnored) return;
-                var now = DateTime.UtcNow;
-                card = new SrsCardReview { WordId = word.WordId, UserId = word.UserId, NextReviewAt = now, CreatedAt = now };
+                if (word.Status == StatusIgnored) return null;
+                var now = nowUtc ?? DateTime.UtcNow;
+                card = new SrsCardReview { WordId = word.WordId, Word = word, UserId = word.UserId, NextReviewAt = now, CreatedAt = now };
                 db.SrsCardReviews.Add(card);
             }
             ApplyStatusRules(word, card, hasSentence: true, settings);
+            return card;
         }
 
         /// <summary>
@@ -169,6 +172,7 @@ namespace LinguaReadApi.Services.Srs
             {
                 card.IsSuspended = false;
                 card.SuspendReason = null;
+                card.MetadataRevision++;
             }
         }
 
@@ -184,8 +188,10 @@ namespace LinguaReadApi.Services.Srs
             if (card == null) return;
             // A manual or leech suspension stays as it is; a status one follows the status.
             if (card.IsSuspended && !IsStatusReason(card.SuspendReason)) return;
+            if (card.IsSuspended && string.Equals(card.SuspendReason, reason, StringComparison.Ordinal)) return;
             card.IsSuspended = true;
             card.SuspendReason = reason;
+            card.MetadataRevision++;
         }
 
         private static bool IsStatusReason(string? reason) =>

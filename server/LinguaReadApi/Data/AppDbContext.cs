@@ -60,6 +60,8 @@ namespace LinguaReadApi.Data
         public DbSet<SrsDeckSettings> SrsDeckSettings { get; set; }
         public DbSet<SrsDeckStudyEntry> SrsDeckStudyEntries { get; set; }
         public DbSet<SrsCardReview> SrsCardReviews { get; set; }
+        public DbSet<SrsBulkOperation> SrsBulkOperations { get; set; }
+        public DbSet<SrsBulkOperationItem> SrsBulkOperationItems { get; set; }
         public DbSet<SrsPhrase> SrsPhrases { get; set; }
         public DbSet<SrsReviewLog> SrsReviewLogs { get; set; }
         public DbSet<Folder> Folders { get; set; }
@@ -447,10 +449,31 @@ namespace LinguaReadApi.Data
                 .OnDelete(DeleteBehavior.Cascade);
 
             modelBuilder.Entity<SrsCardReview>()
+                .Property(scr => scr.MetadataRevision)
+                .HasDefaultValue(0);
+
+            modelBuilder.Entity<SrsCardReview>()
                 .HasOne(scr => scr.SelectedExamplePhrase)
                 .WithMany()
                 .HasForeignKey(scr => scr.SelectedExamplePhraseId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<SrsBulkOperation>(bulk =>
+            {
+                bulk.HasIndex(op => new { op.UserId, op.OperationId }).IsUnique();
+                bulk.HasIndex(op => new { op.UserId, op.LanguageId, op.CreatedAt });
+                bulk.HasOne(op => op.User).WithMany().HasForeignKey(op => op.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                bulk.HasOne(op => op.Language).WithMany().HasForeignKey(op => op.LanguageId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<SrsBulkOperationItem>(item =>
+            {
+                item.HasIndex(i => i.SrsBulkOperationId);
+                item.HasOne(i => i.BulkOperation).WithMany(op => op.Items).HasForeignKey(i => i.SrsBulkOperationId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
 
             // Configure SrsReviewLog entity
             modelBuilder.Entity<SrsReviewLog>()
@@ -636,17 +659,19 @@ namespace LinguaReadApi.Data
                         var stringMapping = text.TypeMapping;
                         var lower = new SqlFunctionExpression("lower", [text], nullable: true,
                             argumentsPropagateNullability: [true], typeof(string), stringMapping);
-                        var trimChars = new SqlConstantExpression(" \t\r\n", typeof(string), stringMapping);
-                        var trimmed = new SqlFunctionExpression("btrim", [lower, trimChars], nullable: true,
-                            argumentsPropagateNullability: [true, false], typeof(string), stringMapping);
-                        var pattern = new SqlConstantExpression("[[:space:]]*,[[:space:]]*", typeof(string), stringMapping);
-                        var replacement = new SqlConstantExpression(",", typeof(string), stringMapping);
+                        var commaPattern = new SqlConstantExpression("[[:space:]]*(,[[:space:]]*)+", typeof(string), stringMapping);
+                        var commaReplacement = new SqlConstantExpression(",", typeof(string), stringMapping);
                         var flags = new SqlConstantExpression("g", typeof(string), stringMapping);
-                        var normalized = new SqlFunctionExpression("regexp_replace", [trimmed, pattern, replacement, flags],
+                        var collapsed = new SqlFunctionExpression("regexp_replace", [lower, commaPattern, commaReplacement, flags],
+                            nullable: true, argumentsPropagateNullability: [true, false, false, false],
+                            typeof(string), stringMapping);
+                        var edgeSpaceOrCommaPattern = new SqlConstantExpression("^[[:space:],]+|[[:space:],]+$", typeof(string), stringMapping);
+                        var emptyReplacement = new SqlConstantExpression("", typeof(string), stringMapping);
+                        var trimmed = new SqlFunctionExpression("regexp_replace", [collapsed, edgeSpaceOrCommaPattern, emptyReplacement, flags],
                             nullable: true, argumentsPropagateNullability: [true, false, false, false],
                             typeof(string), stringMapping);
                         var comma = new SqlConstantExpression(",", typeof(string), stringMapping);
-                        return new SqlFunctionExpression("concat", [comma, normalized, comma], nullable: false,
+                        return new SqlFunctionExpression("concat", [comma, trimmed, comma], nullable: false,
                             argumentsPropagateNullability: [false, false, false], typeof(string), stringMapping);
                     });
             }

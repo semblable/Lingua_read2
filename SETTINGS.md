@@ -271,7 +271,7 @@ Configure flashcard reviews. Cards are scheduled with **FSRS-6** (the algorithm 
 | `SrsMaxReviews` | `200` | Positive Integer (`1`–`9999`) | Maximum number of existing flashcards scheduled for review in a single day. |
 | `SrsReviewOrder` | `"mix"` | `"mix"`, `"new_first"`, `"reviews_first"` | Determines the queue ordering of card presentation. |
 | `SrsNewCardOrder` | `"recent_frequent"` | `"recent_frequent"`, `"frequent"`, `"newest"`, `"oldest"` | Determines which untouched new cards enter study first: frequent words from recently opened texts or recent saves (`"recent_frequent"`), most frequent across your library (`"frequent"`), most recently seen (`"newest"`), or oldest added (`"oldest"`). |
-| `SrsNewCardsIgnoreReviewLimit` | `false` | `true` / `false` | When `false` (default), scheduled reviews across all study languages have first claim on the shared `SrsMaxReviews` limit. New cards use any remaining slots when a session is built. |
+| `SrsNewCardsIgnoreReviewLimit` | `false` | `true` / `false` | When `false` (default), scheduled reviews in a language deck have first claim on that deck's `SrsMaxReviews` limit. New cards use any remaining slots when a session is built. |
 | `SrsLearningStepMinutes` | `"1,10"` | Comma-separated minutes | Steps a new card goes through (shown again after each, within the same session) before its first day-long interval. |
 | `SrsRelearningStepMinutes` | `"10"` | Comma-separated minutes | Steps a forgotten (lapsed) card goes through before it returns to review. |
 | `SrsDesiredRetention` | `0.9` | `0.70` - `0.97` | Target probability of recalling a card when it comes due. Higher means shorter intervals and more reviews. |
@@ -280,13 +280,17 @@ Configure flashcard reviews. Cards are scheduled with **FSRS-6** (the algorithm 
 | `SrsLapseMinimumIntervalDays`| `1` | Positive Integer | Minimum interval in days a forgotten card returns to review with. |
 | `SrsFsrsWeights` | *None* | 21 comma-separated numbers | Custom FSRS model weights (e.g. from an FSRS optimizer). Empty uses the FSRS-6 defaults. |
 | `SrsCardType` | `"translation"` | `"translation"`, `"cloze"`, `"mixed"` | Card presentation style: recall meaning from context (`"translation"`), fill in the missing word in a mined sentence with meaning cues and progressive letter hints (`"cloze"`), or alternate between both (`"mixed"`). Cards without a matching mined sentence fall back to translation. |
+| `SrsAutoCaptureExampleSentence` | `true` | `true` / `false` | Automatically saves a mined sentence example when saving or updating words in the reader (when available). |
+| `SrsExampleSentenceDisplay` | `"front"` | `"front"`, `"answer"`, `"hidden"` | Where example sentences appear on Translation cards: on the prompt (`"front"`), only after reveal (`"answer"`), or hidden (`"hidden"`). Can be overridden per language in **Deck options**. |
 | `SrsAutoCreateCards` | `"always"` | `"always"`, `"with_sentence"`, `"never"` | **Create flashcards when saving words** in Reading settings (also available in review settings). Saving a word at status 1-4 creates its card by default. `"with_sentence"` requires a saved sentence example; `"never"` disables automatic card creation and hides the reader's Reading credit action while vocabulary and examples can still be saved. Existing cards remain available for review. |
 | `SrsStatusSyncMode` | `"promote"` | `"off"`, `"promote"`, `"promote_demote"` | Whether reviews change the word's reader status: raise it as the card gets stronger, and with `"promote_demote"` also lower it when the card is forgotten. |
 | `SrsStatusLevel3Days` / `SrsStatusLevel4Days` | `7` / `21` | Days of stability | Card stability at which the word reaches status 3 and 4. A card that leaves the learning steps makes the word at least status 2. |
 | `SrsAutoKnownDays` | `0` | Days of stability, `0` = never | Card stability at which a review marks the word Known (5). |
 | `SrsKnownCardAction` | `"keep"` | `"keep"`, `"suspend"` | What happens to a card when its word becomes Known (from the reader, a batch import or auto-Known). Ignored words always have their card suspended. |
 | `SrsLeechThreshold` | `8` | `0` - `100` | Times forgotten that make a card a leech (and again every half as many after). `0` turns leech detection off. |
-| `SrsLeechAction` | `"tag"` | `"tag"`, `"suspend"` | Whether a leech is only tagged `leech` or also suspended. Suspended leeches are listed on the review page, where they can be unsuspended. |
+| `SrsLeechAction` | `"tag"` | `"tag"`, `"suspend"` | Whether a leech is only tagged `leech` or also suspended. Suspended leeches are listed on the review page and can be filtered and unsuspended there or in **Flashcard decks**. |
+
+**Per-language Deck options** (`SrsDeckSettings`, accessible from **Card Review** and **Flashcard decks**): each language inherits account defaults unless overridden with saved per-deck limits (`MaxNewCards`, `MaxReviews`, `NewCardsIgnoreReviewLimit`), a per-deck `ExampleSentenceDisplay`, or **Today only** new/review limits that automatically expire at the next `SrsDayStartHour` rollover.
 
 ---
 

@@ -122,3 +122,10 @@ checks grade/header-text contrast. Its opt-in `redesign=1` fixture permits only
 synthetic local settings and sentence-progress writes; the ordinary layout
 fixture keeps its mutation denylist. Theme evidence and commands for this change
 are indexed in `verification/reader-redesign/README.md` at the repository root.
+
+`srs-deck-browser.spec.ts` and `srs-deck-browser.fixture.ts` exercise the
+**Flashcard decks** browser flow across desktop and mobile viewports (deck
+navigation, search and filtering, live card preview, unsaved-changes guards,
+save error/retry, filter-exclusion confirmation banner, URL reload restoration,
+and linking to Study) using an isolated synthetic fixture outside production
+and demo builds.

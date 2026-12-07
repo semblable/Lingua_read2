@@ -222,7 +222,7 @@ public partial class SrsController
             return BadRequest(new { Message = "Term must be at most 100 characters after normalization." });
 
         var matchedWords = await WordsController.LoadMatchingWordsAsync(
-            _context, userId, language, [normalizedTerm], cancellationToken);
+            _context, userId, language, [normalizedTerm], cancellationToken, includeAllMatches: true);
         Word? matchedWord = null;
         if (matchedWords.Count == 1)
         {
@@ -477,7 +477,7 @@ public partial class SrsController
                     .FirstOrDefaultAsync(o => o.UserId == userId && o.OperationId == operationId, cancellationToken);
                 if (existing != null)
                 {
-                    if (!IsMatchingBulkOperationReplay(existing, languageId, action, requestedTagPayload))
+                    if (!IsMatchingBulkOperationReplay(existing, languageId, action, requestedTagPayload, distinctIds))
                         return Conflict(new { Message = "Operation ID was already used for a different bulk action." });
                     return Ok(ToBulkActionResultDto(existing, replayed: true));
                 }
@@ -490,10 +490,32 @@ public partial class SrsController
         SrsBulkOperation existing,
         int languageId,
         string action,
-        string? requestedTagPayload) =>
-        existing.LanguageId == languageId &&
-        string.Equals(existing.Action, action, StringComparison.Ordinal) &&
-        string.Equals(existing.TagPayload, requestedTagPayload, StringComparison.Ordinal);
+        string? requestedTagPayload,
+        IReadOnlyCollection<int> distinctIds)
+    {
+        if (existing.LanguageId != languageId ||
+            !string.Equals(existing.Action, action, StringComparison.Ordinal) ||
+            !string.Equals(existing.TagPayload, requestedTagPayload, StringComparison.Ordinal) ||
+            existing.RequestedCount != distinctIds.Count)
+        {
+            return false;
+        }
+
+        var recordedIds = existing.Items.Select(i => i.SrsCardReviewId).ToHashSet();
+        if (!string.IsNullOrEmpty(existing.SkippedSummaryJson))
+        {
+            var skipped = JsonSerializer.Deserialize<List<SrsBulkSkippedCardDto>>(existing.SkippedSummaryJson);
+            if (skipped != null)
+            {
+                foreach (var item in skipped)
+                {
+                    recordedIds.Add(item.SrsCardReviewId);
+                }
+            }
+        }
+
+        return recordedIds.SetEquals(distinctIds);
+    }
 
     private async Task<ActionResult<SrsBulkCardActionResultDto>> BulkUpdateDeckCardsCoreAsync(
         Guid userId,
@@ -511,7 +533,7 @@ public partial class SrsController
             .FirstOrDefaultAsync(o => o.UserId == userId && o.OperationId == operationId, cancellationToken);
         if (existingOp != null)
         {
-            if (!IsMatchingBulkOperationReplay(existingOp, languageId, action, requestedTagPayload))
+            if (!IsMatchingBulkOperationReplay(existingOp, languageId, action, requestedTagPayload, distinctIds))
                 return Conflict(new { Message = "Operation ID was already used for a different bulk action." });
             return Ok(ToBulkActionResultDto(existingOp, replayed: true));
         }
@@ -591,7 +613,7 @@ public partial class SrsController
                 case "suspend":
                 {
                     if (card.Word.Status == SrsCardLifecycle.StatusIgnored ||
-                        (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
+                        (card.IsSuspended && card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
                     {
                         skipped.Add(new SrsBulkSkippedCardDto
                         {
@@ -616,7 +638,9 @@ public partial class SrsController
                     var beforeSuspended = card.IsSuspended;
                     var beforeReason = card.SuspendReason;
                     card.IsSuspended = true;
-                    card.SuspendReason = SrsSuspendReasons.Manual;
+                    card.SuspendReason = (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown)
+                        ? SrsSuspendReasons.Known
+                        : SrsSuspendReasons.Manual;
                     card.MetadataRevision++;
                     items.Add(new SrsBulkOperationItem
                     {
@@ -837,18 +861,31 @@ public partial class SrsController
                 continue;
             }
 
-            if (!isTagAction && !item.BeforeIsSuspended && item.AfterIsSuspended &&
-                (card.Word.Status == SrsCardLifecycle.StatusIgnored ||
-                 (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown)))
+            if (!isTagAction && !item.BeforeIsSuspended && item.AfterIsSuspended)
             {
-                conflicts.Add(new SrsBulkUndoConflictDto
+                if (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown && item.AfterSuspendReason == SrsSuspendReasons.Known)
                 {
-                    SrsCardReviewId = item.SrsCardReviewId,
-                    Term = card.Word.Term,
-                    Reason = "word_status_changed",
-                    Message = "The word's status now prevents resuming this card.",
-                });
-                continue;
+                    conflicts.Add(new SrsBulkUndoConflictDto
+                    {
+                        SrsCardReviewId = item.SrsCardReviewId,
+                        Term = card.Word.Term,
+                        Reason = "known_retired",
+                        Message = "Known cards are retired; change the word's status or update Known-word SRS settings to resume it.",
+                    });
+                    continue;
+                }
+                if (card.Word.Status == SrsCardLifecycle.StatusIgnored ||
+                    (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
+                {
+                    conflicts.Add(new SrsBulkUndoConflictDto
+                    {
+                        SrsCardReviewId = item.SrsCardReviewId,
+                        Term = card.Word.Term,
+                        Reason = "word_status_changed",
+                        Message = "The word's status now prevents resuming this card.",
+                    });
+                    continue;
+                }
             }
 
             if (!isTagAction && item.BeforeIsSuspended && !item.AfterIsSuspended &&
@@ -900,7 +937,8 @@ public partial class SrsController
             SkippedCount = op.SkippedCount,
             AffectedCardIds = op.Items.OrderBy(i => i.SrsBulkOperationItemId).Select(i => i.SrsCardReviewId).ToList(),
             Skipped = skipped,
-            CanUndo = op.AffectedCount > 0 && op.UndoneAt == null,
+            CanUndo = op.AffectedCount > 0 && op.UndoneAt == null &&
+                (op.Action != "suspend" || op.Items.Any(i => i.AfterSuspendReason != SrsSuspendReasons.Known)),
             Replayed = replayed,
         };
     }

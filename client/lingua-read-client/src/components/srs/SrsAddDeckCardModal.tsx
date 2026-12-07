@@ -56,6 +56,7 @@ function SrsAddDeckCardModalBody({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [onlyWithoutCard, setOnlyWithoutCard] = useState(false);
   const [termsPage, setTermsPage] = useState(1);
+  const [termsReloadToken, setTermsReloadToken] = useState(0);
   const [termsFetch, setTermsFetch] = useState<TermsFetchState>(null);
   const [addingWordId, setAddingWordId] = useState<number | null>(null);
   const [termsActionError, setTermsActionError] = useState<string | null>(null);
@@ -112,6 +113,7 @@ function SrsAddDeckCardModalBody({
     search: debouncedSearch,
     onlyWithoutCard,
     page: termsPage,
+    reloadToken: termsReloadToken,
   });
 
   useEffect(() => {
@@ -140,7 +142,7 @@ function SrsAddDeckCardModalBody({
         });
       });
     return () => controller.abort();
-  }, [activeTab, languageId, debouncedSearch, onlyWithoutCard, termsPage, queryKey]);
+  }, [activeTab, languageId, debouncedSearch, onlyWithoutCard, termsPage, termsReloadToken, queryKey]);
 
   const isCurrentTerms = termsFetch?.key === queryKey;
   const termsLoading = activeTab === 'from-terms' && !isCurrentTerms;
@@ -268,8 +270,17 @@ function SrsAddDeckCardModalBody({
               )}
 
               {termsError && (
-                <Alert variant="danger" className="py-2 small mb-0">
-                  {termsError}
+                <Alert variant="danger" className="py-2 small mb-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                  <span>{termsError}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline-danger"
+                    disabled={busy}
+                    onClick={() => setTermsReloadToken(token => token + 1)}
+                  >
+                    Retry
+                  </Button>
                 </Alert>
               )}
 
@@ -396,12 +407,12 @@ function SrsAddDeckCardModalBody({
               {totalPages > 1 && (
                 <Pagination size="sm" className="mb-0">
                   <Pagination.Prev
-                    disabled={termsPage <= 1 || busy}
+                    disabled={termsPage <= 1 || busy || termsLoading}
                     onClick={() => setTermsPage(p => Math.max(1, p - 1))}
                   />
                   <Pagination.Item active>{termsPage} / {totalPages}</Pagination.Item>
                   <Pagination.Next
-                    disabled={termsPage >= totalPages || busy}
+                    disabled={termsPage >= totalPages || busy || termsLoading}
                     onClick={() => setTermsPage(p => Math.min(totalPages, p + 1))}
                   />
                 </Pagination>

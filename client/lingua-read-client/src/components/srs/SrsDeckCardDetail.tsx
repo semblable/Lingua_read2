@@ -257,7 +257,7 @@ export default function SrsDeckCardDetail({
   const buildSummary = (overrides: Partial<CardMutationSummary> = {}): CardMutationSummary => {
     const currentTags = info?.tags ?? null;
     const isSuspended = overrides.isSuspended ?? (info?.isSuspended ?? false);
-    const isBuried = overrides.isBuried ?? (!isSuspended && Boolean(info?.buriedUntil && Date.parse(info.buriedUntil) > fetchedAtMs));
+    const isBuried = overrides.isBuried ?? (!isSuspended && parseUtcMs(info?.buriedUntil) > fetchedAtMs);
     const stage = (info?.state ?? 'new').toLowerCase();
     const isDue = overrides.isDue ?? (
       (selectedRow && selectedRow.isSuspended === isSuspended && selectedRow.isBuried === isBuried)
@@ -347,6 +347,8 @@ export default function SrsDeckCardDetail({
     }
   };
 
+  const retireKnown = (knownCardAction ?? 'keep').toLowerCase() === 'suspend';
+
   const handleSuspend = async () => {
     if (!info || actionBusy) return;
     setActionBusy(true);
@@ -354,7 +356,8 @@ export default function SrsDeckCardDetail({
     try {
       await suspendSrsCard(cardId);
       if (!mountedRef.current) return;
-      patchLocalInfo(current => ({ ...current, isSuspended: true, suspendReason: 'manual' }));
+      const nextReason = (info.wordStatus === 5 && retireKnown) ? 'known' : 'manual';
+      patchLocalInfo(current => ({ ...current, isSuspended: true, suspendReason: nextReason }));
       onCardMutated(
         buildSummary({ isSuspended: true, isBuried: false, isDue: false }),
         `Suspended "${info.term}".`
@@ -377,7 +380,7 @@ export default function SrsDeckCardDetail({
       patchLocalInfo(current => ({ ...current, isSuspended: false, suspendReason: null }));
       const tagsList = splitCardTags(info.tags).map(t => t.toLowerCase());
       const nowMs = Date.now();
-      const isBuried = Boolean(info.buriedUntil && Date.parse(info.buriedUntil) > nowMs);
+      const isBuried = parseUtcMs(info.buriedUntil) > nowMs;
       const isDue = computeCardIsDue((info.state ?? 'new').toLowerCase(), info.nextReviewAt, false, isBuried, nowMs, dayStartHour);
       onCardMutated(
         buildSummary({
@@ -524,13 +527,12 @@ export default function SrsDeckCardDetail({
   const wordStatus = info.wordStatus as WordStatus | undefined;
   const statusLabel = wordStatus != null ? (WORD_STATUS_LABELS[wordStatus] ?? String(wordStatus)) : '—';
   const statusVariant = wordStatus != null ? (WORD_STATUS_VARIANTS[wordStatus] ?? 'secondary') : 'secondary';
-  const isBuried = !info.isSuspended && Boolean(info.buriedUntil && Date.parse(info.buriedUntil) > fetchedAtMs);
+  const isBuried = !info.isSuspended && parseUtcMs(info.buriedUntil) > fetchedAtMs;
   const isDue = (selectedRow && selectedRow.isSuspended === Boolean(info.isSuspended) && selectedRow.isBuried === isBuried)
     ? Boolean(selectedRow.isDue)
     : computeCardIsDue(stageKey, info.nextReviewAt, Boolean(info.isSuspended), isBuried, fetchedAtMs, dayStartHour);
   const tags = splitCardTags(info.tags);
   const isLeech = (info.isSuspended && info.suspendReason === 'leech') || tags.some(t => t.toLowerCase() === 'leech');
-  const retireKnown = (knownCardAction ?? 'keep').toLowerCase() === 'suspend';
   const isStatusSuspended = Boolean(info.isSuspended) && (
     wordStatus === 6 ||
     info.suspendReason === 'ignored' ||
@@ -584,7 +586,9 @@ export default function SrsDeckCardDetail({
           <Alert variant="secondary" className="mb-0 small" data-testid="srs-status-suspension-notice">
             {wordStatus === 6 || info.suspendReason === 'ignored'
               ? 'Suspended automatically because this term is Ignored. Change the word’s status in the reader to review it again.'
-              : 'Suspended automatically because this term is Known and Known cards are retired. Change the word’s status in the reader (or update Known-word SRS settings) to review it again.'}
+              : info.suspendReason === 'known'
+                ? 'Suspended automatically because this term is Known and Known cards are retired. Change the word’s status in the reader (or update Known-word SRS settings) to review it again.'
+                : 'Suspended while this term is Known and Known cards are retired. Change the word’s status in the reader or update Known-word SRS settings before resuming it.'}
           </Alert>
         )}
 

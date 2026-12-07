@@ -789,7 +789,7 @@ namespace LinguaReadApi.Controllers
                         bool retireKnown = SrsCardLifecycle.KnownCardAction(settings) == SrsCardLifecycle.KnownAction.Suspend;
 
                         if (card.Word.Status == SrsCardLifecycle.StatusIgnored ||
-                            (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
+                            (card.IsSuspended && card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown))
                         {
                             return (BadRequest(new
                             {
@@ -804,7 +804,9 @@ namespace LinguaReadApi.Controllers
 
                         bool replace = request?.ReplaceNew == true && card.GetState() == SrsCardState.New;
                         card.IsSuspended = true;
-                        card.SuspendReason = SrsSuspendReasons.Manual;
+                        card.SuspendReason = (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown)
+                            ? SrsSuspendReasons.Known
+                            : SrsSuspendReasons.Manual;
                         card.MetadataRevision++;
                         await _context.SaveChangesAsync(cancellationToken);
                         return (null, card.Word.LanguageId, replace);

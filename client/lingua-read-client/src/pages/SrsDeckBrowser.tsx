@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Badge, Button, Card, Col, Collapse, Container, Form, Pagination, Row, Spinner, Table } from 'react-bootstrap';
 import { Link, useParams, useSearchParams, type Blocker } from 'react-router-dom';
 import SrsAddDeckCardModal from '../components/srs/SrsAddDeckCardModal';
@@ -137,6 +137,8 @@ export default function SrsDeckBrowser() {
   if (prevDeckLanguageId !== languageId) {
     setPrevDeckLanguageId(languageId);
     setSelectedBulkIds(new Set());
+    setBulkBusy(false);
+    setUndoBusy(false);
     setBulkUndo(null);
     setBulkError(null);
     setStatusBanner(null);
@@ -145,7 +147,7 @@ export default function SrsDeckBrowser() {
   const mountedRef = useRef(true);
   const activeLanguageIdRef = useRef(languageId);
   const selectedCardIdRef = useRef(urlState.cardId);
-  const bulkInFlightRef = useRef(false);
+  const bulkInFlightTokenRef = useRef<object | null>(null);
   const selectAllDesktopRef = useRef<HTMLInputElement | null>(null);
   const selectAllMobileRef = useRef<HTMLInputElement | null>(null);
 
@@ -156,11 +158,12 @@ export default function SrsDeckBrowser() {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeLanguageIdRef.current = languageId;
+    bulkInFlightTokenRef.current = null;
   }, [languageId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     selectedCardIdRef.current = urlState.cardId;
   }, [urlState.cardId]);
 
@@ -551,10 +554,11 @@ export default function SrsDeckBrowser() {
     tags?: string[],
     onApplied?: () => void
   ) => {
-    if (selectedBulkIds.size === 0 || bulkInFlightRef.current || bulkBusy || undoBusy) return;
+    if (selectedBulkIds.size === 0 || bulkInFlightTokenRef.current !== null || bulkBusy || undoBusy) return;
     requestGuardedAction(() => {
-      if (bulkInFlightRef.current) return;
-      bulkInFlightRef.current = true;
+      if (bulkInFlightTokenRef.current !== null) return;
+      const requestToken = {};
+      bulkInFlightTokenRef.current = requestToken;
       const requestLanguageId = languageId;
       const operationId = newClientEventId();
       const cardIds = Array.from(selectedBulkIds);
@@ -570,7 +574,7 @@ export default function SrsDeckBrowser() {
             cardIds,
             ...(tags && tags.length > 0 ? { tags } : {}),
           });
-          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId || bulkInFlightTokenRef.current !== requestToken) return;
           onApplied?.();
           const affectedIds = result.affectedCardIds ?? [];
           const summary = formatBulkActionSummary(
@@ -590,12 +594,14 @@ export default function SrsDeckBrowser() {
             setDetailRefreshToken(token => token + 1);
           }
         } catch (err) {
-          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId || bulkInFlightTokenRef.current !== requestToken) return;
           setBulkError(err instanceof Error ? err.message : 'Bulk action failed.');
         } finally {
-          bulkInFlightRef.current = false;
-          if (mountedRef.current && activeLanguageIdRef.current === requestLanguageId) {
-            setBulkBusy(false);
+          if (bulkInFlightTokenRef.current === requestToken) {
+            bulkInFlightTokenRef.current = null;
+            if (mountedRef.current && activeLanguageIdRef.current === requestLanguageId) {
+              setBulkBusy(false);
+            }
           }
         }
       })();
@@ -603,11 +609,12 @@ export default function SrsDeckBrowser() {
   };
 
   const handleUndoBulk = () => {
-    if (!bulkUndo || bulkInFlightRef.current || undoBusy || bulkBusy) return;
+    if (!bulkUndo || bulkInFlightTokenRef.current !== null || undoBusy || bulkBusy) return;
     const targetUndo = bulkUndo;
     requestGuardedAction(() => {
-      if (bulkInFlightRef.current) return;
-      bulkInFlightRef.current = true;
+      if (bulkInFlightTokenRef.current !== null) return;
+      const requestToken = {};
+      bulkInFlightTokenRef.current = requestToken;
       const requestLanguageId = languageId;
       setUndoBusy(true);
       setBulkError(null);
@@ -615,7 +622,7 @@ export default function SrsDeckBrowser() {
       void (async () => {
         try {
           const result = await undoBulkSrsDeckCards(requestLanguageId, targetUndo.operationId);
-          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId || bulkInFlightTokenRef.current !== requestToken) return;
           setBulkUndo(null);
           setRefreshToken(token => token + 1);
           setDetailRefreshToken(token => token + 1);
@@ -651,12 +658,14 @@ export default function SrsDeckBrowser() {
             });
           }
         } catch (err) {
-          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId) return;
+          if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId || bulkInFlightTokenRef.current !== requestToken) return;
           setBulkError(err instanceof Error ? err.message : 'Could not undo bulk action.');
         } finally {
-          bulkInFlightRef.current = false;
-          if (mountedRef.current && activeLanguageIdRef.current === requestLanguageId) {
-            setUndoBusy(false);
+          if (bulkInFlightTokenRef.current === requestToken) {
+            bulkInFlightTokenRef.current = null;
+            if (mountedRef.current && activeLanguageIdRef.current === requestLanguageId) {
+              setUndoBusy(false);
+            }
           }
         }
       })();

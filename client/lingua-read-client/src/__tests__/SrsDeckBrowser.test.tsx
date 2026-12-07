@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getInitialSettings, SettingsContext, type Settings } from '../contexts/SettingsContext';
+import SrsBulkActionBar from '../components/srs/SrsBulkActionBar';
 import SrsDeckBrowser from '../pages/SrsDeckBrowser';
 import SrsDecks from '../pages/SrsDecks';
 import { computeCardIsDue } from '../components/srs/SrsDeckCardDetail';
@@ -1347,7 +1348,8 @@ describe('SrsDeckBrowser & SrsDecks', () => {
 
     expect(await screen.findByTestId('srs-deck-status-banner')).toHaveTextContent('That bulk action was already undone.');
 
-    // 3. Switching decks mid-flight drops Deck 1's bulk response instead of polluting Deck 2
+    // 3. Switching decks mid-flight resets busy state immediately, and Deck 1's late settlement
+    // neither drops Deck 2's active request nor unlocks Deck 2 early.
     let resolveDeck1Bulk!: (value: SrsBulkCardActionResult) => void;
     mockedBulkUpdateSrsDeckCards.mockImplementationOnce(
       () => new Promise(resolve => { resolveDeck1Bulk = resolve; })
@@ -1365,6 +1367,24 @@ describe('SrsDeckBrowser & SrsDecks', () => {
     });
     await screen.findByRole('heading', { level: 1, name: 'French deck' });
 
+    // Select Deck 2 card and confirm bulk bar actions are enabled (not wedged busy by Deck 1).
+    const deck2Table = await screen.findByRole('table');
+    fireEvent.click(within(deck2Table).getByLabelText('Select lune'));
+    const deck2Bar = await screen.findByTestId('srs-bulk-action-bar');
+    const deck2SuspendBtn = within(deck2Bar).getByRole('button', { name: 'Suspend' });
+    const deck2ClearBtn = within(deck2Bar).getByRole('button', { name: 'Clear selection' });
+    expect(deck2SuspendBtn).toBeEnabled();
+    expect(deck2ClearBtn).toBeEnabled();
+
+    // Start a Deck 2 bulk action BEFORE Deck 1's stale request settles.
+    let resolveDeck2Bulk!: (value: SrsBulkCardActionResult) => void;
+    mockedBulkUpdateSrsDeckCards.mockImplementationOnce(
+      () => new Promise(resolve => { resolveDeck2Bulk = resolve; })
+    );
+    fireEvent.click(deck2SuspendBtn);
+    expect(deck2SuspendBtn).toBeDisabled();
+
+    // Resolving Deck 1's stale promise must neither show Deck 1's banner nor unlock Deck 2 early.
     await act(async () => {
       resolveDeck1Bulk({
         operationId: 'op-stale-deck1',
@@ -1379,5 +1399,155 @@ describe('SrsDeckBrowser & SrsDecks', () => {
       });
     });
     expect(screen.queryByTestId('srs-bulk-result-banner')).not.toBeInTheDocument();
+    expect(deck2SuspendBtn).toBeDisabled();
+
+    // Resolving Deck 2's request updates Deck 2 cleanly and unlocks the bulk bar.
+    await act(async () => {
+      resolveDeck2Bulk({
+        operationId: 'op-deck2',
+        action: 'suspend',
+        requestedCount: 1,
+        affectedCount: 1,
+        skippedCount: 0,
+        affectedCardIds: [202],
+        skipped: [],
+        canUndo: true,
+        replayed: false,
+      });
+    });
+    expect(await screen.findByTestId('srs-bulk-result-banner')).toHaveTextContent('Suspended 1 card.');
+    expect(deck2SuspendBtn).toBeEnabled();
+
+    // Starting a second bulk action on Deck 2 after the first finishes also works.
+    mockedBulkUpdateSrsDeckCards.mockResolvedValueOnce({
+      operationId: 'op-deck2-second',
+      action: 'resume',
+      requestedCount: 1,
+      affectedCount: 1,
+      skippedCount: 0,
+      affectedCardIds: [202],
+      skipped: [],
+      canUndo: true,
+      replayed: false,
+    });
+    fireEvent.click(within(deck2Bar).getByRole('button', { name: 'Resume' }));
+    expect(await screen.findByTestId('srs-bulk-result-banner')).toHaveTextContent('Resumed 1 card.');
+  });
+
+  it('disables SrsBulkActionBar actions and warns when more than 500 cards are selected', () => {
+    render(
+      <SrsBulkActionBar
+        selectedCount={501}
+        selectedOnPageCount={50}
+        availableTags={['verb']}
+        busy={false}
+        onAddTags={vi.fn()}
+        onRemoveTags={vi.fn()}
+        onSuspend={vi.fn()}
+        onResume={vi.fn()}
+        onClearSelection={vi.fn()}
+      />
+    );
+
+    const bar = screen.getByTestId('srs-bulk-action-bar');
+    expect(bar).toHaveTextContent('Select at most 500 cards at once');
+    expect(within(bar).getByRole('button', { name: 'Suspend' })).toBeDisabled();
+    expect(within(bar).getByRole('button', { name: 'Resume' })).toBeDisabled();
+    expect(within(bar).getByRole('button', { name: 'Add tags' })).toBeDisabled();
+    expect(within(bar).getByRole('button', { name: 'Remove tags' })).toBeDisabled();
+    expect(within(bar).getByRole('button', { name: 'Clear selection' })).toBeEnabled();
+  });
+
+  it('supports saved-terms retry and disables pagination while reloading, plus distinguishes Known notice and parses zone-less buriedUntil on resume', async () => {
+    // 1. Saved-terms Retry button + disabled pagination while reload is in flight
+    let resolveReload!: (page: SrsDeckSavedTermsPage) => void;
+    mockedGetSrsDeckSavedTerms
+      .mockRejectedValueOnce(new Error('Saved terms service unavailable.'))
+      .mockResolvedValueOnce({
+        languageId: 1,
+        totalCount: 40,
+        page: 1,
+        pageSize: 20,
+        totalPages: 2,
+        items: [
+          { wordId: 401, term: 'puente', translation: 'bridge', wordStatus: 2, srsCardReviewId: null, isIgnored: false },
+        ],
+      })
+      .mockImplementationOnce(() => new Promise(resolve => { resolveReload = resolve; }));
+
+    const r1 = renderDeckRoutes(['/srs/decks/1']);
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add card' }));
+    const modal = await screen.findByTestId('srs-add-deck-card-modal');
+    expect(await within(modal).findByText('Saved terms service unavailable.')).toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByRole('button', { name: 'Retry' }));
+    expect(await within(modal).findByText('puente')).toBeInTheDocument();
+
+    const nextLi = within(modal).getByRole('button', { name: 'Next' }).closest('li');
+    expect(nextLi).not.toHaveClass('disabled');
+
+    // Trigger page 1 reload via checkbox and verify Next is disabled while reload is pending
+    fireEvent.click(within(modal).getByLabelText('Only terms without a flashcard'));
+    await waitFor(() => {
+      const nextDisabledSpan = within(modal).getByText('Next').closest('li');
+      expect(nextDisabledSpan).toHaveClass('disabled');
+    });
+
+    await act(async () => {
+      resolveReload({
+        languageId: 1,
+        totalCount: 1,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        items: [
+          { wordId: 401, term: 'puente', translation: 'bridge', wordStatus: 2, srsCardReviewId: null, isIgnored: false },
+        ],
+      });
+    });
+    r1.unmount();
+
+    // 2. SrsDeckCardDetail differentiates suspendReason 'manual' vs 'known' on Known cards when retired
+    mockedGetSrsCardInfo.mockResolvedValueOnce(
+      sampleCardInfo({ isSuspended: true, suspendReason: 'manual', wordStatus: 5 })
+    );
+    const rManualKnown = renderDeckRoutes(['/srs/decks/1?cardId=101'], { srsKnownCardAction: 'suspend' });
+    const noticeManual = await screen.findByTestId('srs-status-suspension-notice');
+    expect(noticeManual).toHaveTextContent('Suspended while this term is Known and Known cards are retired.');
+    rManualKnown.unmount();
+
+    mockedGetSrsCardInfo.mockResolvedValueOnce(
+      sampleCardInfo({ isSuspended: true, suspendReason: 'known', wordStatus: 5 })
+    );
+    const rAutoKnown = renderDeckRoutes(['/srs/decks/1?cardId=101'], { srsKnownCardAction: 'suspend' });
+    const noticeAuto = await screen.findByTestId('srs-status-suspension-notice');
+    expect(noticeAuto).toHaveTextContent('Suspended automatically because this term is Known and Known cards are retired.');
+    rAutoKnown.unmount();
+
+    // 3. handleResume parses zone-less UTC buriedUntil using parseUtcMs (not local Date.parse)
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-15T12:00:00Z'));
+    try {
+      mockedGetSrsCardInfo.mockResolvedValueOnce(
+        sampleCardInfo({
+          isSuspended: true,
+          suspendReason: 'manual',
+          wordStatus: 2,
+          buriedUntil: '2026-11-15T12:30:00', // zone-less UTC 30m in future
+        })
+      );
+      mockedUnsuspendSrsCard.mockResolvedValueOnce({ message: 'Card unsuspended.' });
+
+      renderDeckRoutes(['/srs/decks/1?cardId=101&availability=due']);
+      const detail = await screen.findByTestId('srs-deck-card-detail');
+      fireEvent.click(within(detail).getByRole('button', { name: 'Resume card' }));
+
+      const banner = await screen.findByTestId('srs-deck-status-banner');
+      expect(banner).toHaveTextContent('Resumed "sanção".');
+      expect(banner).toHaveTextContent('it is not currently due');
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

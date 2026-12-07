@@ -601,7 +601,11 @@ public class SrsDeckBrowserTests
         });
         context.Words.AddRange(
             new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "saber", Status = SrsCardLifecycle.StatusKnown },
-            new Word { WordId = 2, UserId = userId, LanguageId = 1, Term = "conocer", Status = SrsCardLifecycle.StatusKnown });
+            new Word { WordId = 2, UserId = userId, LanguageId = 1, Term = "conocer", Status = SrsCardLifecycle.StatusKnown },
+            new Word { WordId = 3, UserId = userId, LanguageId = 1, Term = "entender", Status = SrsCardLifecycle.StatusKnown },
+            new Word { WordId = 4, UserId = userId, LanguageId = 1, Term = "comprender", Status = SrsCardLifecycle.StatusKnown },
+            new Word { WordId = 5, UserId = userId, LanguageId = 1, Term = "aprender", Status = 2 },
+            new Word { WordId = 6, UserId = userId, LanguageId = 1, Term = "recordar", Status = SrsCardLifecycle.StatusKnown });
         context.SrsCardReviews.AddRange(
             new SrsCardReview
             {
@@ -612,6 +616,26 @@ public class SrsDeckBrowserTests
             {
                 SrsCardReviewId = 2, UserId = userId, WordId = 2,
                 IsSuspended = true, SuspendReason = SrsSuspendReasons.Manual, NextReviewAt = FixedNowUtc,
+            },
+            new SrsCardReview
+            {
+                SrsCardReviewId = 3, UserId = userId, WordId = 3,
+                IsSuspended = false, NextReviewAt = FixedNowUtc,
+            },
+            new SrsCardReview
+            {
+                SrsCardReviewId = 4, UserId = userId, WordId = 4,
+                IsSuspended = false, NextReviewAt = FixedNowUtc,
+            },
+            new SrsCardReview
+            {
+                SrsCardReviewId = 5, UserId = userId, WordId = 5,
+                IsSuspended = false, NextReviewAt = FixedNowUtc,
+            },
+            new SrsCardReview
+            {
+                SrsCardReviewId = 6, UserId = userId, WordId = 6,
+                IsSuspended = false, NextReviewAt = FixedNowUtc,
             });
         await context.SaveChangesAsync();
 
@@ -624,7 +648,8 @@ public class SrsDeckBrowserTests
         Assert.False(card1.IsSuspended);
         Assert.Null(card1.SuspendReason);
 
-        // Switching setting to "suspend" rejects resuming a Known word even if SuspendReason == Manual.
+        // Switching setting to "suspend" rejects resuming a Known word or suspending an already-suspended Known word,
+        // while retiring active Known cards as SuspendReason.Known.
         var settings = await context.UserSettings.SingleAsync(s => s.UserId == userId);
         settings.SrsKnownCardAction = SrsCardLifecycle.KnownAction.Suspend;
         await context.SaveChangesAsync();
@@ -634,6 +659,46 @@ public class SrsDeckBrowserTests
         var card2 = await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 2);
         Assert.True(card2.IsSuspended);
         Assert.Equal(SrsSuspendReasons.Manual, card2.SuspendReason);
+
+        Assert.IsType<OkObjectResult>((await controller.SuspendCard(3)).Result);
+        var card3 = await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 3);
+        Assert.True(card3.IsSuspended);
+        Assert.Equal(SrsSuspendReasons.Known, card3.SuspendReason);
+
+        var bulkKnownSuspend = Unwrap(await controller.BulkUpdateDeckCards(1, new SrsBulkCardActionRequestDto
+        {
+            OperationId = "op-suspend-active-known",
+            Action = "suspend",
+            CardIds = [2, 4],
+        }));
+        Assert.Equal([4], bulkKnownSuspend.AffectedCardIds);
+        Assert.False(bulkKnownSuspend.CanUndo);
+        var skippedKnown = Assert.Single(bulkKnownSuspend.Skipped);
+        Assert.Equal(2, skippedKnown.SrsCardReviewId);
+        Assert.Equal("status_suspended", skippedKnown.Reason);
+        var card4 = await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == 4);
+        Assert.True(card4.IsSuspended);
+        Assert.Equal(SrsSuspendReasons.Known, card4.SuspendReason);
+
+        // Mixed bulk suspend (Learning card 5 + active Known card 6): CanUndo is true, Undo reverts card 5 and reports known_retired on card 6.
+        var mixedSuspend = Unwrap(await controller.BulkUpdateDeckCards(1, new SrsBulkCardActionRequestDto
+        {
+            OperationId = "op-suspend-mixed-known",
+            Action = "suspend",
+            CardIds = [5, 6],
+        }));
+        Assert.Equal([5, 6], mixedSuspend.AffectedCardIds);
+        Assert.True(mixedSuspend.CanUndo);
+        Assert.Equal(SrsSuspendReasons.Manual, context.SrsCardReviews.AsNoTracking().Single(c => c.SrsCardReviewId == 5).SuspendReason);
+        Assert.Equal(SrsSuspendReasons.Known, context.SrsCardReviews.AsNoTracking().Single(c => c.SrsCardReviewId == 6).SuspendReason);
+
+        var undoMixed = Unwrap(await controller.UndoBulkDeckCards(1, "op-suspend-mixed-known"));
+        Assert.Equal([5], undoMixed.UndoneCardIds);
+        var conflict6 = Assert.Single(undoMixed.Conflicts);
+        Assert.Equal(6, conflict6.SrsCardReviewId);
+        Assert.Equal("known_retired", conflict6.Reason);
+        Assert.False(context.SrsCardReviews.AsNoTracking().Single(c => c.SrsCardReviewId == 5).IsSuspended);
+        Assert.True(context.SrsCardReviews.AsNoTracking().Single(c => c.SrsCardReviewId == 6).IsSuspended);
     }
 
     [Fact]
@@ -1080,16 +1145,32 @@ public class SrsDeckBrowserTests
         Assert.Equal("core,priority", context.SrsCardReviews.AsNoTracking().Single(c => c.SrsCardReviewId == 101).Tags);
         Assert.Equal("verb,core,priority", context.SrsCardReviews.AsNoTracking().Single(c => c.SrsCardReviewId == 102).Tags);
 
-        // Idempotent replay with same operationId
+        // Idempotent replay with same operationId and reordered identical CardIds
         var tagReplay = Unwrap(await controller.BulkUpdateDeckCards(1, new SrsBulkCardActionRequestDto
+        {
+            OperationId = "op-tags-1",
+            Action = "add_tags",
+            CardIds = [106, 105, 102, 101],
+            Tags = ["core", "priority"],
+        }));
+        Assert.True(tagReplay.Replayed);
+        Assert.Equal([101, 102], tagReplay.AffectedCardIds);
+
+        // Reusing operationId with same action & tags but different CardIds (both different count and same count) -> 409 Conflict
+        Assert.IsType<ConflictObjectResult>((await controller.BulkUpdateDeckCards(1, new SrsBulkCardActionRequestDto
         {
             OperationId = "op-tags-1",
             Action = "add_tags",
             CardIds = [101, 102],
             Tags = ["core", "priority"],
-        }));
-        Assert.True(tagReplay.Replayed);
-        Assert.Equal([101, 102], tagReplay.AffectedCardIds);
+        })).Result);
+        Assert.IsType<ConflictObjectResult>((await controller.BulkUpdateDeckCards(1, new SrsBulkCardActionRequestDto
+        {
+            OperationId = "op-tags-1",
+            Action = "add_tags",
+            CardIds = [101, 102, 103, 104],
+            Tags = ["core", "priority"],
+        })).Result);
 
         // Reusing operationId for a different action -> 409 Conflict
         Assert.IsType<ConflictObjectResult>((await controller.BulkUpdateDeckCards(1, new SrsBulkCardActionRequestDto
@@ -1267,5 +1348,35 @@ public class SrsDeckBrowserTests
         Assert.True(replayUndo.AlreadyUndone);
         Assert.Equal(1, replayUndo.UndoneCount);
         Assert.Equal([10], replayUndo.UndoneCardIds);
+    }
+
+    [Fact]
+    public async Task CreateDeckCard_PrefersExistingCardAcrossDuplicateNormalizedWordsInFrench()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Languages.Add(new Language { LanguageId = 1, Name = "French", Code = "fr" });
+        context.Words.AddRange(
+            new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "l'eau", Status = 2 },
+            new Word { WordId = 2, UserId = userId, LanguageId = 1, Term = "l’eau", Status = 1 });
+        context.SrsCardReviews.Add(new SrsCardReview
+        {
+            SrsCardReviewId = 55,
+            UserId = userId,
+            WordId = 2,
+            NextReviewAt = FixedNowUtc,
+        });
+        await context.SaveChangesAsync();
+
+        var controller = CreateController(context, userId);
+        var result = Assert.IsType<OkObjectResult>((await controller.CreateDeckCard(1, new SrsCreateDeckCardDto
+        {
+            Term = "l'eau",
+        })).Result);
+        var dto = Assert.IsType<SrsCreateDeckCardResultDto>(result.Value);
+        Assert.True(dto.AlreadyExisted);
+        Assert.False(dto.Created);
+        Assert.Equal(55, dto.Card.SrsCardReviewId);
+        Assert.Equal(1, await context.SrsCardReviews.CountAsync());
     }
 }

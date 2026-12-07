@@ -965,7 +965,8 @@ namespace LinguaReadApi.Controllers
             Guid userId,
             Language language,
             List<string> keys,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            bool includeAllMatches = false)
         {
             var query = context.Words.Where(w => w.UserId == userId && w.LanguageId == language.LanguageId);
             if (Tokenizer.RequiresNormalizedVocabularyLookup(language.Code)
@@ -977,14 +978,26 @@ namespace LinguaReadApi.Controllers
                 // Keep the indexed lower(Term) path for unchanged Latin languages.
                 var rows = await query.AsNoTracking().Select(w => new
                     { w.WordId, w.Term, w.Status, HasTranslation = w.Translation != null }).ToListAsync(cancellationToken);
-                var byExactKey = rows.GroupBy(w => Tokenizer.NormalizeKey(w.Term, language), StringComparer.Ordinal)
-                    .ToDictionary(g => g.Key, g => g.OrderByDescending(w => w.Status > 0).ThenByDescending(w => w.HasTranslation)
-                        .ThenBy(w => w.Term, StringComparer.Ordinal).ThenBy(w => w.WordId).First().WordId, StringComparer.Ordinal);
-                var ids = new HashSet<int>();
-                foreach (var k in keys)
+                HashSet<int> ids;
+                if (includeAllMatches)
                 {
-                    if (byExactKey.TryGetValue(k, out var exactId))
-                        ids.Add(exactId);
+                    var keySet = keys.ToHashSet(StringComparer.Ordinal);
+                    ids = rows
+                        .Where(w => keySet.Contains(Tokenizer.NormalizeKey(w.Term, language)))
+                        .Select(w => w.WordId)
+                        .ToHashSet();
+                }
+                else
+                {
+                    var byExactKey = rows.GroupBy(w => Tokenizer.NormalizeKey(w.Term, language), StringComparer.Ordinal)
+                        .ToDictionary(g => g.Key, g => g.OrderByDescending(w => w.Status > 0).ThenByDescending(w => w.HasTranslation)
+                            .ThenBy(w => w.Term, StringComparer.Ordinal).ThenBy(w => w.WordId).First().WordId, StringComparer.Ordinal);
+                    ids = new HashSet<int>();
+                    foreach (var k in keys)
+                    {
+                        if (byExactKey.TryGetValue(k, out var exactId))
+                            ids.Add(exactId);
+                    }
                 }
                 query = query.Where(w => ids.Contains(w.WordId));
             }

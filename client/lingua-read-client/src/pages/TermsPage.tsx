@@ -1,3 +1,5 @@
+import { TermsImport } from '../components/TermsImport';
+import { privateStorage, isMultiUser } from '../utils/accountSession';
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Container, Row, Col, Table, Form, Button, Spinner, Alert, DropdownButton, Dropdown, Pagination, Badge } from 'react-bootstrap'; // Added Pagination, Badge
@@ -18,7 +20,7 @@ const statusLabels: Record<number, string> = {
 const TermsPage = () => {
     const [languages, setLanguages] = useState<Language[]>([]);
     const [selectedLanguage, setSelectedLanguage] = useState(() => {
-        return localStorage.getItem('lastSelectedLanguage') || '';
+        return privateStorage.getItem('lastSelectedLanguage') || '';
     });
     const [terms, setTerms] = useState<Word[]>([]);
     const [statusFilter, setStatusFilter] = useState<number[]>([]);
@@ -30,7 +32,7 @@ const TermsPage = () => {
     const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
     const [deletingWordId, setDeletingWordId] = useState<number | null>(null);
     const [inspectedWordId, setInspectedWordId] = useState<number | null>(null);
-    const [showSentences, setShowSentences] = useState(() => localStorage.getItem('termsShowSentences') === 'true');
+    const [showSentences, setShowSentences] = useState(() => privateStorage.getItem('termsShowSentences') === 'true');
     const fetchVersion = useRef(0);
 
     // Pagination State
@@ -480,6 +482,9 @@ const TermsPage = () => {
                             }} />
                     </div>
                     <div className="terms-file-actions">
+                    {isMultiUser() ? <TermsImport key={selectedLanguage} languageId={Number(selectedLanguage)}
+                        language={languages.find(l => String(l.languageId) === selectedLanguage)?.name || ''}
+                        onComplete={summary => { setImportSuccess(summary); void fetchTerms(); }} /> : <>
                     <input
                         type="file"
                         ref={fileInputRef}
@@ -502,6 +507,7 @@ const TermsPage = () => {
                         <option value="context">Context CSV</option>
                         <option value="anki">Anki notes (.txt)</option>
                     </Form.Select>
+                    </>}
                     <DropdownButton
                         id="export-dropdown"
                         title={exportFormat === 'anki' ? 'Export Anki' : 'Export CSV'}

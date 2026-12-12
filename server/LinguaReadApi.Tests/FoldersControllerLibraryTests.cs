@@ -257,7 +257,7 @@ public class FoldersControllerLibraryTests
         await using var context = CreateContext();
         var userId = Guid.NewGuid();
         Seed(context, userId);
-        context.Tags.Add(new Tag { TagId = 1, Name = "novel" });
+        context.Tags.Add(new Tag { TagId = 1, UserId = userId, Name = "novel", NormalizedName = "novel" });
         context.BookTags.Add(new BookTag { BookId = RootBook, TagId = 1 });
         var book = await context.Books.FindAsync(RootBook);
         book!.IsFinished = true;

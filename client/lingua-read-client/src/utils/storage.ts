@@ -1,3 +1,4 @@
+import { isMultiUser, modeKey, privateStorage } from './accountSession';
 export type StorageWrapper = {
   getItem: (key: string) => string | null;
   setItem: (key: string, value: string) => boolean;
@@ -9,7 +10,7 @@ export type StorageWrapper = {
 const storage: StorageWrapper = {
   getItem: (key) => {
     try {
-      return localStorage.getItem(key);
+      return privateStorage.getItem(key);
     } catch (error) {
       console.error(`Error getting item ${key}:`, error);
       return null;
@@ -18,7 +19,7 @@ const storage: StorageWrapper = {
 
   setItem: (key, value) => {
     try {
-      localStorage.setItem(key, value);
+      privateStorage.setItem(key, value);
       return true;
     } catch (error) {
       console.error(`Error setting item ${key}:`, error);
@@ -28,7 +29,7 @@ const storage: StorageWrapper = {
 
   removeItem: (key) => {
     try {
-      localStorage.removeItem(key);
+      privateStorage.removeItem(key);
       return true;
     } catch (error) {
       console.error(`Error removing item ${key}:`, error);
@@ -38,6 +39,7 @@ const storage: StorageWrapper = {
 
   clear: () => {
     try {
+      if (isMultiUser()) return false;
       localStorage.clear();
       return true;
     } catch (error) {
@@ -68,6 +70,8 @@ export function readOfflineAccount(): OfflineAccount | null {
 }
 
 export function rememberOfflineAccount(id: string, localMode: boolean): void {
+  if (isMultiUser()) return;
+  storage.setItem(modeKey, 'legacy-owner');
   storage.removeItem(SIGNED_OUT_KEY);
   storage.setItem(OFFLINE_ACCOUNT_KEY, JSON.stringify({ id, localMode }));
 }

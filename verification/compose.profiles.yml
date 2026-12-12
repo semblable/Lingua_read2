@@ -1,0 +1,14 @@
+# Synthetic shared-local variant of compose.yml. The API has no published port.
+services:
+  api:
+    environment:
+      Auth__AccountMode: shared-local
+      Auth__SetupToken: ""
+      Auth__PublicOrigin: http://localhost:${VERIFY_PORT:-18080}
+      Auth__Exposure: loopback
+      Auth__UseTrustedProxy: "true"
+      # Synthetic isolated bridge. Linux publishing can translate 127.0.0.1
+      # to the bridge gateway. Never use these broad ranges on a real host.
+      Auth__LoopbackProxyClientNetworks__0: 172.16.0.0/12
+      Auth__LoopbackProxyClientNetworks__1: 192.168.65.1/32
+      ReverseProxy__KnownNetworks__0: 172.16.0.0/12

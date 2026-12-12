@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using System;
 using System.Threading.Tasks;
 using LinguaReadApi.Data;
+using LinguaReadApi.Authorization;
 
 namespace LinguaReadApi.Controllers
 {
@@ -29,7 +30,7 @@ namespace LinguaReadApi.Controllers
         /// </summary>
         [HttpGet("ready")]
         [HttpHead("ready")]
-        public async Task<IActionResult> GetReady([FromServices] AppDbContext db)
+        public async Task<IActionResult> GetReady([FromServices] AppDbContext db, [FromServices] AccountRuntime accounts)
         {
             try
             {
@@ -37,6 +38,13 @@ namespace LinguaReadApi.Controllers
                 if (!canConnect)
                 {
                     return StatusCode(503, new { status = "not_ready", reason = "database_unreachable" });
+                }
+
+                if (accounts.IsNewMode)
+                {
+                    var ready = await db.AccountInstallations.AnyAsync(x => x.Id == accounts.InstallationId && x.Ready);
+                    return ready ? Ok(new { status = "ready", database = true })
+                        : StatusCode(503, new { status = "not_ready" });
                 }
 
                 var defaultUserExists = await db.Users.AnyAsync(u => u.Id == DefaultUserId);

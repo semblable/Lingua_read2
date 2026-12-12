@@ -1,3 +1,5 @@
+import { accountSession, invalidateAccount, isMultiUser, modeKey } from './accountSession';
+import { prepareAccountBrowser } from './accountBootstrap';
 import { create } from 'zustand';
 import { authStatus, authLogin, authLogout, authSetup } from './api';
 import { AuthStatusUnavailable, ensureLoginSucceeded, type AuthStatus, type AuthUser } from './api/auth';
@@ -34,7 +36,11 @@ export async function syncAuthenticatedUserScope(
 
 export function offlineAccountFromStatus(status: AuthStatus): void {
   const id = status.authenticated && normalizeAuthUserId(status.user?.id);
-  if (id) rememberOfflineAccount(id, status.localMode ?? false);
+  if (id) {
+    if (status.installationId) storage.setItem('linguaReadLegacyInstallation', status.installationId);
+    else storage.removeItem('linguaReadLegacyInstallation');
+    rememberOfflineAccount(id, status.localMode ?? false);
+  }
   else forgetOfflineAccount();
 }
 
@@ -64,6 +70,7 @@ export type AuthState = {
   needsSetup: boolean;
   localMode: boolean;
   offlineAccess: boolean;
+  statusError?: string;
   logoutWarning: string | null;
   checkAuth: (options?: { background?: boolean; keepReader?: boolean }) => Promise<void>;
   login: (password: string, recoveryToken?: string) => Promise<void>;
@@ -88,6 +95,21 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       try {
         const data = await authStatus();
         if (revision !== authRevision) return;
+        if (data.account) {
+          if (isMultiUser()) {
+            if (data.account.sessionContext !== accountSession()?.sessionContext) invalidateAccount();
+            return;
+          }
+          await prepareAccountBrowser(data.account);
+          if (revision !== authRevision) return;
+          set({ isLoading: false, needsSetup: false, offlineAccess: false, localMode: false,
+            statusError: undefined, isAuthenticated: data.authenticated,
+            user: data.authenticated ? { id: data.account.userId, username: data.account.displayName } : null });
+          return;
+        }
+        if (isMultiUser()) return invalidateAccount();
+        storage.setItem(modeKey, 'legacy-owner');
+        set({ statusError: undefined });
         if (data.authenticated && (!isLocallySignedOut() || data.localMode)) {
           await syncAuthenticatedUserScope(data.user?.id, get().user?.id);
         }
@@ -113,7 +135,11 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         });
       } catch (error) {
         if (revision !== authRevision) return;
-        const account = error instanceof AuthStatusUnavailable && !isLocallySignedOut() ? readOfflineAccount() : null;
+        if (isMultiUser()) return invalidateAccount();
+        const account = error instanceof AuthStatusUnavailable && storage.getItem(modeKey) === 'legacy-owner'
+          && !isLocallySignedOut() ? readOfflineAccount() : null;
+        if (!account) set({ statusError: error instanceof Error && error.message
+          ? error.message : 'LinguaRead is unavailable. Reconnect to the server and try again.' });
         if (!(error instanceof AuthStatusUnavailable)) forgetOfflineAccount();
         set({
           isAuthenticated: !!account,

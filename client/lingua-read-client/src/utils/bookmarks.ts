@@ -1,3 +1,4 @@
+import { privateStorage, isMultiUser } from './accountSession';
 // Local copy of the reader's sentence bookmarks. The server holds the real
 // set (api/bookmarks.ts); this cache gives an instant first paint and works
 // offline, and the reader overwrites a text's entry with server state once it
@@ -13,7 +14,7 @@ type LastBookmarkByText = Record<string, number>;
 
 const getAllBookmarks = (): BookmarksByText => {
   try {
-    const storedBookmarks = localStorage.getItem(BOOKMARKS_STORAGE_KEY);
+    const storedBookmarks = privateStorage.getItem(BOOKMARKS_STORAGE_KEY);
     return storedBookmarks ? JSON.parse(storedBookmarks) : {};
   } catch (error) {
     console.error('Error reading bookmarks from localStorage:', error);
@@ -23,7 +24,7 @@ const getAllBookmarks = (): BookmarksByText => {
 
 const saveAllBookmarks = (allBookmarks: BookmarksByText): void => {
   try {
-    localStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(allBookmarks));
+    privateStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(allBookmarks));
   } catch (error) {
     console.error('Error saving bookmarks to localStorage:', error);
   }
@@ -31,7 +32,7 @@ const saveAllBookmarks = (allBookmarks: BookmarksByText): void => {
 
 const getAllLastBookmarks = (): LastBookmarkByText => {
   try {
-    const stored = localStorage.getItem(LAST_BOOKMARK_STORAGE_KEY);
+    const stored = privateStorage.getItem(LAST_BOOKMARK_STORAGE_KEY);
     return stored ? JSON.parse(stored) : {};
   } catch (error) {
     console.error('Error reading last bookmark from localStorage:', error);
@@ -41,7 +42,7 @@ const getAllLastBookmarks = (): LastBookmarkByText => {
 
 const saveAllLastBookmarks = (map: LastBookmarkByText): void => {
   try {
-    localStorage.setItem(LAST_BOOKMARK_STORAGE_KEY, JSON.stringify(map));
+    privateStorage.setItem(LAST_BOOKMARK_STORAGE_KEY, JSON.stringify(map));
   } catch (error) {
     console.error('Error saving last bookmark to localStorage:', error);
   }
@@ -180,7 +181,7 @@ export const getAllCachedBookmarks = (): Array<{
 
 export const isLegacyBookmarkImportDone = (): boolean => {
   try {
-    return localStorage.getItem(LEGACY_IMPORTED_STORAGE_KEY) === '1';
+    return isMultiUser() || privateStorage.getItem(LEGACY_IMPORTED_STORAGE_KEY) === '1';
   } catch {
     return false;
   }
@@ -188,7 +189,7 @@ export const isLegacyBookmarkImportDone = (): boolean => {
 
 export const markLegacyBookmarkImportDone = (): void => {
   try {
-    localStorage.setItem(LEGACY_IMPORTED_STORAGE_KEY, '1');
+    privateStorage.setItem(LEGACY_IMPORTED_STORAGE_KEY, '1');
   } catch (error) {
     console.error('Error saving bookmark import marker to localStorage:', error);
   }
@@ -201,8 +202,8 @@ export const markLegacyBookmarkImportDone = (): void => {
 export const clearCachedBookmarks = (): void => {
   if (!isLegacyBookmarkImportDone()) return;
   try {
-    localStorage.removeItem(BOOKMARKS_STORAGE_KEY);
-    localStorage.removeItem(LAST_BOOKMARK_STORAGE_KEY);
+    privateStorage.removeItem(BOOKMARKS_STORAGE_KEY);
+    privateStorage.removeItem(LAST_BOOKMARK_STORAGE_KEY);
   } catch (error) {
     console.error('Error clearing bookmarks from localStorage:', error);
   }

@@ -23,6 +23,287 @@ namespace LinguaReadApi.Data.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "unaccent");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("LinguaReadApi.Models.AccountAccess", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NormalizedProfileName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("UserId");
+
+                    b.HasIndex("NormalizedProfileName")
+                        .IsUnique();
+
+                    b.HasIndex("Role")
+                        .IsUnique()
+                        .HasFilter("\"Role\" = 'operator'");
+
+                    b.ToTable("AccountAccess", t =>
+                        {
+                            t.HasCheckConstraint("CK_AccountAccess_RoleAndProfileName", "(\"Mode\" = 'shared-local' AND \"Role\" = 'profile' AND \"NormalizedProfileName\" IS NOT NULL) OR\n(\"Mode\" = 'online' AND \"Role\" IN ('operator', 'learner') AND \"NormalizedProfileName\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountAudit", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<Guid?>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid?>("TargetId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("At");
+
+                    b.ToTable("AccountAudits");
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountBrowserSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Context")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Generation")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("LastActivityAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Stamp")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Context")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("AccountBrowserSessions");
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountEmailClaim", b =>
+                {
+                    b.Property<string>("AddressKey")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("HolderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("AddressKey");
+
+                    b.HasIndex("HolderId", "Purpose")
+                        .IsUnique();
+
+                    b.ToTable("AccountEmailClaims", t =>
+                        {
+                            t.HasCheckConstraint("CK_AccountEmailClaims_Purpose", "(\"Purpose\" = 'verified' AND \"ExpiresAt\" IS NULL) OR\n(\"Purpose\" IN ('enrollment', 'email-change') AND \"ExpiresAt\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountEnrollment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Activated")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<string>("AddressKey")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ExistingUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExistingUserId");
+
+                    b.HasIndex("Role")
+                        .IsUnique()
+                        .HasFilter("\"Role\" = 'operator' AND \"ClosedAt\" IS NULL");
+
+                    b.ToTable("AccountEnrollments");
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountGrant", b =>
+                {
+                    b.Property<string>("Digest")
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .IsFixedLength();
+
+                    b.Property<string>("AddressKey")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Consumed")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Generation")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(25)
+                        .HasColumnType("character varying(25)");
+
+                    b.Property<Guid>("TargetId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Digest");
+
+                    b.HasIndex("TargetId", "Purpose");
+
+                    b.ToTable("AccountGrants");
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountInstallation", b =>
+                {
+                    b.Property<int>("Slot")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("BootstrapClosed")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ConversionCheckpoint")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("Generation")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IssuanceEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("LearnerAccessEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<bool>("Ready")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("RedemptionEnabled")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Slot");
+
+                    b.HasIndex("Id")
+                        .IsUnique();
+
+                    b.ToTable("AccountInstallations", t =>
+                        {
+                            t.HasCheckConstraint("CK_AccountInstallations_Mode", "\"Mode\" IN ('legacy-owner', 'shared-local', 'online')");
+
+                            t.HasCheckConstraint("CK_AccountInstallations_Singleton", "\"Slot\" = 1");
+                        });
+                });
+
             modelBuilder.Entity("LinguaReadApi.Models.AudiobookTrack", b =>
                 {
                     b.Property<int>("Id")
@@ -1082,12 +1363,46 @@ namespace LinguaReadApi.Data.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("TagId");
 
-                    b.HasIndex("Name")
+                    b.HasIndex("UserId", "NormalizedName")
                         .IsUnique();
 
                     b.ToTable("Tags");
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.TermsImportReceipt", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("InputHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .IsFixedLength();
+
+                    b.Property<string>("ResultJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("UserId", "Id");
+
+                    b.ToTable("TermsImportReceipts", (string)null);
                 });
 
             modelBuilder.Entity("LinguaReadApi.Models.Text", b =>
@@ -2031,6 +2346,32 @@ namespace LinguaReadApi.Data.Migrations
                     b.ToTable("WordTranslations");
                 });
 
+            modelBuilder.Entity("LinguaReadApi.Models.AccountAccess", b =>
+                {
+                    b.HasOne("LinguaReadApi.Models.User", null)
+                        .WithOne()
+                        .HasForeignKey("LinguaReadApi.Models.AccountAccess", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountBrowserSession", b =>
+                {
+                    b.HasOne("LinguaReadApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountEnrollment", b =>
+                {
+                    b.HasOne("LinguaReadApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("ExistingUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("LinguaReadApi.Models.AudiobookTrack", b =>
                 {
                     b.HasOne("LinguaReadApi.Models.Book", "Book")
@@ -2353,6 +2694,24 @@ namespace LinguaReadApi.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("LinguaReadApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.Tag", b =>
+                {
+                    b.HasOne("LinguaReadApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.TermsImportReceipt", b =>
+                {
                     b.HasOne("LinguaReadApi.Models.User", null)
                         .WithMany()
                         .HasForeignKey("UserId")

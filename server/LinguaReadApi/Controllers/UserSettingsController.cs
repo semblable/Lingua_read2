@@ -8,6 +8,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
@@ -29,6 +30,7 @@ namespace LinguaReadApi.Controllers
         private readonly DiscordReportService _discordReportService;
         private readonly HardcoverRateLimiter? _hardcoverRateLimiter;
         private readonly bool _discordReportsEnabled;
+        private bool IsProfileSession => ControllerContext.HttpContext?.User.Identity?.AuthenticationType == AccountSessions.Scheme;
 
         public UserSettingsController(
             AppDbContext context,
@@ -54,6 +56,7 @@ namespace LinguaReadApi.Controllers
                 
             if (settings == null)
             {
+                if (IsProfileSession) return NotFound(new { code = "settings_missing" });
                 // Create default settings if they don't exist
                 settings = new UserSettings
                 {
@@ -109,9 +112,9 @@ namespace LinguaReadApi.Controllers
                 await _context.SaveChangesAsync();
             }
 
-            var aiProviders = await _context.UserAiProviders.Where(p => p.UserId == userId).ToListAsync();
+            var aiProviders = IsProfileSession ? [] : await _context.UserAiProviders.Where(p => p.UserId == userId).ToListAsync();
 
-            return new UserSettingsDto
+            var response = new UserSettingsDto
             {
                 Theme = settings.Theme,
                 TextSize = settings.TextSize,
@@ -199,6 +202,8 @@ namespace LinguaReadApi.Controllers
                 SrsLeechThreshold = SrsLeeches.Threshold(settings),
                 SrsLeechAction = SrsLeeches.LeechAction(settings)
             };
+            if (IsProfileSession) return Ok(StudySettingsFields.View(response));
+            return response;
         }
 
         // PUT: api/usersettings?timezoneOffsetMinutes=120
@@ -216,12 +221,21 @@ namespace LinguaReadApi.Controllers
             
             if (!TryGetUserIdFromClaims(out var userId, out var unauthorizedBody))
                 return Unauthorized(unauthorizedBody);
+
+            if (IsProfileSession)
+            {
+                updateDto = StudySettingsFields.Update(updateDto);
+                if (updateDto.DefaultLanguageId is { } languageId && languageId != 0 &&
+                    !await _context.Languages.AnyAsync(x => x.LanguageId == languageId))
+                    return BadRequest(new { code = "preset_missing" });
+            }
             
             var settings = await _context.UserSettings
                 .FirstOrDefaultAsync(s => s.UserId == userId);
                 
             if (settings == null)
             {
+                if (IsProfileSession) return NotFound(new { code = "settings_missing" });
                 // Create settings if they don't exist
                 settings = new UserSettings
                 {
@@ -396,7 +410,7 @@ namespace LinguaReadApi.Controllers
                 }
                 settings.AiProvider = selection;
             }
-            var aiProviders = await _context.UserAiProviders.Where(p => p.UserId == userId).ToListAsync();
+            var aiProviders = IsProfileSession ? [] : await _context.UserAiProviders.Where(p => p.UserId == userId).ToListAsync();
             if (ApplyAiProviderChanges(updateDto, userId, aiProviders) is { } aiProviderError)
             {
                 return BadRequest(new { message = aiProviderError });
@@ -587,7 +601,7 @@ namespace LinguaReadApi.Controllers
                 _hardcoverRateLimiter?.Clear(userId);
             }
 
-            return new UserSettingsDto
+            var response = new UserSettingsDto
             {
                 Theme = settings.Theme,
                 TextSize = settings.TextSize,
@@ -673,6 +687,8 @@ namespace LinguaReadApi.Controllers
                 SrsLeechThreshold = SrsLeeches.Threshold(settings),
                 SrsLeechAction = SrsLeeches.LeechAction(settings)
             };
+            if (IsProfileSession) return Ok(StudySettingsFields.View(response));
+            return response;
         }
 
         // Defensive normalizer: legacy rows or hand-edits could land outside the

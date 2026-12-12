@@ -1,3 +1,4 @@
+import { BrowserPreparation } from '../components/BrowserPreparation';
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
 import { Container, Form, Button, Alert, Spinner } from 'react-bootstrap';
@@ -1036,6 +1037,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           </SettingsSection>
 
           <SettingsSection id="data">
+            <BrowserPreparation />
             <DataManagementSettings
               audioStorage={audioStorage}
               loadingStorage={loadingStorage}

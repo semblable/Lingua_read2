@@ -1,3 +1,4 @@
+import { StudyImage } from '../StudyImage';
 import React, { useMemo } from 'react';
 import { Button, Card, Badge } from 'react-bootstrap';
 import { parseSentenceExplanation } from '../../utils/parseSentenceExplanation';
@@ -214,7 +215,7 @@ const SentenceModeView = React.memo(({
               <div className="sentence-mode-media-stack">
                 {currentSegment.mediaBlocks.map((mediaBlock, mediaIndex: number) => (
                   <figure key={`sentence-media-${currentSegment.index}-${mediaIndex}`} className="reader-image-block sentence-mode-image-block">
-                    <img
+                    <StudyImage
                       src={mediaBlock.imageUrl ?? undefined}
                       alt={mediaBlock.altText || mediaBlock.caption || 'Illustration'}
                       className="reader-inline-image"

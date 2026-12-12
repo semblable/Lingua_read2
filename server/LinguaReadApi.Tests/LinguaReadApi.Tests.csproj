@@ -35,6 +35,7 @@
     <None Update="FsrsGoldenVectors\fsrs-golden-vectors.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="AccountRoutes.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- nginx configs, checked against the API's upload size limits by NginxUploadRoutesTests. -->
     <None Include="..\..\client\lingua-read-client\nginx.conf" Link="nginx\nginx.conf">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

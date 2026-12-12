@@ -84,7 +84,20 @@ cp .env.example .env
 # Open .env with your preferred editor.
 ```
 
-Set a private `POSTGRES_PASSWORD`. For personal use on this computer, also set:
+Set a private `POSTGRES_PASSWORD`. For a **new, empty** single-owner installation,
+add the following two settings for the first start.
+
+```dotenv
+LINGUAREAD_DEPLOYMENT_INTENT=initialize
+LINGUAREAD_ACCOUNT_MODE=legacy-owner
+```
+
+Set `LINGUAREAD_DEPLOYMENT_INTENT=start` after setup. Existing installations
+should keep `start` from the beginning and preserve the keys volume alongside
+the database. For separate profiles or invited learners, follow the
+[experimental multi-user guide](docs/MULTI_USER_PILOT.md) before starting.
+
+For password-free personal use on this computer, also set the following.
 
 ```dotenv
 LINGUAREAD_LOCAL_MODE=true

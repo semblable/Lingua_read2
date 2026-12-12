@@ -1,5 +1,6 @@
 using LinguaReadApi.Models;
 using LinguaReadApi.Authorization;
+using LinguaReadApi.Data;
 using LinguaReadApi.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,6 +19,7 @@ namespace LinguaReadApi.Controllers
     {
         private readonly ILanguageService _languageService;
         private readonly ILogger<LanguagesController> _logger;
+        private bool BrowserAccount => ControllerContext.HttpContext?.User.Identity?.AuthenticationType == AccountSessions.Scheme;
 
         public LanguagesController(ILanguageService languageService, ILogger<LanguagesController> logger)
         {
@@ -35,7 +37,7 @@ namespace LinguaReadApi.Controllers
             try
             {
                 var languages = await _languageService.GetAllLanguagesAsync();
-                return Ok(languages);
+                return Ok(BrowserAccount ? languages.Select(Preset) : languages);
             }
             catch (Exception ex)
             {
@@ -58,7 +60,7 @@ namespace LinguaReadApi.Controllers
                 {
                     return NotFound($"Language with ID {id} not found.");
                 }
-                return Ok(language);
+                return Ok(BrowserAccount ? Preset(language) : language);
             }
             catch (Exception ex)
             {
@@ -72,7 +74,7 @@ namespace LinguaReadApi.Controllers
         /// Creates a new language configuration.
         /// </summary>
         [HttpPost]
-        [Authorize(Policy = AdminOnlyRequirement.PolicyName)]
+        [Authorize(Policy = AdminOnlyRequirement.PresetPolicyName)]
         public async Task<ActionResult<Language>> CreateLanguage([FromBody] Language language) // Use a DTO later if needed
         {
             if (language == null)
@@ -88,6 +90,7 @@ namespace LinguaReadApi.Controllers
 
             try
             {
+                if (BrowserAccount) language = Preset(language);
                 // Ensure LanguageId is 0 for creation
                 language.LanguageId = 0;
                 var createdLanguage = await _languageService.CreateLanguageAsync(language);
@@ -117,7 +120,7 @@ namespace LinguaReadApi.Controllers
         /// Updates an existing language configuration.
         /// </summary>
         [HttpPut("{id}")]
-        [Authorize(Policy = AdminOnlyRequirement.PolicyName)]
+        [Authorize(Policy = AdminOnlyRequirement.PresetPolicyName)]
         public async Task<IActionResult> UpdateLanguage(int id, [FromBody] Language language) // Use a DTO later
         {
             if (id != language?.LanguageId)
@@ -137,6 +140,10 @@ namespace LinguaReadApi.Controllers
 
             try
             {
+                if (BrowserAccount)
+                    return await ChangeUnusedPresetAsync(id, async () =>
+                        await _languageService.UpdateLanguageAsync(id, Preset(language)) ? NoContent() :
+                            Conflict(new { code = "preset_change_failed" }));
                 var success = await _languageService.UpdateLanguageAsync(id, language);
                 if (!success)
                 {
@@ -167,11 +174,15 @@ namespace LinguaReadApi.Controllers
         /// Deletes a language configuration.
         /// </summary>
         [HttpDelete("{id}")]
-        [Authorize(Policy = AdminOnlyRequirement.PolicyName)]
+        [Authorize(Policy = AdminOnlyRequirement.PresetPolicyName)]
         public async Task<IActionResult> DeleteLanguage(int id)
         {
             try
             {
+                if (BrowserAccount)
+                    return await ChangeUnusedPresetAsync(id, async () =>
+                        (await _languageService.DeleteLanguageAsync(id)).Status == DeleteLanguageStatus.Deleted ? NoContent() :
+                            Conflict(new { code = "preset_in_use" }));
                 var result = await _languageService.DeleteLanguageAsync(id);
                 if (result.Status == DeleteLanguageStatus.NotFound)
                 {
@@ -205,6 +216,57 @@ namespace LinguaReadApi.Controllers
                 return StatusCode(500, "An error occurred while deleting the language.");
             }
         }
+
+        private Task<IActionResult> ChangeUnusedPresetAsync(int id, Func<Task<IActionResult>> update)
+        {
+            var db = HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+            var accounts = HttpContext.RequestServices.GetRequiredService<AccountLifecycle>();
+            var ct = HttpContext.RequestAborted;
+            return AccountLifecycle.AtomicAsync<IActionResult>(db, async () =>
+            {
+                await accounts.RecheckSessionAsync(HttpContext);
+                var existing = db.Database.IsNpgsql()
+                    ? (await db.Languages.FromSqlInterpolated(
+                        $"""SELECT * FROM "Languages" WHERE "LanguageId" = {id} FOR UPDATE""").ToListAsync(ct))
+                        .SingleOrDefault()
+                    : await db.Languages.FindAsync([id], ct);
+                if (existing == null) return NotFound();
+                if (await db.Books.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.Texts.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.Words.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.LessonStudyEvents.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.UserActivities.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.UserLanguageStatistics.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.UserSettings.AnyAsync(x => x.DefaultLanguageId == id, ct) ||
+                    await db.UserGoals.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.Folders.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.NewsFeeds.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.SrsDeckSettings.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.SrsNamedDecks.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.SrsSavedSearches.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.SrsDeckStudyEntries.AnyAsync(x => x.LanguageId == id, ct) ||
+                    await db.SrsBulkOperations.AnyAsync(x => x.LanguageId == id, ct))
+                    return Conflict(new { code = "preset_in_use" });
+                return await update();
+            });
+        }
+
+        private static Language Preset(Language source) => new()
+        {
+            LanguageId = source.LanguageId,
+            Name = source.Name,
+            Code = source.Code,
+            ShowRomanization = source.ShowRomanization,
+            RightToLeft = source.RightToLeft,
+            ParserType = source.ParserType,
+            CharacterSubstitutions = source.CharacterSubstitutions,
+            SplitSentences = source.SplitSentences,
+            WordCharacters = source.WordCharacters,
+            SentenceSplitExceptions = source.SentenceSplitExceptions?.Select(x => new LanguageSentenceSplitException
+            {
+                ExceptionString = x.ExceptionString
+            }).ToList() ?? []
+        };
 
         // POST: api/languages/{id}/reset-content
         /// <summary>

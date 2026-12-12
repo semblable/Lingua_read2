@@ -162,7 +162,7 @@ namespace LinguaReadApi.Services
             return delta < TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : delta;
         }
 
-        public async Task RecomputeAllAsync(CancellationToken ct)
+        public async Task RecomputeAllAsync(CancellationToken ct, Guid? owner = null)
         {
             using var scope = _serviceProvider.CreateScope();
             var ctx = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -171,6 +171,8 @@ namespace LinguaReadApi.Services
 
             var textRows = await ctx.TextWords
                 .AsNoTracking()
+                .Where(tw => owner == null || (tw.Text.UserId == owner && tw.Word.UserId == owner &&
+                    tw.Text.LanguageId == tw.Word.LanguageId))
                 .GroupBy(tw => new { tw.TextId, tw.Word.Status })
                 .Select(g => new { g.Key.TextId, g.Key.Status, Count = g.Sum(x => x.OccurrenceCount) })
                 .ToListAsync(ct);
@@ -186,7 +188,7 @@ namespace LinguaReadApi.Services
             // counts drifted, attach a stub and mark only the stat columns
             // modified, so SaveChanges emits a batched UPDATE of just those
             // columns without ever materializing the row's heavy content.
-            var textStats = await ctx.Texts
+            var textStats = await ctx.Texts.Where(t => owner == null || t.UserId == owner)
                 .AsNoTracking()
                 .Select(t => new { t.TextId, t.TotalWords, t.KnownWords, HasStats = t.StatsUpdatedAt != null })
                 .ToListAsync(ct);
@@ -209,6 +211,8 @@ namespace LinguaReadApi.Services
 
             var bookRows = await ctx.TextWords
                 .AsNoTracking()
+                .Where(tw => owner == null || (tw.Text.UserId == owner && tw.Word.UserId == owner &&
+                    tw.Text.LanguageId == tw.Word.LanguageId))
                 .Where(tw => tw.Text.BookId != null)
                 .GroupBy(tw => new { BookId = tw.Text.BookId!.Value, tw.Word.Status })
                 .Select(g => new { g.Key.BookId, g.Key.Status, Count = g.Sum(x => x.OccurrenceCount) })
@@ -225,7 +229,7 @@ namespace LinguaReadApi.Services
                         Learning = g.Where(r => r.Status == 2 || r.Status == 3).Sum(r => r.Count),
                     });
 
-            var bookStats = await ctx.Books
+            var bookStats = await ctx.Books.Where(b => owner == null || b.UserId == owner)
                 .AsNoTracking()
                 .Select(b => new { b.BookId, b.TotalWords, b.KnownWords, b.LearningWords, HasStats = b.StatsUpdatedAt != null })
                 .ToListAsync(ct);

@@ -84,13 +84,23 @@ namespace LinguaReadApi.Controllers
             await EnqueueWordLinking(toLink, userId);
         }
 
+        private bool PilotSession => ControllerContext.HttpContext?.Features
+            .Get<Authorization.VerifiedAccountSession>() != null;
+
+        private async Task MarkPendingAsync(IEnumerable<Text> texts)
+        {
+            foreach (var text in texts)
+                text.WordLinkingStatus = "processing";
+            await _context.SaveChangesAsync();
+        }
+
         private async Task EnqueueWordLinking(IEnumerable<Text> texts, Guid userId)
         {
             if (_wordLinkingChannel == null) return;
             foreach (var text in texts)
             {
                 await _wordLinkingChannel.Writer.WriteAsync(
-                    new WordLinkingRequest(text.TextId, text.Content, text.LanguageId, userId));
+                    new WordLinkingRequest(text.TextId, PilotSession ? string.Empty : text.Content, text.LanguageId, userId));
             }
         }
 
@@ -134,7 +144,7 @@ namespace LinguaReadApi.Controllers
                     HardcoverUserBookId = b.HardcoverUserBookId,
                     HardcoverMatchedAt = b.HardcoverMatchedAt,
                     HardcoverLastSyncedAt = b.HardcoverLastSyncedAt,
-                    Tags = b.BookTags.Select(bt => bt.Tag.Name).ToList(), // Map Tag names
+                    Tags = b.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.Name).ToList(), // Map Tag names
                     FolderId = b.FolderId,
                     SortOrder = b.SortOrder
                 })
@@ -204,7 +214,7 @@ namespace LinguaReadApi.Controllers
                     KnownWords = t.KnownWords,
                     StatsUpdatedAt = t.StatsUpdatedAt
                 }).ToList(),
-                Tags = book.BookTags.Select(bt => new TagDto // Map Tags to TagDto
+                Tags = book.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => new TagDto // Map Tags to TagDto
                 {
                     TagId = bt.TagId,
                     Name = bt.Tag.Name
@@ -286,7 +296,7 @@ namespace LinguaReadApi.Controllers
                         if (distinctNormalizedTags.Any())
                         {
                             var existingTags = await _context.Tags
-                                .Where(t => distinctNormalizedTags.Contains(t.Name.ToLower()))
+                                .Where(t => t.UserId == userId && distinctNormalizedTags.Contains(t.NormalizedName))
                                 .ToListAsync();
 
                             tagsToAssociate.AddRange(existingTags);
@@ -299,7 +309,7 @@ namespace LinguaReadApi.Controllers
                                 // Check length constraint before creating
                                 if (tagName.Length <= 50) // Match StringLength(50) in Tag model
                                 {
-                                    var newTag = new Tag { Name = tagName }; // Store original casing or decide on a standard
+                                    var newTag = new Tag { UserId = userId, Name = tagName, NormalizedName = tagName }; // Store original casing or decide on a standard
                                     newTagsToCreate.Add(newTag);
                                     tagsToAssociate.Add(newTag); // Add to the list for association
                                 }
@@ -382,6 +392,7 @@ namespace LinguaReadApi.Controllers
                             createdTexts.Add(text);
                         }
                         await _context.SaveChangesAsync(); // Save Texts
+                        if (PilotSession) await MarkPendingAsync(createdTexts);
                     }
 
                     await transaction.CommitAsync();
@@ -391,7 +402,8 @@ namespace LinguaReadApi.Controllers
                 // WordLinkingBackgroundService pulses StatsRecomputeService
                 // ~15s after the last text finishes, so the % indicator
                 // appears without waiting for the nightly sweep or a restart.
-                await QueueWordLinking(createdTexts, userId);
+                if (PilotSession) await EnqueueWordLinking(createdTexts, userId);
+                else await QueueWordLinking(createdTexts, userId);
             }
             catch (DbUpdateException ex)
             {
@@ -534,6 +546,8 @@ namespace LinguaReadApi.Controllers
             // --- File Processing ---
             try
             {
+                if (PilotSession && !IsWithinImportLimits(uploadDto.File, fileExtension))
+                    return BadRequest("Book exceeds the pilot import limits or is not a valid EPUB.");
                 using var stream = uploadDto.File.OpenReadStream();
 
                 if (fileExtension == ".epub")
@@ -596,7 +610,7 @@ namespace LinguaReadApi.Controllers
                 if (distinctNormalizedTags.Any())
                 {
                     var existingTags = await _context.Tags
-                        .Where(t => distinctNormalizedTags.Contains(t.Name.ToLower()))
+                        .Where(t => t.UserId == userId && distinctNormalizedTags.Contains(t.NormalizedName))
                         .ToListAsync();
                     tagsToAssociate.AddRange(existingTags);
 
@@ -607,7 +621,7 @@ namespace LinguaReadApi.Controllers
                     {
                         if (tagName.Length <= 50)
                         {
-                            var newTag = new Tag { Name = tagName };
+                            var newTag = new Tag { UserId = userId, Name = tagName, NormalizedName = tagName };
                             newTagsToCreate.Add(newTag);
                             tagsToAssociate.Add(newTag);
                         } else {
@@ -812,6 +826,26 @@ namespace LinguaReadApi.Controllers
 
         }
 
+        internal static bool IsWithinImportLimits(IFormFile file, string extension)
+        {
+            const long mb = 1024 * 1024;
+            if (file.Length > 32 * mb) return false;
+            if (extension != ".epub") return file.Length <= 8 * mb;
+            try
+            {
+                using var stream = file.OpenReadStream();
+                using var archive = new System.IO.Compression.ZipArchive(stream);
+                if (archive.Entries.Count > 4096) return false;
+                long total = 0;
+                foreach (var entry in archive.Entries)
+                {
+                    if (entry.Length > 16 * mb || (total += entry.Length) > 96 * mb) return false;
+                }
+                return true;
+            }
+            catch (InvalidDataException) { return false; }
+        }
+
         // POST: api/books/preview-split
         [HttpPost("preview-split")]
         [RequestSizeLimit(500L * 1024 * 1024)]
@@ -840,6 +874,8 @@ namespace LinguaReadApi.Controllers
 
             try
             {
+                if (PilotSession && !IsWithinImportLimits(uploadDto.File, fileExtension))
+                    return BadRequest("Book exceeds the pilot import limits or is not a valid EPUB.");
                 using var stream = uploadDto.File.OpenReadStream();
                 if (fileExtension == ".epub")
                 {
@@ -1087,6 +1123,8 @@ namespace LinguaReadApi.Controllers
 
                     await _context.SaveChangesAsync();
 
+                    if (PilotSession) await MarkPendingAsync(createdTexts);
+
                     // 6. Reset stats (LastRead* already cleared in step 4)
                     book.TotalWords = 0;
                     book.KnownWords = 0;
@@ -1102,7 +1140,8 @@ namespace LinguaReadApi.Controllers
                 });
 
                 // 7. Queue word-linking to recalculate word connections and statistics in background
-                await QueueWordLinking(createdTexts, userId);
+                if (PilotSession) await EnqueueWordLinking(createdTexts, userId);
+                else await QueueWordLinking(createdTexts, userId);
 
                 return NoContent();
             }
@@ -2499,7 +2538,7 @@ namespace LinguaReadApi.Controllers
                     if (totalTexts > 0 && finishedTexts >= totalTexts)
                     {
                         book.IsFinished = true;
-                        if (!wasFinished) book.QueueHardcoverFinish(now);
+                        if (!PilotSession && !wasFinished) book.QueueHardcoverFinish(now);
                         completionPercentage = 100.0;
                     }
                     else
@@ -2604,10 +2643,10 @@ namespace LinguaReadApi.Controllers
                     }
                     book.LastReadAt = finishedAt;
                     book.IsFinished = true;
-                    book.QueueHardcoverFinish(finishedAt);
+                    if (!PilotSession) book.QueueHardcoverFinish(finishedAt);
                 }
 
-                if (rating is { } value)
+                if (!PilotSession && rating is { } value)
                 {
                     book.HardcoverPendingRating = Math.Round(value * 2m, MidpointRounding.AwayFromZero) / 2m;
                     book.HardcoverPendingRatingId = Guid.NewGuid();
@@ -2850,7 +2889,7 @@ namespace LinguaReadApi.Controllers
                 if (desiredTagNamesLower.Any())
                 {
                     var existingTags = await _context.Tags
-                        .Where(t => desiredTagNamesLower.Contains(t.Name.ToLower()))
+                        .Where(t => t.UserId == userId && desiredTagNamesLower.Contains(t.NormalizedName))
                         .ToListAsync();
 
                     desiredTags.AddRange(existingTags);
@@ -2862,7 +2901,7 @@ namespace LinguaReadApi.Controllers
                     {
                         if (tagName.Length <= 50) // Check length constraint
                         {
-                            var newTag = new Tag { Name = tagName }; // Consider casing strategy
+                            var newTag = new Tag { UserId = userId, Name = tagName, NormalizedName = tagName }; // Consider casing strategy
                             newTagsToCreate.Add(newTag);
                             desiredTags.Add(newTag); // Add to list for association later
                         }
@@ -2888,7 +2927,7 @@ namespace LinguaReadApi.Controllers
             // We need to handle the case where new tags haven't been saved yet.
             // Let's refine this: compare based on names first.
 
-            var currentTagsLower = book.BookTags.Select(bt => bt.Tag.Name.ToLowerInvariant()).ToList();
+            var currentTagsLower = book.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.Name.ToLowerInvariant()).ToList();
 
             // Associations to remove: Current tags not in the desired list
             var tagsToRemove = book.BookTags
@@ -2918,7 +2957,7 @@ namespace LinguaReadApi.Controllers
                 {
                      // Re-fetch the desired tags now that they have IDs
                      var finalTagsToAdd = await _context.Tags
-                         .Where(t => tagNamesToAdd.Contains(t.Name.ToLower()))
+                         .Where(t => t.UserId == userId && tagNamesToAdd.Contains(t.NormalizedName))
                          .ToListAsync();
 
                      foreach (var tag in finalTagsToAdd)
@@ -3031,6 +3070,7 @@ namespace LinguaReadApi.Controllers
 
         private async Task TriggerHardcoverProgressSyncAsync(Guid userId, int bookId)
         {
+            if (PilotSession) return;
             if (_hardcoverSyncChannel != null)
             {
                 if (!_hardcoverSyncChannel.TryEnqueue(new HardcoverSyncRequest(userId, bookId)))

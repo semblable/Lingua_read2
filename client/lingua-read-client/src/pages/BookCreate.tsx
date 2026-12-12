@@ -1,3 +1,4 @@
+import { isMultiUser } from '../utils/accountSession';
 import React, { useState, useEffect, useContext } from 'react';
 import { Container, Form, Button, Card, Alert, Spinner, Row, Col, Tabs, Tab, ProgressBar } from 'react-bootstrap';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -491,7 +492,7 @@ const BookCreate = () => {
               </Tab>
             </Tabs>
 
-            <Form.Group controlId="audiobookFiles" className="mb-4 mt-3">
+            {!isMultiUser() && <Form.Group controlId="audiobookFiles" className="mb-4 mt-3">
               <Form.Label>Upload Audiobook Tracks (Optional)</Form.Label>
               <Form.Control
                 type="file"
@@ -504,7 +505,7 @@ const BookCreate = () => {
                 Select one or more audio files (MP3, M4B, M4A, OGG, FLAC, WAV) if you want to add an audiobook component now.
               </Form.Text>
               {audioUploadError && <Alert variant="warning" className="mt-2">{audioUploadError}</Alert>}
-            </Form.Group>
+            </Form.Group>}
 
             <div className="d-grid gap-2">
               <Button

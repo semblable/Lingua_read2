@@ -37,6 +37,13 @@ namespace LinguaReadApi.Data
         }
 
         public DbSet<User> Users { get; set; }
+        public DbSet<AccountInstallation> AccountInstallations { get; set; }
+        public DbSet<AccountAccess> AccountAccess { get; set; }
+        public DbSet<AccountEmailClaim> AccountEmailClaims { get; set; }
+        public DbSet<AccountEnrollment> AccountEnrollments { get; set; }
+        public DbSet<AccountGrant> AccountGrants { get; set; }
+        public DbSet<AccountBrowserSession> AccountBrowserSessions { get; set; }
+        public DbSet<AccountAudit> AccountAudits { get; set; }
         public DbSet<Language> Languages { get; set; }
         public DbSet<Text> Texts { get; set; }
         public DbSet<Word> Words { get; set; }
@@ -75,6 +82,7 @@ namespace LinguaReadApi.Data
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
+            AccountModel.Configure(modelBuilder);
 
             modelBuilder.Entity<LessonStudyEvent>().HasIndex(e => new { e.UserId, e.ClientEventId }).IsUnique();
             modelBuilder.Entity<LessonStudyEvent>().HasIndex(e => new { e.UserId, e.SourceTextId, e.Kind });
@@ -272,8 +280,10 @@ namespace LinguaReadApi.Data
 
             // Configure Tag entity
             modelBuilder.Entity<Tag>()
-                .HasIndex(t => t.Name)
+                .HasIndex(t => new { t.UserId, t.NormalizedName })
                 .IsUnique();
+            modelBuilder.Entity<Tag>()
+                .HasOne<User>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
 
             // Configure unique index for Words to speed up lookups and prevent duplicates
             modelBuilder.Entity<Word>()

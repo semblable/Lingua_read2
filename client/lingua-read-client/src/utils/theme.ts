@@ -1,3 +1,4 @@
+import { privateStorage } from '../utils/accountSession';
 import { safeLocalStorageSetItem } from './storage';
 import '../accessibility-themes.css';
 
@@ -33,9 +34,9 @@ export const resolveTheme = (preference: unknown, prefersDark: boolean): Resolve
 // Older caches can lack theme or contain values from a removed experiment.
 export const readCachedTheme = (): ThemePreference => {
   try {
-    const stored = localStorage.getItem('theme');
+    const stored = privateStorage.getItem('theme');
     if (isThemePreference(stored)) return stored;
-    const cached = JSON.parse(localStorage.getItem('cachedSettings') || '{}') as { theme?: unknown } | null;
+    const cached = JSON.parse(privateStorage.getItem('cachedSettings') || '{}') as { theme?: unknown } | null;
     return normalizeTheme(cached?.theme);
   } catch {
     return 'dark';

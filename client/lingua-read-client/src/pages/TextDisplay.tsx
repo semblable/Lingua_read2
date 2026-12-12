@@ -1,3 +1,4 @@
+import { accountHeaders } from '../utils/accountSession';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useContext, useId } from 'react';
 import { Container, Card, Spinner, Alert, Button, Modal, Row, Col, Badge, ProgressBar, OverlayTrigger, Tooltip } from 'react-bootstrap';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -778,7 +779,7 @@ const TextDisplay = () => {
     const readVersion = readOwner.version();
     const request = (path: string, extraHeaders?: Record<string, string>) => fetch(API_URL + path, {
       credentials: 'include',
-      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...extraHeaders },
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...extraHeaders, ...accountHeaders() },
       signal: controller.signal
     });
     let unauthorized = false;

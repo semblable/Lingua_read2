@@ -8,6 +8,11 @@ namespace LinguaReadApi.Models
         [Key]
         public int TagId { get; set; }
 
+        public Guid UserId { get; set; }
+
+        [Required, StringLength(50)]
+        public string NormalizedName { get; set; } = string.Empty;
+
         [Required]
         [StringLength(50)] // Limit tag length
         public string Name { get; set; } = string.Empty;

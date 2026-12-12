@@ -359,7 +359,11 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "text/plain": components["schemas"]["AccountStatus"];
+                        "application/json": components["schemas"]["AccountStatus"];
+                        "text/json": components["schemas"]["AccountStatus"];
+                    };
                 };
             };
         };
@@ -3433,6 +3437,820 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/bootstrap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountBootstrapRequest"];
+                    "text/json": components["schemas"]["AccountBootstrapRequest"];
+                    "application/*+json": components["schemas"]["AccountBootstrapRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/enroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountGrantRequest"];
+                    "text/json": components["schemas"]["AccountGrantRequest"];
+                    "application/*+json": components["schemas"]["AccountGrantRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/resend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountGrantRequest"];
+                    "text/json": components["schemas"]["AccountGrantRequest"];
+                    "application/*+json": components["schemas"]["AccountGrantRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountGrantPasswordRequest"];
+                    "text/json": components["schemas"]["AccountGrantPasswordRequest"];
+                    "application/*+json": components["schemas"]["AccountGrantPasswordRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountGrantPreviewRequest"];
+                    "text/json": components["schemas"]["AccountGrantPreviewRequest"];
+                    "application/*+json": components["schemas"]["AccountGrantPreviewRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["AccountGrantPreview"];
+                        "application/json": components["schemas"]["AccountGrantPreview"];
+                        "text/json": components["schemas"]["AccountGrantPreview"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/forgot-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountEmailRequest"];
+                    "text/json": components["schemas"]["AccountEmailRequest"];
+                    "application/*+json": components["schemas"]["AccountEmailRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/reset-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountGrantPasswordRequest"];
+                    "text/json": components["schemas"]["AccountGrantPasswordRequest"];
+                    "application/*+json": components["schemas"]["AccountGrantPasswordRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/change-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountChangeEmailRequest"];
+                    "text/json": components["schemas"]["AccountChangeEmailRequest"];
+                    "application/*+json": components["schemas"]["AccountChangeEmailRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/online/verify-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountGrantRequest"];
+                    "text/json": components["schemas"]["AccountGrantRequest"];
+                    "application/*+json": components["schemas"]["AccountGrantRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/learners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["LearnerAccount"][];
+                        "application/json": components["schemas"]["LearnerAccount"][];
+                        "text/json": components["schemas"]["LearnerAccount"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["LearnerInvitation"][];
+                        "application/json": components["schemas"]["LearnerInvitation"][];
+                        "text/json": components["schemas"]["LearnerInvitation"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountEmailRequest"];
+                    "text/json": components["schemas"]["AccountEmailRequest"];
+                    "application/*+json": components["schemas"]["AccountEmailRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["LearnerInvitation"];
+                        "application/json": components["schemas"]["LearnerInvitation"];
+                        "text/json": components["schemas"]["LearnerInvitation"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/invites/{id}/reissue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["LearnerInvitation"];
+                        "application/json": components["schemas"]["LearnerInvitation"];
+                        "text/json": components["schemas"]["LearnerInvitation"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/invites/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/learners/{id}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/learners/{id}/reinstate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/controls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["AccountControls"];
+                        "application/json": components["schemas"]["AccountControls"];
+                        "text/json": components["schemas"]["AccountControls"];
+                    };
+                };
+            };
+        };
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AccountControls"];
+                    "text/json": components["schemas"]["AccountControls"];
+                    "application/*+json": components["schemas"]["AccountControls"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["AccountControls"];
+                        "application/json": components["schemas"]["AccountControls"];
+                        "text/json": components["schemas"]["AccountControls"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProfileSummary"][];
+                        "application/json": components["schemas"]["ProfileSummary"][];
+                        "text/json": components["schemas"]["ProfileSummary"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["CreateProfileRequest"];
+                    "text/json": components["schemas"]["CreateProfileRequest"];
+                    "application/*+json": components["schemas"]["CreateProfileRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProfileSummary"];
+                        "application/json": components["schemas"]["ProfileSummary"];
+                        "text/json": components["schemas"]["ProfileSummary"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/profiles/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SelectProfileRequest"];
+                    "text/json": components["schemas"]["SelectProfileRequest"];
+                    "application/*+json": components["schemas"]["SelectProfileRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["AccountStatus"];
+                        "application/json": components["schemas"]["AccountStatus"];
+                        "text/json": components["schemas"]["AccountStatus"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/profiles/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["RenameProfileRequest"];
+                    "text/json": components["schemas"]["RenameProfileRequest"];
+                    "application/*+json": components["schemas"]["RenameProfileRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["ProfileSummary"];
+                        "application/json": components["schemas"]["ProfileSummary"];
+                        "text/json": components["schemas"]["ProfileSummary"];
+                    };
+                };
+            };
+        };
         trace?: never;
     };
     "/api/SentenceTranslation": {
@@ -7528,10 +8346,145 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/Words/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["TermsImportRequest"];
+                    "text/json": components["schemas"]["TermsImportRequest"];
+                    "application/*+json": components["schemas"]["TermsImportRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["TermsImportSummary"];
+                        "application/json": components["schemas"]["TermsImportSummary"];
+                        "text/json": components["schemas"]["TermsImportSummary"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Words/import/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["TermsImportRequest"];
+                    "text/json": components["schemas"]["TermsImportRequest"];
+                    "application/*+json": components["schemas"]["TermsImportRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["TermsImportSummary"];
+                        "application/json": components["schemas"]["TermsImportSummary"];
+                        "text/json": components["schemas"]["TermsImportSummary"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AccountBootstrapRequest: {
+            token?: string | null;
+            email?: string | null;
+        };
+        AccountChangeEmailRequest: {
+            email?: string | null;
+            currentPassword?: string | null;
+        };
+        AccountControls: {
+            issuanceEnabled?: boolean;
+            redemptionEnabled?: boolean;
+            learnerAccessEnabled?: boolean;
+        };
+        AccountEmailRequest: {
+            email?: string | null;
+        };
+        AccountGrantPasswordRequest: {
+            token?: string | null;
+            password?: string | null;
+        };
+        AccountGrantPreview: {
+            email?: string | null;
+        };
+        AccountGrantPreviewRequest: {
+            purpose?: string | null;
+            token?: string | null;
+        };
+        AccountGrantRequest: {
+            token?: string | null;
+        };
+        AccountStatus: {
+            accountMode?: string | null;
+            setupState?: string | null;
+            needsSetup?: boolean;
+            isAuthenticated?: boolean;
+            /** Format: uuid */
+            userId?: string | null;
+            displayName?: string | null;
+            capabilities?: string[] | null;
+            /** Format: uuid */
+            sessionContext?: string | null;
+            /** Format: date-time */
+            idleExpiresAt?: string | null;
+            /** Format: date-time */
+            absoluteExpiresAt?: string | null;
+            /** Format: uuid */
+            installationId?: string | null;
+            email?: string | null;
+        };
         AccuracyTrendDto: {
             date?: string | null;
             /** Format: int32 */
@@ -7906,6 +8859,10 @@ export interface components {
             deadline?: string | null;
             title?: string | null;
         };
+        CreateProfileRequest: {
+            displayName?: string | null;
+            password?: string | null;
+        };
         CreateTextDto: {
             title: string;
             content: string;
@@ -8191,6 +9148,13 @@ export interface components {
         ImportNewsEntriesDto: {
             keys?: string[] | null;
         };
+        ImportTerm: {
+            term?: string | null;
+            translation?: string | null;
+            /** Format: int32 */
+            status?: number | null;
+            language?: string | null;
+        };
         ImportedTextBookmarks: {
             /** Format: int32 */
             textId?: number;
@@ -8285,6 +9249,21 @@ export interface components {
             /** Format: int32 */
             bandProgressPercent?: number;
             isCefrApproximate?: boolean;
+        };
+        LearnerAccount: {
+            /** Format: uuid */
+            id?: string;
+            displayName?: string | null;
+            email?: string | null;
+            enabled?: boolean;
+        };
+        LearnerInvitation: {
+            /** Format: uuid */
+            id?: string;
+            email?: string | null;
+            /** Format: date-time */
+            expiresAt?: string;
+            state?: string | null;
         };
         LeechCardDto: {
             /** Format: int32 */
@@ -8484,6 +9463,7 @@ export interface components {
         LoginRequest: {
             password?: string | null;
             recoveryToken?: string | null;
+            email?: string | null;
         };
         MoveItemsDto: {
             textIds?: number[] | null;
@@ -8693,6 +9673,12 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        ProfileSummary: {
+            /** Format: uuid */
+            id?: string;
+            displayName?: string | null;
+            isLocked?: boolean;
+        };
         ReSplitRequestDto: {
             splitMethod: string;
             /** Format: int32 */
@@ -8747,6 +9733,9 @@ export interface components {
             audioDurationSeconds?: number | null;
             nextLesson?: components["schemas"]["RecentTextDto"];
         };
+        RenameProfileRequest: {
+            displayName?: string | null;
+        };
         ReorderItemDto: {
             /** Format: int32 */
             id?: number;
@@ -8773,6 +9762,11 @@ export interface components {
             date?: string | null;
             /** Format: int32 */
             count?: number;
+        };
+        SelectProfileRequest: {
+            /** Format: uuid */
+            profileId?: string;
+            password?: string | null;
         };
         SelectionTranslationRequest: {
             selectedText?: string | null;
@@ -10084,6 +11078,9 @@ export interface components {
         Tag: {
             /** Format: int32 */
             tagId?: number;
+            /** Format: uuid */
+            userId?: string;
+            normalizedName: string;
             name: string;
             bookTags?: components["schemas"]["BookTag"][] | null;
         };
@@ -10102,6 +11099,33 @@ export interface components {
             /** Format: int32 */
             textId?: number | null;
             textTitle?: string | null;
+        };
+        TermsImportRequest: {
+            /** Format: uuid */
+            operationId?: string;
+            /** Format: int32 */
+            languageId?: number;
+            rows?: components["schemas"]["ImportTerm"][] | null;
+            updateDefinitions?: boolean;
+            updateLevels?: boolean;
+            preview?: string | null;
+        };
+        TermsImportSummary: {
+            preview?: string | null;
+            /** Format: int32 */
+            added?: number;
+            /** Format: int32 */
+            updated?: number;
+            /** Format: int32 */
+            skipped?: number;
+            /** Format: int32 */
+            definitions?: number;
+            /** Format: int32 */
+            levels?: number;
+            /** Format: int32 */
+            newCards?: number;
+            /** Format: int32 */
+            changedCards?: number;
         };
         Text: {
             /** Format: int32 */

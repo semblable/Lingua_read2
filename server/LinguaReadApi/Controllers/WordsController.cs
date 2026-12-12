@@ -23,7 +23,7 @@ namespace LinguaReadApi.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
-    public class WordsController : ControllerBase
+    public partial class WordsController : ControllerBase
     {
         private readonly AppDbContext _context;
         private readonly ILogger<WordsController> _logger;

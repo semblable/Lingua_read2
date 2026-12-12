@@ -1,3 +1,4 @@
+import { isMultiUser } from '../../utils/accountSession';
 import React from 'react';
 import { Button, Card, Col, Container, Row } from 'react-bootstrap';
 import { LinkContainer } from 'react-router-bootstrap';
@@ -63,10 +64,10 @@ const OnboardingHome: React.FC<OnboardingHomeProps> = ({ username }) => {
         </Col>
         <Col xs={12} md={4}>
           <OnboardingStep
-            title="Configure languages"
-            body="Pick the languages you study and set translation preferences."
+            title={isMultiUser() ? "Choose your study language" : "Configure languages"}
+            body={isMultiUser() ? "Select an existing language preset to get started." : "Pick the languages you study and set translation preferences."}
             cta="Languages"
-            to="/settings/languages"
+            to={isMultiUser() ? "/settings" : "/settings/languages"}
             variant="outline-primary"
           />
         </Col>

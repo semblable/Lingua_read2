@@ -1,3 +1,5 @@
+import { isMultiUser } from '../utils/accountSession';
+import { StudyImage } from '../components/StudyImage';
 import React, { useState, useEffect, useCallback, useMemo, useContext, useRef } from 'react'; // Add useCallback, useMemo
 import { Container, Card, Button, Alert, Spinner, ListGroup, Badge, ProgressBar, Modal, Form, Dropdown } from 'react-bootstrap'; // Add Form
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
@@ -193,7 +195,7 @@ const BookDetail = () => {
   const settingsLoaded = Boolean(settingsContext && !settingsContext.loadingSettings);
   const hardcoverConfiguredInSettings = !settingsLoaded
     || (Boolean(settingsContext.settings?.hasHardcoverApiToken) && Boolean(settingsContext.settings?.hardcoverSyncEnabled));
-  const isLinkedToHardcover = Boolean(book?.hardcoverBookId);
+  const isLinkedToHardcover = !isMultiUser() && Boolean(book?.hardcoverBookId);
   const isRereading = !!book?.rereadStartedAt && !book?.isFinished;
   const canRateOnHardcover = isLinkedToHardcover && hardcoverConfiguredInSettings;
 
@@ -812,7 +814,7 @@ const BookDetail = () => {
         <div className="d-flex gap-4 flex-wrap align-items-start">
           {book.coverImagePath && (
             <Card className="shadow-sm" style={{ width: 'min(220px, 100%)', flexShrink: 0 }}>
-              <Card.Img src={normalizeCoverUrl(book.coverImagePath) ?? undefined} alt={`${book.title} cover`} />
+              <StudyImage className="card-img" src={normalizeCoverUrl(book.coverImagePath) ?? undefined} alt={`${book.title} cover`} />
             </Card>
           )}
           <div>
@@ -900,7 +902,7 @@ const BookDetail = () => {
         </div>
       </div>
 
-      <Card className="shadow-sm mb-4">
+      {!isMultiUser() && <Card className="shadow-sm mb-4">
         <Card.Header as="h5">Hardcover</Card.Header>
         <Card.Body>
           {hardcoverMessage && <Alert variant={hardcoverMessage.type}>{hardcoverMessage.text}</Alert>}
@@ -974,7 +976,7 @@ const BookDetail = () => {
             {hardcoverLoading && <Spinner animation="border" size="sm" />}
           </div>
         </Card.Body>
-      </Card>
+      </Card>}
 
       <Card className="shadow-sm mb-4">
         <Card.Header as="h5" className="d-flex flex-wrap align-items-center justify-content-between gap-2">
@@ -1045,7 +1047,7 @@ const BookDetail = () => {
       </Card>
 
       {/* Audiobook Upload Section */}
-      <Card className="shadow-sm mb-4">
+      {!isMultiUser() && <Card className="shadow-sm mb-4">
         <Card.Header as="h5">Audiobook</Card.Header>
         <Card.Body>
           {uploadError && <Alert variant="danger">{uploadError}</Alert>}
@@ -1087,7 +1089,7 @@ const BookDetail = () => {
 
           {/* Offline audio downloads are paused until caching is fixed. */}
         </Card.Body>
-      </Card>
+      </Card>}
 
       {/* Removed Audiobook Player integration */}
 

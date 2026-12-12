@@ -169,7 +169,7 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: process.env.VITE_DEV_API_TARGET || 'http://localhost:5000',
-        changeOrigin: true,
+        changeOrigin: false,
         // Preserve the real caller so native password-free mode can reject a
         // remote client even if this dev server is explicitly exposed with --host.
         xfwd: true,
@@ -177,7 +177,7 @@ export default defineConfig({
       // Uploaded media (EPUB images, news photos, audio, covers), which nginx sends to the API too.
       '^/(audio_lessons|audiobooks|epub_assets|hardcover-covers)/': {
         target: process.env.VITE_DEV_API_TARGET || 'http://localhost:5000',
-        changeOrigin: true,
+        changeOrigin: false,
         xfwd: true,
       },
     },

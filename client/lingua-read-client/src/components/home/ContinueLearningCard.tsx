@@ -1,3 +1,4 @@
+import { StudyImage } from '../StudyImage';
 import React, { useEffect, useState } from 'react';
 import { Button, Card, ProgressBar, Spinner } from 'react-bootstrap';
 import { LinkContainer } from 'react-router-bootstrap';
@@ -68,7 +69,7 @@ const ContinueLearningCard: React.FC<ContinueLearningCardProps> = ({ text, isNex
         <div className="home-current-text">
           <div className={`home-cover ${text.isAudioLesson ? 'home-cover-audio' : ''}`} aria-hidden="true">
             {text.coverImagePath && failedCover !== text.coverImagePath ? (
-              <img src={normalizeMediaUrl(text.coverImagePath) ?? undefined} alt="" onError={() => setFailedCover(text.coverImagePath ?? null)} />
+              <StudyImage src={normalizeMediaUrl(text.coverImagePath) ?? undefined} alt="" onError={() => setFailedCover(text.coverImagePath ?? null)} />
             ) : (
               <><i className={`bi bi-${text.isAudioLesson ? 'headphones' : 'book'}`} /><span>{text.languageName || 'LinguaRead'}</span><div className="home-cover-lines"><b /><b /><b /><b /><b /></div></>
             )}

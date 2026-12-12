@@ -27,9 +27,20 @@ using System.Net;
 // using Microsoft.AspNetCore.Identity.EntityFrameworkCore; // This namespace is not needed directly here
 
 // --- Load .env file ---
-Env.Load(); // <-- Load environment variables from .env file
+if (!string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"), "Testing", StringComparison.OrdinalIgnoreCase))
+    Env.Load();
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(args.FirstOrDefault() == "host" ? [] : args);
+var accountRuntime = new AccountRuntime();
+builder.Services.AddSingleton(accountRuntime);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<AccountThrottles>();
+builder.Services.AddScoped<AccountSessions>();
+builder.Services.AddScoped<AccountLifecycle>();
+builder.Services.AddScoped<OnlineAccounts>();
+builder.Services.AddSingleton<IAccountMail, SmtpAccountMail>();
+builder.Services.AddSingleton<RecoveryMailQueue>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RecoveryMailQueue>());
 
 // --- Add Kestrel Configuration ---
 builder.WebHost.ConfigureKestrel(serverOptions =>
@@ -73,7 +84,8 @@ if (!builder.Environment.IsEnvironment("Testing"))
 }
 
 // Add services to the container.
-builder.Services.AddControllers();
+builder.Services.AddSingleton<StudyImportSlots>();
+builder.Services.AddControllers(options => options.Filters.Add<StudyImportFilter>());
 
 // --- Response compression ---
 // The reader payload (GET /api/texts/{id}: full content + every distinct word with
@@ -114,7 +126,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
         });
 
     // Sensitive EF Core logging should be Development-only.
-    if (builder.Environment.IsDevelopment())
+    if (builder.Environment.IsDevelopment() && AccountMode.Requested(builder.Configuration) is (null or AccountMode.Legacy))
     {
         options.EnableSensitiveDataLogging();
     }
@@ -226,7 +238,7 @@ builder.Services.AddScoped<DiscordReportService>();
 builder.Services.Configure<ExternalWritesOptions>(builder.Configuration.GetSection(ExternalWritesOptions.SectionName));
 if (IsDiscordReportsEnabled(builder.Configuration))
 {
-    builder.Services.AddHostedService<WeeklyDiscordReportHostedService>();
+    AddLegacyWorker<WeeklyDiscordReportHostedService>();
 }
 
 // Register word-level translation providers (DeepL default; Wiktionary, Azure Translator, and
@@ -263,16 +275,17 @@ builder.Services.AddHostedService<WordLinkingBackgroundService>();
 builder.Services.AddSingleton<MigrationSignal>();
 // One-shot migration service: re-links any text below the current
 // tokenizer version on startup (idempotent across restarts).
-builder.Services.AddHostedService<WordLinkingMigrationService>();
+AddLegacyWorker<WordLinkingMigrationService>();
 // One-shot move of SM-2-era SRS cards onto FSRS (idempotent across restarts).
-builder.Services.AddHostedService<LinguaReadApi.Services.Srs.SrsFsrsBackfillService>();
+AddLegacyWorker<LinguaReadApi.Services.Srs.SrsFsrsBackfillService>();
 builder.Services.AddScoped<LinguaReadApi.Services.Srs.SrsAnalyticsService>();
 // Nightly recompute of cached word stats (TotalWords/KnownWords/...)
 // on Books and Texts. Drives the "% unknown" indicators in the UI.
 // Registered as both a singleton (so an admin endpoint can trigger
 // it on demand) and a hosted service (so the daily timer ticks).
 builder.Services.AddSingleton<StatsRecomputeService>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<StatsRecomputeService>());
+builder.Services.AddSingleton<IHostedService>(sp => accountRuntime.IsNewMode
+    ? new DisabledHostedService() : sp.GetRequiredService<StatsRecomputeService>());
 
 // News feeds: RSS/Atom articles imported as texts in the background. The fetcher's handler only
 // connects to public addresses, since feed and article URLs come from users and feeds.
@@ -282,7 +295,7 @@ builder.Services.AddHttpClient<LinguaReadApi.Services.News.NewsFetcher>(LinguaRe
     .ConfigurePrimaryHttpMessageHandler(LinguaReadApi.Services.News.PublicAddressGuard.CreateHandler);
 builder.Services.AddSingleton<LinguaReadApi.Services.News.NewsFeedLocks>();
 builder.Services.AddScoped<LinguaReadApi.Services.News.NewsFeedImporter>();
-builder.Services.AddHostedService<LinguaReadApi.Services.News.NewsFeedBackgroundService>();
+AddLegacyWorker<LinguaReadApi.Services.News.NewsFeedBackgroundService>();
 
 // Register Language Service (New)
 builder.Services.AddScoped<ILanguageService, LanguageService>();
@@ -293,7 +306,7 @@ builder.Services.AddSingleton<HardcoverSyncChannel>();
 builder.Services.AddSingleton<HardcoverOperationLock>();
 if (!builder.Environment.IsEnvironment("Testing"))
 {
-    builder.Services.AddHostedService<HardcoverSyncBackgroundService>();
+    AddLegacyWorker<HardcoverSyncBackgroundService>();
 }
 builder.Services.AddScoped<IHardcoverService, HardcoverService>();
 builder.Services.AddScoped<ChapterDetectionService>();
@@ -304,12 +317,14 @@ builder.Services.AddScoped<ChapterDetectionService>();
 // overrides. JWT options stay lazy and are never initialized in local mode.
 builder.Services.AddOptions<AuthenticationOptions>().Configure<IConfiguration>((options, configuration) =>
 {
-    var scheme = LocalMode.IsEnabled(configuration) ? LocalMode.Scheme : JwtBearerDefaults.AuthenticationScheme;
+    var scheme = accountRuntime.IsNewMode ? AccountSessions.Scheme :
+        LocalMode.IsEnabled(configuration) ? LocalMode.Scheme : JwtBearerDefaults.AuthenticationScheme;
     options.DefaultAuthenticateScheme = scheme;
     options.DefaultChallengeScheme = scheme;
 });
 builder.Services.AddAuthentication()
 .AddScheme<AuthenticationSchemeOptions, LocalOwnerAuthenticationHandler>(LocalMode.Scheme, _ => { })
+.AddScheme<AuthenticationSchemeOptions, AccountSessionAuthenticationHandler>(AccountSessions.Scheme, _ => { })
 .AddJwtBearer(options =>
 {
     options.RequireHttpsMetadata = false;
@@ -361,7 +376,10 @@ builder.Services.AddSingleton<IAuthorizationHandler, AdminOnlyHandler>();
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(AdminOnlyRequirement.PolicyName, policy => policy
         .RequireAuthenticatedUser()
-        .AddRequirements(new AdminOnlyRequirement()));
+        .AddRequirements(new AdminOnlyRequirement()))
+    .AddPolicy(AdminOnlyRequirement.PresetPolicyName, policy => policy
+        .RequireAuthenticatedUser()
+        .AddRequirements(new AdminOnlyRequirement(allowsOnlineOperator: true)));
 
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
@@ -407,14 +425,6 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// Check after the host is built so test-host configuration overrides apply too.
-if (!app.Environment.IsEnvironment("Testing") && !LocalMode.IsEnabled(app.Configuration))
-    JwtKeyValidation.Validate(app.Configuration["Jwt:Key"]);
-
-// A malformed recovery code only disables lockout recovery, so warn rather than refuse to start.
-if (!LocalMode.IsEnabled(app.Configuration) && RecoveryToken.IsMisconfigured(app.Configuration))
-    app.Logger.LogWarning("Auth:RecoveryToken (LINGUAREAD_RECOVERY_TOKEN) is set but is not 64 hex characters; owner lockout recovery is disabled.");
-
 // Static hook (not DI) because the EF value converter lives in the cached model,
 // which outlives any single scoped context.
 var secretProtectorLogger = app.Services
@@ -433,9 +443,6 @@ app.Lifetime.ApplicationStopped.Register(() =>
     }
 });
 
-app.UseMiddleware<LocalModeBoundaryMiddleware>();
-app.UseForwardedHeaders(ProxyTrust.CreateOptions(app.Configuration));
-
 // Before anything that writes a response body (API JSON and static files alike).
 app.UseResponseCompression();
 
@@ -449,6 +456,11 @@ app.Use(async (context, next) =>
     catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
     {
         // Client disconnected; do not log as an unhandled error or attempt a 500 response.
+    }
+    catch (AccountOperationException ex) when (!context.Response.HasStarted)
+    {
+        context.Response.StatusCode = ex.Failure.Status;
+        await context.Response.WriteAsJsonAsync(new { ex.Failure.Code, ex.Failure.Message });
     }
     catch (Exception ex)
     {
@@ -469,71 +481,61 @@ app.Use(async (context, next) =>
 });
 // --- End early exception logging middleware ---
 
-// Apply Migrations and Seed the database
-if (!app.Environment.IsEnvironment("Testing"))
+if (args.FirstOrDefault() == "host")
 {
-    using (var scope = app.Services.CreateScope())
-    {
-        var services = scope.ServiceProvider;
-        var logger = services.GetRequiredService<ILogger<Program>>(); // Get logger instance
-
-        // --- Apply Migrations ---
-        try
-        {
-            logger.LogInformation("Attempting to apply database migrations...");
-            var dbContext = services.GetRequiredService<AppDbContext>();
-            
-            // Increase timeout for migrations - merging large word sets can take several minutes
-            dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
-            
-            dbContext.Database.Migrate();
-            logger.LogInformation("Database migrations applied successfully (or were already up-to-date).");
-        }
-        catch (Exception ex)
-        {
-            // Log the migration error AND stop the application if it fails.
-            logger.LogError(ex, "An error occurred during database migration or table recovery. Halting application startup.");
-            throw; // Re-throw the exception to stop the application
-        }
-
-        // --- Seed Custom Data (Languages, Default User) ---
-        try
-        {
-            logger.LogInformation("Attempting to run DbInitializer...");
-            DbInitializer.Initialize(services); // Run custom seeding logic
-            logger.LogInformation("DbInitializer completed.");
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "An error occurred while running DbInitializer. Halting application startup.");
-            throw;
-        }
-
-        // --- Encrypt UserSettings secrets left as plaintext at rest ---
-        // The EncryptUserSettingsSecrets migration only widened the secret columns; it did not
-        // rewrite existing values, and the transparent "encrypt on next save" only fires when a
-        // secret's value actually changes. Without this pass, secrets stored before encryption was
-        // introduced stay in cleartext. Idempotent and best-effort: a failure here must not stop
-        // the app from starting (the columns still read correctly via the plaintext fallback).
-        try
-        {
-            var dataProtectionProvider = services.GetService<IDataProtectionProvider>();
-            if (dataProtectionProvider != null)
-            {
-                var dbOptions = services.GetRequiredService<DbContextOptions<AppDbContext>>();
-                await UserSettingsSecretsReencryptor.EncryptLegacyPlaintextAsync(
-                    dbOptions, dataProtectionProvider, logger);
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Failed to encrypt legacy plaintext user-settings secrets; continuing startup.");
-        }
-    }
+    using var scope = app.Services.CreateScope();
+    await HostAccounts.RunAsync(scope.ServiceProvider, app.Configuration, app.Environment.ContentRootPath, args[1..]);
+    return;
 }
 
+// Synthetic in-memory endpoint fixtures and the Swagger exporter have no
+// PostgreSQL installation. A normally launched API always checks its database,
+// including when an operator configures a Testing environment.
+var serverAssembly = app.Services.GetRequiredService<Microsoft.AspNetCore.Hosting.Server.IServer>()
+    .GetType().Assembly.GetName().Name;
+var entryAssembly = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name;
+var toolingHost = app.Environment.IsEnvironment("Testing") &&
+    (serverAssembly == "Microsoft.AspNetCore.TestHost" || entryAssembly == "Swashbuckle.AspNetCore.Cli" ||
+        entryAssembly == "dotnet-swagger");
+if (!toolingHost || app.Configuration.GetValue<bool>("Auth:VerifyStartupInTesting"))
+{
+    using var scope = app.Services.CreateScope();
+    await InstallationStartup.StartAsync(scope.ServiceProvider, app.Configuration, accountRuntime,
+        app.Environment.ContentRootPath);
+
+    // Rewrite existing plaintext secrets using the independent Data Protection keys.
+    try
+    {
+        var protector = scope.ServiceProvider.GetService<IDataProtectionProvider>();
+        if (protector != null)
+        {
+            var dbOptions = scope.ServiceProvider.GetRequiredService<DbContextOptions<AppDbContext>>();
+            await UserSettingsSecretsReencryptor.EncryptLegacyPlaintextAsync(dbOptions, protector, app.Logger);
+        }
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogError(ex, "Failed to encrypt legacy plaintext user-settings secrets; continuing startup.");
+    }
+}
+else if (AccountMode.Requested(app.Configuration) is AccountMode.SharedLocal or AccountMode.Online)
+{
+    accountRuntime.Configure(AccountMode.Requested(app.Configuration)!, app.Configuration,
+        app.Configuration.GetValue<Guid>("Auth:TestInstallationId"),
+        InstallationStartup.ResolveSigningKey(app.Configuration, null, AccountMode.SharedLocal));
+}
+
+if (!accountRuntime.IsNewMode && !LocalMode.IsEnabled(app.Configuration) && RecoveryToken.IsMisconfigured(app.Configuration))
+    app.Logger.LogWarning("Auth:RecoveryToken (LINGUAREAD_RECOVERY_TOKEN) has an invalid format. Owner lockout recovery is disabled.");
+
+app.UseMiddleware<LocalModeBoundaryMiddleware>();
+app.UseMiddleware<AccountProxyBoundary>();
+if (!accountRuntime.IsNewMode || accountRuntime.UseTrustedProxy)
+    app.UseForwardedHeaders(ProxyTrust.CreateOptions(app.Configuration));
+app.UseMiddleware<AccountRequestBoundary>();
+
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() && !accountRuntime.IsNewMode)
 {
     app.UseSwagger();
     app.UseSwaggerUI(c =>
@@ -544,13 +546,14 @@ if (app.Environment.IsDevelopment())
 
 // IMPORTANT: Order matters for middleware
 // Apply CORS policy *very* early, before routing
-app.UseCors("AllowClientApp");
+if (!accountRuntime.IsNewMode) app.UseCors("AllowClientApp");
 
 app.UseRouting();
 
 // Authentication runs before the static-file middlewares so the gate below can
 // see context.User for requests to uploaded content.
 app.UseAuthentication();
+app.UseMiddleware<AccountEndpointGate>();
 
 static bool TryMatchSinglePositiveIntSuffix(string normalizedPath, string prefix)
 {
@@ -786,6 +789,15 @@ static async Task<bool> CallerOwnsProtectedContentAsync(HttpContext context)
         return await db.Books.AnyAsync(b => b.BookId == bookId && b.UserId == userId);
     }
 
+    if (matchedPrefix == "epub_assets" &&
+        context.RequestServices.GetRequiredService<AccountRuntime>().IsNewMode)
+    {
+        if (segments.Length < 3 || !int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out bookId))
+            return false;
+        var db = context.RequestServices.GetRequiredService<AppDbContext>();
+        return await db.Books.AnyAsync(b => b.BookId == bookId && b.UserId == userId);
+    }
+
     return true;
 
     static bool HasUnsafePathCharactersOrDotSegments(string value)
@@ -823,7 +835,7 @@ app.Use(async (context, next) =>
         }
         if (!await CallerOwnsProtectedContentAsync(context))
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            context.Response.StatusCode = accountRuntime.IsNewMode ? StatusCodes.Status404NotFound : StatusCodes.Status403Forbidden;
             return;
         }
     }
@@ -860,7 +872,7 @@ app.UseAuthorization();
 // on mutating requests prevents CSRF when using SameSite=Lax cookies.
 app.Use(async (context, next) =>
 {
-    if (context.Request.Cookies.ContainsKey(".LinguaRead.Auth") &&
+    if (!accountRuntime.IsNewMode && context.Request.Cookies.ContainsKey(".LinguaRead.Auth") &&
         !HttpMethods.IsGet(context.Request.Method) &&
         !HttpMethods.IsHead(context.Request.Method) &&
         !HttpMethods.IsOptions(context.Request.Method))
@@ -883,6 +895,7 @@ var uploadAuthorization = app.MapGroup("/api/internal/upload")
     .ExcludeFromDescription()
     .RequireAuthorization();
 uploadAuthorization.MapPost("/session", () => Results.NoContent());
+uploadAuthorization.MapPost("/audio", () => Results.NoContent());
 uploadAuthorization.MapPost("/admin", () => Results.NoContent())
     .RequireAuthorization(AdminOnlyRequirement.PolicyName);
 
@@ -894,7 +907,7 @@ uploadAuthorization.MapPost("/admin", () => Results.NoContent())
 try
 {
     app.Urls.Clear();
-    app.Urls.Add(LocalMode.ListenUrl(app.Configuration));
+    app.Urls.Add(accountRuntime.IsNewMode ? AccountListenUrl(accountRuntime) : LocalMode.ListenUrl(app.Configuration));
 }
 catch (InvalidOperationException)
 {
@@ -902,5 +915,24 @@ catch (InvalidOperationException)
 }
 
 app.Run();
+
+void AddLegacyWorker<T>() where T : class, IHostedService
+{
+    builder.Services.AddSingleton<IHostedService>(sp => accountRuntime.IsNewMode
+        ? new DisabledHostedService() : ActivatorUtilities.CreateInstance<T>(sp));
+}
+
+static string AccountListenUrl(AccountRuntime runtime)
+{
+    if (runtime.UseTrustedProxy) return "http://0.0.0.0:5000";
+    var host = runtime.Mode == AccountMode.SharedLocal ? "127.0.0.1" : "0.0.0.0";
+    return $"{runtime.PublicOrigin!.Scheme}://{host}:{runtime.PublicOrigin.Port}";
+}
+
+internal sealed class DisabledHostedService : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
 
 public partial class Program { }

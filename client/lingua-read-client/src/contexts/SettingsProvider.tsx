@@ -1,3 +1,4 @@
+import { privateStorage } from '../utils/accountSession';
 import React, { useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { getUserSettings } from '../utils/api';
 import { applyReaderStatusMarkers, persistTheme, watchTheme } from '../utils/theme';
@@ -60,7 +61,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, lo
   // old value on reload.
   useEffect(() => {
     try {
-      localStorage.setItem('cachedSettings', JSON.stringify(settings));
+      privateStorage.setItem('cachedSettings', JSON.stringify(settings));
     } catch {
       // Storage full or blocked: the server copy still loads.
     }

@@ -26,3 +26,13 @@ screenshots in `test-results/app-smoke/`; the report is `playwright-app-report/`
 The runner prints the isolated stack's last logs before cleanup on failure.
 
 Device-specific background playback and provider integrations require separate checks.
+
+## Shared profiles
+
+Set `LINGUA_VERIFY_MODE=shared-local` before running `npm run test:app` to
+apply the isolated profile overlay. This variant uses localhost, two synthetic
+readers and the bundled `plaza.epub` fixture (a short Spanish passage and
+a solid-color illustration). It checks TXT and EPUB uploads, authenticated
+image loads, vocabulary preview and import, saved settings and sentences,
+independent reviews, stale tabs and cross-profile denial. Unset the variable
+to return to the single-owner test.

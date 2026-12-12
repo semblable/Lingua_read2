@@ -2,6 +2,7 @@ services:
   api:
     # Never inherit password-free local mode from a copied workstation .env.
     environment:
+      Auth__Exposure: network
       Auth__LocalMode: "false"
       Auth__LocalProxy: "false"
     # memswap_limit is memory + swap, so matching the memory limit means no swap: on a host

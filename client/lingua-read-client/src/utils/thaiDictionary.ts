@@ -1,3 +1,4 @@
+import { accountHeaders } from './accountSession';
 import { API_URL } from './api/client';
 import { THAI_DICTIONARY_SHA256 } from './thaiSegmenter';
 import { initializeThaiSegmentation } from './thaiRuntime';
@@ -28,7 +29,7 @@ export const ensureThaiSegmentation = (): Promise<void> => {
       try { initializeThaiSegmentation(await validatedText(cached)); return; }
       catch { try { await cache?.delete(url); } catch { cache = null; } }
     }
-    const response = await fetch(url, { credentials: 'include' });
+    const response = await fetch(url, { credentials: 'include', headers: accountHeaders() });
     const dictionary = await validatedText(response.clone());
     initializeThaiSegmentation(dictionary);
     try { await cache?.put(url, response); } catch { /* Storage quota must not block online reading. */ }

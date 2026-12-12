@@ -1,3 +1,6 @@
+import { accountSession, can, isMultiUser, privateStorage } from './utils/accountSession';
+import { AccountGate, AccountPreferences, SessionGuard } from './components/Accounts';
+import { hasGrant } from './utils/accountLinks';
 import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, readOfflineAccount, safeLocalStorageSetItem } from './utils/storage';
 import { loginReturnPath } from './utils/helpers';
 import React, { useContext, useEffect, useRef, Suspense, lazy } from 'react';
@@ -63,7 +66,7 @@ const AuthenticatedApp = () => {
 
   // Bookmarks used to live only in this browser; upload them once so they sync.
   useEffect(() => {
-    if (isAuthenticated && !offlineAccess) void migrateLegacyBookmarks();
+    if (isAuthenticated && !isMultiUser() && !offlineAccess) void migrateLegacyBookmarks();
   }, [isAuthenticated, offlineAccess]);
 
   // Apply line spacing from settings
@@ -72,14 +75,14 @@ const AuthenticatedApp = () => {
       document.body.style.setProperty('--reading-line-height', String(settingsContext.settings.lineSpacing));
       safeLocalStorageSetItem('lineSpacing', String(settingsContext.settings.lineSpacing));
     } else {
-      const savedLineSpacing = localStorage.getItem('lineSpacing') || '1.5';
+      const savedLineSpacing = privateStorage.getItem('lineSpacing') || '1.5';
       document.body.style.setProperty('--reading-line-height', savedLineSpacing);
     }
   }, [settingsContext]);
 
   // Load initial line spacing from localStorage on mount
   useEffect(() => {
-    const initialLineSpacing = localStorage.getItem('lineSpacing') || '1.5';
+    const initialLineSpacing = privateStorage.getItem('lineSpacing') || '1.5';
     document.body.style.setProperty('--reading-line-height', initialLineSpacing);
   }, []);
 
@@ -89,23 +92,23 @@ const AuthenticatedApp = () => {
       document.body.style.setProperty('--reader-paragraph-spacing', settingsContext.settings.paragraphSpacing + 'em');
       safeLocalStorageSetItem('paragraphSpacing', String(settingsContext.settings.paragraphSpacing));
     } else {
-      const saved = localStorage.getItem('paragraphSpacing') || '1.0';
+      const saved = privateStorage.getItem('paragraphSpacing') || '1.0';
       document.body.style.setProperty('--reader-paragraph-spacing', saved + 'em');
     }
   }, [settingsContext]);
 
   // Load initial paragraph spacing from localStorage on mount
   useEffect(() => {
-    const initial = localStorage.getItem('paragraphSpacing') || '1.0';
+    const initial = privateStorage.getItem('paragraphSpacing') || '1.0';
     document.body.style.setProperty('--reader-paragraph-spacing', initial + 'em');
   }, []);
 
   return (
     <div className="App">
       <Navigation />
-      <div className="app-offline-indicator" ref={offlineIndicatorRef}>
+      {!isMultiUser() && <div className="app-offline-indicator" ref={offlineIndicatorRef}>
         <OfflineIndicator handlers={productionSyncHandlers} verifySession={verifySyncSession} />
-      </div>
+      </div>}
       <div className="app-route-content">
         <ErrorBoundary key={location.pathname}>
           <Suspense fallback={<Loading />}>
@@ -115,8 +118,8 @@ const AuthenticatedApp = () => {
               <Route path="/login" element={<Navigate to={loginReturnPath(location.search)} replace />} />
 
               <Route element={<ProtectedRoute isAuthenticated={isAuthenticated} isLoading={isLoading} />}>
-                <Route path="/downloads" element={<Downloads />} />
-                <Route path="/downloads/:textId" element={<Downloads />} />
+                {!isMultiUser() && <Route path="/downloads" element={<Downloads />} />}
+                {!isMultiUser() && <Route path="/downloads/:textId" element={<Downloads />} />}
                 <Route path="/library" element={<Library />} />
                 <Route path="/library/:folderId" element={<Library />} />
 
@@ -128,20 +131,20 @@ const AuthenticatedApp = () => {
                 <Route path="/texts" element={<Navigate to="/library" replace />} />
                 <Route path="/texts/create" element={<TextCreate />} />
                 <Route path="/texts/:textId" element={<TextDisplay />} />
-                <Route path="/texts/create-audio" element={<CreateAudioLesson />} />
-                <Route path="/texts/create-batch-audio" element={<BatchAudioCreate />} />
+                {!isMultiUser() && <Route path="/texts/create-audio" element={<CreateAudioLesson />} />}
+                {!isMultiUser() && <Route path="/texts/create-batch-audio" element={<BatchAudioCreate />} />}
 
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/goals" element={<Goals />} />
                 <Route path="/statistics" element={<Statistics />} />
                 <Route path="/terms" element={<TermsPage />} />
                 <Route path="/srs" element={<SrsReview />} />
-                <Route path="/srs/decks" element={<SrsDecks />} />
-                <Route path="/srs/decks/:languageId" element={<SrsDeckBrowser />} />
-                <Route path="/srs/story" element={<SrsStoryReview />} />
+                {!isMultiUser() && <Route path="/srs/decks" element={<SrsDecks />} />}
+                {!isMultiUser() && <Route path="/srs/decks/:languageId" element={<SrsDeckBrowser />} />}
+                {!isMultiUser() && <Route path="/srs/story" element={<SrsStoryReview />} />}
 
-                <Route path="/settings" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />
-                <Route path="/settings/languages" element={<LanguagesPage />} />
+                <Route path="/settings" element={isMultiUser() ? <AccountPreferences /> : <UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />
+                <Route path="/settings/languages" element={!isMultiUser() || can("manage-presets") ? <LanguagesPage /> : <Navigate to="/" replace />} />
               </Route>
 
               <Route path="*" element={<Navigate to="/" />} />
@@ -155,13 +158,14 @@ const AuthenticatedApp = () => {
 
 // Top-level component: gates auth, wraps authenticated content with SettingsProvider
 function App() {
-  const { isAuthenticated, isLoading, needsSetup, offlineAccess, user, checkAuth } = useAuthStore();
+  const { statusError, isAuthenticated, isLoading, needsSetup, offlineAccess, user, checkAuth } = useAuthStore();
 
   useEffect(() => {
     checkAuth();
   }, [checkAuth]);
 
   useEffect(() => {
+    if (isLoading || isMultiUser()) return;
     const recheck = () => {
       const keepReader = /^\/texts\/\d+$/.test(window.location.pathname);
       void checkAuth({ background: true, keepReader });
@@ -197,7 +201,7 @@ function App() {
       window.removeEventListener('storage', handleStorage);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [checkAuth]);
+  }, [checkAuth, isLoading]);
 
   // Register the PWA service worker once on mount. Safe in tests — the
   // wrapper silently skips when the virtual module isn't available.
@@ -206,19 +210,22 @@ function App() {
   // itself; the page reloads only if it is from an older build (see
   // registerServiceWorker.ts) — no manual prompt needed.
   useEffect(() => {
-    void registerServiceWorker();
-  }, []);
+    if (!isLoading && !statusError && !isMultiUser()) void registerServiceWorker();
+  }, [isLoading, statusError]);
 
   // Apply theme early (even before auth) so login/setup pages respect saved theme
   useEffect(() => {
+    if (isLoading || statusError || isMultiUser()) return;
     applyReaderStatusMarkers(getInitialSettings().readerStatusMarkersEnabled);
     return watchTheme(readCachedTheme);
-  }, []);
+  }, [isLoading, statusError]);
 
   if (isLoading) {
     return <Loading />;
   }
 
+  if (statusError) return <AccountGate error={statusError} />;
+  if (accountSession() && (!isAuthenticated || (accountSession()?.accountMode === 'online' && hasGrant()))) return <AccountGate />;
   if (needsSetup) {
     return <Setup />;
   }
@@ -229,7 +236,7 @@ function App() {
 
   return (
     <SettingsProvider key={normalizeAuthUserId(user?.id)} loadRemote={!offlineAccess}>
-      <AuthenticatedApp />
+      {isMultiUser() ? <SessionGuard><AuthenticatedApp /></SessionGuard> : <AuthenticatedApp />}
     </SettingsProvider>
   );
 }

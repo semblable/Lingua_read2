@@ -1,0 +1,443 @@
+using System.Security.Cryptography;
+using System.Text;
+using LinguaReadApi.Data;
+using LinguaReadApi.Models;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
+using static LinguaReadApi.Authorization.AccountLifecycle;
+
+namespace LinguaReadApi.Authorization;
+
+public sealed record AccountGrantRequest(string Token);
+public sealed record AccountGrantPreviewRequest(string Purpose, string Token);
+public sealed record AccountGrantPreview(string Email);
+public sealed record AccountBootstrapRequest(string Token, string Email);
+public sealed record AccountGrantPasswordRequest(string Token, string Password);
+public sealed record AccountEmailRequest(string Email);
+public sealed record AccountChangeEmailRequest(string Email, string CurrentPassword);
+public sealed record AccountControls(bool IssuanceEnabled, bool RedemptionEnabled, bool LearnerAccessEnabled);
+public sealed record LearnerAccount(Guid Id, string DisplayName, string Email, bool Enabled);
+public sealed record LearnerInvitation(Guid Id, string Email, DateTimeOffset ExpiresAt, string State);
+
+public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runtime, AccountLifecycle accounts,
+    IPasswordHasher<User> hasher, IAccountMail mail, RecoveryMailQueue recoveryMail, TimeProvider clock)
+{
+    internal const string Bootstrap = "bootstrap";
+    internal const string RecoverOperator = "operator-recovery";
+    internal const string Invite = "invite";
+    internal const string VerifyEnrollment = "verify-enrollment";
+    internal const string ResetPassword = "password-reset";
+    internal const string VerifyAddress = "verify-address";
+
+    internal async Task BootstrapAsync(HttpContext context, AccountBootstrapRequest request)
+    {
+        accounts.Throttle(context, "bootstrap", null, 8, 8);
+        var address = AccountAddress.Require(request.Email);
+        var message = await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            var grant = await ReadGrantAsync(request.Token, installation, now, ct);
+            if (grant.TargetId != installation.Id ||
+                grant.Purpose != (installation.BootstrapClosed ? RecoverOperator : Bootstrap))
+                throw InvalidGrant();
+
+            var open = await db.AccountEnrollments.SingleOrDefaultAsync(x =>
+                x.Role == AccountAccess.Operator && x.ClosedAt == null, ct);
+            if (open != null)
+            {
+                if (open.ExpiresAt > now) throw Failure(409, "operator_pending", "Operator enrollment is already pending.");
+                await CloseEnrollmentAsync(db, open, now, ct);
+                await db.SaveChangesAsync(ct);
+            }
+            var operatorUserId = await db.AccountAccess.Where(x => x.Role == AccountAccess.Operator)
+                .Select(x => (Guid?)x.UserId).SingleOrDefaultAsync(ct);
+            var enrollment = await AddEnrollmentAsync(AccountAccess.Operator, address, operatorUserId, now, ct);
+            Consume(grant, now);
+            var token = MakeGrant(db, installation, VerifyEnrollment, enrollment.Id, enrollment.AddressKey,
+                VerificationExpiry(enrollment, now));
+            Audit(db, null, enrollment.Id, "start-operator-enrollment", now);
+            await db.SaveChangesAsync(ct);
+            return Link(address.Value, "Confirm your LinguaRead email address", "verify", token);
+        });
+        await DeliverAsync(message, context.RequestAborted);
+    }
+
+    internal async Task BeginInvitationAsync(HttpContext context, string token)
+    {
+        accounts.Throttle(context, "start-invitation", null, 10, 10);
+        var message = await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            CheckRedemption(installation);
+            var grant = await ReadGrantAsync(token, installation, now, ct, Invite);
+            var enrollment = await EnrollmentForGrantAsync(grant, now, ct);
+            Consume(grant, now);
+            var proof = MakeGrant(db, installation, VerifyEnrollment, enrollment.Id, enrollment.AddressKey,
+                VerificationExpiry(enrollment, now));
+            Audit(db, null, enrollment.Id, "start-learner-enrollment", now);
+            await db.SaveChangesAsync(ct);
+            return Link(enrollment.Address, "Confirm your LinguaRead email address", "verify", proof);
+        });
+        await DeliverAsync(message, context.RequestAborted);
+    }
+
+    internal async Task ResendAsync(HttpContext context, string token)
+    {
+        accounts.Throttle(context, "resend-verification", DigestOrNull(token), 8, 3);
+        var message = await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            // The verification link can prove which pending invitation to
+            // resend after its short deadline, up to the enrollment deadline.
+            var grant = await ReadGrantAsync(token, installation, now, ct, VerifyEnrollment, allowExpired: true);
+            var enrollment = await EnrollmentForGrantAsync(grant, now, ct);
+            if (enrollment.Role == AccountAccess.Learner) CheckRedemption(installation);
+            await RevokeGrantsAsync(db, enrollment.Id, now, ct, VerifyEnrollment);
+            var replacement = MakeGrant(db, installation, VerifyEnrollment, enrollment.Id, enrollment.AddressKey,
+                VerificationExpiry(enrollment, now));
+            Audit(db, null, enrollment.Id, "resend-verification", now);
+            await db.SaveChangesAsync(ct);
+            return Link(enrollment.Address, "Confirm your LinguaRead email address", "verify", replacement);
+        });
+        await DeliverAsync(message, context.RequestAborted);
+    }
+
+    internal async Task ConfirmEnrollmentAsync(HttpContext context, AccountGrantPasswordRequest request)
+    {
+        accounts.Throttle(context, "confirm-enrollment", DigestOrNull(request.Token), 12, 6);
+        var password = ValidatePassword(request.Password);
+        await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            var grant = await ReadGrantAsync(request.Token, installation, now, ct, VerifyEnrollment);
+            var enrollment = await EnrollmentForGrantAsync(grant, now, ct);
+            if (enrollment.Role == AccountAccess.Learner) CheckRedemption(installation);
+            var claim = await db.AccountEmailClaims.FindAsync([enrollment.AddressKey], ct);
+            if (claim?.Purpose != AccountEmailClaim.Enrollment || claim.HolderId != enrollment.Id ||
+                claim.ExpiresAt <= now)
+                throw InvalidGrant();
+
+            User user;
+            AccountAccess access;
+            if (enrollment.ExistingUserId is { } existingId)
+            {
+                user = await db.Users.FindAsync([existingId], ct) ?? throw InvalidGrant();
+                access = await db.AccountAccess.FindAsync([existingId], ct) ?? throw InvalidGrant();
+                if (access.Role != AccountAccess.Operator || access.Mode != AccountMode.Online || access.Enabled)
+                    throw InvalidGrant();
+                await AccountSessions.RevokeAllAsync(db, user, now, ct);
+                await RevokeGrantsAsync(db, user.Id, now, ct);
+                await RemoveUserClaimsAsync(db, user.Id, ct);
+                await db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                if (enrollment.Role == AccountAccess.Operator && installation.BootstrapClosed)
+                    throw InvalidGrant();
+                user = NewUser();
+                access = new AccountAccess
+                {
+                    UserId = user.Id, Mode = AccountMode.Online, Role = enrollment.Role,
+                    DisplayName = enrollment.Address
+                };
+                db.Users.Add(user);
+                db.AccountAccess.Add(access);
+                db.UserSettings.Add(ManualStudySettings.Create(user.Id, now));
+            }
+
+            user.Email = enrollment.Address;
+            user.NormalizedEmail = enrollment.AddressKey;
+            user.EmailConfirmed = true;
+            access.DisplayName = enrollment.Address;
+            access.Enabled = true;
+            SetPassword(user, password, hasher);
+            enrollment.Activated = true;
+            enrollment.ClosedAt = now;
+            enrollment.ExistingUserId = user.Id;
+            Consume(grant, now);
+            await RevokeGrantsAsync(db, enrollment.Id, now, ct);
+            claim.Purpose = AccountEmailClaim.Verified;
+            claim.HolderId = user.Id;
+            claim.ExpiresAt = null;
+            if (access.Role == AccountAccess.Operator) installation.BootstrapClosed = true;
+            Audit(db, user.Id, user.Id, "activate-account", now);
+            await db.SaveChangesAsync(ct);
+            return true;
+        });
+    }
+
+    internal async Task<AccountGrantPreview> PreviewAsync(HttpContext context, AccountGrantPreviewRequest request)
+    {
+        accounts.Throttle(context, "preview-grant", DigestOrNull(request.Token), 30, 12);
+        var ct = context.RequestAborted;
+        var installation = await accounts.InstallationAsync(ct);
+        var now = clock.GetUtcNow();
+        var purpose = request.Purpose switch
+        {
+            "enroll" => Invite,
+            "verify" => VerifyEnrollment,
+            "reset-password" => ResetPassword,
+            "verify-email" => VerifyAddress,
+            _ => throw InvalidGrant()
+        };
+        var grant = await ReadGrantAsync(request.Token, installation, now, ct, purpose);
+        if (purpose is Invite or VerifyEnrollment)
+        {
+            var enrollment = await EnrollmentForGrantAsync(grant, now, ct);
+            if (enrollment.Role == AccountAccess.Learner) CheckRedemption(installation);
+            return new(enrollment.Address);
+        }
+        var (_, claim) = await UserForGrantAsync(grant, installation, now, ct);
+        return new(claim.Address);
+    }
+
+    internal async Task RequestPasswordResetAsync(HttpContext context, string? email)
+    {
+        var address = AccountAddress.TryNormalize(email);
+        accounts.Throttle(context, "forgot-password", address?.Key, 10, 4);
+        var started = clock.GetTimestamp();
+        var output = await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            if (address == null) return null;
+            var claim = await db.AccountEmailClaims.FindAsync([address.Key], ct);
+            if (claim?.Purpose != AccountEmailClaim.Verified) return null;
+            var access = await db.AccountAccess.FindAsync([claim.HolderId], ct);
+            if (!Eligible(access, installation)) return null;
+            await RevokeGrantsAsync(db, claim.HolderId, now, ct, ResetPassword);
+            var token = MakeGrant(db, installation, ResetPassword, claim.HolderId, address.Key, now.AddMinutes(30));
+            Audit(db, null, claim.HolderId, "request-password-reset", now);
+            await db.SaveChangesAsync(ct);
+            return Link(claim.Address, "Reset your LinguaRead password", "reset-password", token);
+        });
+
+        if (output != null) recoveryMail.Enqueue(output);
+        var delay = TimeSpan.FromMilliseconds(250) - clock.GetElapsedTime(started);
+        if (delay > TimeSpan.Zero) await Task.Delay(delay, context.RequestAborted);
+    }
+
+    internal async Task ResetPasswordAsync(HttpContext context, AccountGrantPasswordRequest request)
+    {
+        accounts.Throttle(context, "reset-password", DigestOrNull(request.Token), 12, 6);
+        var password = ValidatePassword(request.Password);
+        var recipient = await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            var grant = await ReadGrantAsync(request.Token, installation, now, ct, ResetPassword);
+            var (user, claim) = await UserForGrantAsync(grant, installation, now, ct);
+            SetPassword(user, password, hasher);
+            Consume(grant, now);
+            await AccountSessions.RevokeAllAsync(db, user, now, ct);
+            await RevokeGrantsAsync(db, user.Id, now, ct);
+            foreach (var pending in await db.AccountEmailClaims.Where(x =>
+                x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange).ToListAsync(ct))
+                db.AccountEmailClaims.Remove(pending);
+            Audit(db, user.Id, user.Id, "reset-password", now);
+            await db.SaveChangesAsync(ct);
+            return claim.Address;
+        });
+        recoveryMail.Enqueue(new(recipient, "LinguaRead password changed", "Your LinguaRead password was reset."));
+    }
+
+    internal async Task StartEmailChangeAsync(HttpContext context, AccountChangeEmailRequest request)
+    {
+        var address = AccountAddress.Require(request.Email);
+        accounts.Throttle(context, "start-email-change", RequireSession(context).User.Id.ToString("N"), 10, 4);
+        var output = await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var (user, _) = await accounts.RecheckSessionAsync(context);
+            accounts.VerifyCurrentPassword(user, request.CurrentPassword);
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            var previous = await db.AccountEmailClaims.SingleOrDefaultAsync(x =>
+                x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange, ct);
+            if (previous != null && previous.AddressKey != address.Key)
+            {
+                db.AccountEmailClaims.Remove(previous);
+                await db.SaveChangesAsync(ct);
+            }
+            var expires = now.AddHours(1);
+            await ReserveAsync(address, user.Id, AccountEmailClaim.EmailChange, now, expires, ct);
+            await RevokeGrantsAsync(db, user.Id, now, ct, VerifyAddress);
+            var token = MakeGrant(db, installation, VerifyAddress, user.Id, address.Key, expires);
+            Audit(db, user.Id, user.Id, "request-email-change", now);
+            await db.SaveChangesAsync(ct);
+            return Link(address.Value, "Confirm your new LinguaRead email address", "verify-email", token);
+        });
+        await DeliverAsync(output, context.RequestAborted);
+    }
+
+    internal async Task ConfirmEmailChangeAsync(HttpContext context, string token)
+    {
+        accounts.Throttle(context, "confirm-email-change", DigestOrNull(token), 12, 6);
+        var oldAddress = await AtomicAsync(db, async () =>
+        {
+            var ct = context.RequestAborted;
+            var installation = await accounts.InstallationAsync(ct);
+            var now = clock.GetUtcNow();
+            var grant = await ReadGrantAsync(token, installation, now, ct, VerifyAddress);
+            var (user, nextClaim) = await UserForGrantAsync(grant, installation, now, ct);
+            var oldClaim = await db.AccountEmailClaims.SingleOrDefaultAsync(x =>
+                x.HolderId == user.Id && x.Purpose == AccountEmailClaim.Verified && x.AddressKey == user.NormalizedEmail, ct)
+                ?? throw InvalidGrant();
+            db.AccountEmailClaims.Remove(oldClaim);
+            await db.SaveChangesAsync(ct);
+            var access = await db.AccountAccess.FindAsync([user.Id], ct) ?? throw InvalidGrant();
+            user.Email = nextClaim.Address;
+            user.NormalizedEmail = nextClaim.AddressKey;
+            access.DisplayName = nextClaim.Address;
+            nextClaim.Purpose = AccountEmailClaim.Verified;
+            nextClaim.ExpiresAt = null;
+            Consume(grant, now);
+            await RevokeGrantsAsync(db, user.Id, now, ct);
+            await AccountSessions.RevokeAllAsync(db, user, now, ct);
+            Audit(db, user.Id, user.Id, "confirm-email-change", now);
+            await db.SaveChangesAsync(ct);
+            return oldClaim.Address;
+        });
+        recoveryMail.Enqueue(new(oldAddress, "LinguaRead email address changed", "The address for your LinguaRead account was changed."));
+    }
+
+    private async Task<(User User, AccountEmailClaim Claim)> UserForGrantAsync(AccountGrant grant,
+        AccountInstallation installation, DateTimeOffset now, CancellationToken ct)
+    {
+        var user = await db.Users.FindAsync([grant.TargetId], ct);
+        var access = await db.AccountAccess.FindAsync([grant.TargetId], ct);
+        var claim = grant.AddressKey == null ? null : await db.AccountEmailClaims.FindAsync([grant.AddressKey], ct);
+        if (user == null || !user.EmailConfirmed || !Eligible(access, installation) || claim == null ||
+            claim.HolderId != user.Id || (grant.Purpose == ResetPassword
+                ? claim.Purpose != AccountEmailClaim.Verified || user.NormalizedEmail != claim.AddressKey
+                : claim.Purpose != AccountEmailClaim.EmailChange || claim.ExpiresAt <= now))
+            throw InvalidGrant();
+        return (user, claim);
+    }
+
+    private async Task<AccountEnrollment> EnrollmentForGrantAsync(AccountGrant grant, DateTimeOffset now, CancellationToken ct)
+    {
+        var enrollment = await db.AccountEnrollments.FindAsync([grant.TargetId], ct);
+        if (enrollment == null || enrollment.ClosedAt.HasValue || enrollment.ExpiresAt <= now ||
+            enrollment.AddressKey != grant.AddressKey)
+            throw InvalidGrant();
+        return enrollment;
+    }
+
+    private async Task<AccountGrant> ReadGrantAsync(string? token, AccountInstallation installation,
+        DateTimeOffset now, CancellationToken ct, string? purpose = null, bool allowExpired = false)
+    {
+        var digest = DigestOrNull(token);
+        var grant = digest == null ? null : await db.AccountGrants.FindAsync([digest], ct);
+        if (grant == null || grant.ClosedAt.HasValue || grant.Generation != installation.Generation ||
+            !allowExpired && grant.ExpiresAt <= now || purpose != null && grant.Purpose != purpose)
+            throw InvalidGrant();
+        return grant;
+    }
+
+    private async Task<AccountEnrollment> AddEnrollmentAsync(string role,
+        AccountAddress address, Guid? target, DateTimeOffset now, CancellationToken ct)
+    {
+        var enrollment = new AccountEnrollment
+        {
+            Id = Guid.NewGuid(), ExistingUserId = target, Role = role, Address = address.Value,
+            AddressKey = address.Key, ExpiresAt = now.AddHours(72)
+        };
+        await ReserveAsync(address, enrollment.Id, AccountEmailClaim.Enrollment, now, enrollment.ExpiresAt, ct);
+        db.AccountEnrollments.Add(enrollment);
+        return enrollment;
+    }
+
+    private async Task ReserveAsync(AccountAddress address, Guid holder, string purpose, DateTimeOffset now,
+        DateTimeOffset expires, CancellationToken ct)
+    {
+        var claim = await db.AccountEmailClaims.FindAsync([address.Key], ct);
+        if (claim != null && (claim.HolderId != holder || claim.Purpose != purpose) &&
+            (claim.ExpiresAt == null || claim.ExpiresAt > now))
+            throw Failure(409, "email_unavailable", "This email address is already reserved.");
+        if (claim == null)
+        {
+            claim = new AccountEmailClaim { AddressKey = address.Key, Address = address.Value, Purpose = purpose };
+            db.AccountEmailClaims.Add(claim);
+        }
+        claim.Address = address.Value;
+        claim.HolderId = holder;
+        claim.Purpose = purpose;
+        claim.ExpiresAt = expires;
+    }
+
+    internal static async Task CloseEnrollmentAsync(AppDbContext context, AccountEnrollment enrollment,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        enrollment.ClosedAt = now;
+        var claim = await context.AccountEmailClaims.FindAsync([enrollment.AddressKey], ct);
+        if (claim?.Purpose == AccountEmailClaim.Enrollment && claim.HolderId == enrollment.Id)
+            context.AccountEmailClaims.Remove(claim);
+        await RevokeGrantsAsync(context, enrollment.Id, now, ct);
+    }
+
+    internal static async Task RemoveUserClaimsAsync(AppDbContext context, Guid id, CancellationToken ct)
+    {
+        var claims = await context.AccountEmailClaims.Where(x => x.HolderId == id &&
+            (x.Purpose == AccountEmailClaim.Verified || x.Purpose == AccountEmailClaim.EmailChange)).ToListAsync(ct);
+        context.AccountEmailClaims.RemoveRange(claims);
+    }
+
+    internal static string MakeGrant(AppDbContext context, AccountInstallation installation, string purpose,
+        Guid targetId, string? addressKey, DateTimeOffset expires)
+    {
+        var raw = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        context.AccountGrants.Add(new AccountGrant
+        {
+            Digest = DigestOrNull(raw)!,
+            Purpose = purpose, Generation = installation.Generation, TargetId = targetId,
+            AddressKey = addressKey, ExpiresAt = expires
+        });
+        return raw;
+    }
+
+    private AccountMessage Link(string recipient, string subject, string purpose, string token)
+    {
+        var url = new UriBuilder(runtime.PublicOrigin!) { Fragment = $"account={purpose}&token={token}" }.Uri.AbsoluteUri;
+        return new(recipient, subject, $"Open this link to continue:\n\n{url}\n\nThe link is private and expires.");
+    }
+
+    private async Task DeliverAsync(AccountMessage message, CancellationToken ct)
+    {
+        if (!await mail.SendAsync(message, ct))
+            throw Failure(503, "mail_unavailable", "Delivery failed. Request a fresh link.");
+    }
+
+    private static string? DigestOrNull(string? input) => input is { Length: 43 } &&
+        input.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+        ? Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(input))) : null;
+
+    private static AccountOperationException InvalidGrant() =>
+        Failure(400, "invalid_grant", "This link has expired, was replaced, or has already been used.");
+    private static DateTimeOffset VerificationExpiry(AccountEnrollment enrollment, DateTimeOffset now) =>
+        enrollment.ExpiresAt < now.AddHours(1) ? enrollment.ExpiresAt : now.AddHours(1);
+    private static bool Eligible(AccountAccess? access, AccountInstallation installation) =>
+        access is { Enabled: true, Mode: AccountMode.Online } &&
+        (access.Role != AccountAccess.Learner || installation.LearnerAccessEnabled);
+    private static void CheckRedemption(AccountInstallation installation)
+    {
+        if (!installation.RedemptionEnabled || !installation.LearnerAccessEnabled)
+            throw Failure(403, "redemption_paused", "Invitation redemption is paused.");
+    }
+    private static void Consume(AccountGrant grant, DateTimeOffset now)
+    {
+        grant.ClosedAt = now;
+        grant.Consumed = true;
+    }
+}

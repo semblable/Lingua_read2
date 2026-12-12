@@ -23,6 +23,7 @@ namespace LinguaReadApi.Controllers
     {
         public string Password { get; set; } = string.Empty;
         public string? RecoveryToken { get; set; }
+        public string? Email { get; set; }
     }
 
     public class SetupRequest
@@ -34,7 +35,7 @@ namespace LinguaReadApi.Controllers
     public class ChangePasswordRequest
     {
         public string CurrentPassword { get; set; } = string.Empty;
-        public string NewPassword { get; set; } = string.Empty;
+        public string? NewPassword { get; set; }
     }
 
     [Route("api/[controller]")]
@@ -64,8 +65,11 @@ namespace LinguaReadApi.Controllers
 
         [AllowAnonymous]
         [HttpPost("login")]
+        [RequestSizeLimit(8192)]
         public async Task<IActionResult> Login([FromBody] LoginRequest request)
         {
+            if (RequestAccounts() is { } accounts)
+                return Ok(await accounts.LoginAsync(HttpContext, request.Email, request.Password));
             if (LocalMode.IsEnabled(_configuration)) return LocalModeUnavailable();
             if (string.IsNullOrWhiteSpace(request?.Password))
             {
@@ -156,6 +160,11 @@ namespace LinguaReadApi.Controllers
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
+            if (RequestAccounts() is { } accounts)
+            {
+                await accounts.LogoutAsync(HttpContext);
+                return Ok(new { message = "Signed out." });
+            }
             if (LocalMode.IsEnabled(_configuration)) return LocalModeUnavailable();
             // This single-account app signs out every device. Rotating the persisted stamp
             // also rejects copied cookies after a restart, rather than merely deleting one.
@@ -188,14 +197,23 @@ namespace LinguaReadApi.Controllers
 
         [AllowAnonymous]
         [HttpGet("status")]
+        [ProducesResponseType<AccountStatus>(StatusCodes.Status200OK)]
         public async Task<IActionResult> Status()
         {
+            if (RequestAccounts() is { } accounts) return Ok(await accounts.StatusAsync(HttpContext));
             var user = await _context.Users.FindAsync(DefaultUserId);
             bool localMode = LocalMode.IsEnabled(_configuration);
             bool needsSetup = !localMode && (user == null || string.IsNullOrEmpty(user.PasswordHash));
 
             // Check if the request has a valid auth cookie by inspecting the current identity
             bool authenticated = User.Identity?.IsAuthenticated == true;
+            if (ControllerContext.HttpContext?.Request.Headers[AccountSessions.ProtocolHeader].ToString() == AccountSessions.ProtocolVersion)
+                return Ok(new
+                {
+                    authenticated, needsSetup, localMode, accountMode = AccountMode.Legacy,
+                    installationId = authenticated ? HttpContext.RequestServices?.GetService<AccountRuntime>()?.InstallationId : null,
+                    user = authenticated && user != null ? new { id = user.Id, email = user.Email } : null
+                });
 
             return Ok(new
             {
@@ -204,6 +222,13 @@ namespace LinguaReadApi.Controllers
                 localMode,
                 user = authenticated && user != null ? new { id = user.Id, email = user.Email } : null
             });
+        }
+
+        private AccountLifecycle? RequestAccounts()
+        {
+            var services = ControllerContext.HttpContext?.RequestServices;
+            return services?.GetService<AccountRuntime>()?.IsNewMode == true
+                ? services.GetRequiredService<AccountLifecycle>() : null;
         }
 
         [AllowAnonymous]
@@ -278,8 +303,14 @@ namespace LinguaReadApi.Controllers
 
         [Authorize]
         [HttpPost("change-password")]
+        [RequestSizeLimit(8192)]
         public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
         {
+            if (RequestAccounts() is { } accounts)
+            {
+                await accounts.ChangePasswordAsync(HttpContext, request.CurrentPassword, request.NewPassword);
+                return Ok(new { message = "Password changed. Sign in again." });
+            }
             if (LocalMode.IsEnabled(_configuration)) return LocalModeUnavailable();
             if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 12)
                 return BadRequest(new { message = "Password must be at least 12 characters." });

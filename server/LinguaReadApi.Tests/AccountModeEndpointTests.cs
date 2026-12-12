@@ -1,0 +1,355 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using LinguaReadApi.Authorization;
+using LinguaReadApi.Data;
+using LinguaReadApi.Models;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace LinguaReadApi.Tests;
+
+[Collection("Postgres study database")]
+public class AccountModeEndpointTests
+{
+    private const string Password = "synthetic-protected-password";
+    private const string Replacement = "synthetic-replacement-password";
+    private static readonly Uri Origin = new("https://localhost:7443");
+
+    [Fact]
+    public void AccountRoutes_MatchReviewedInventory()
+    {
+        using var fixture = new Fixture(AccountMode.SharedLocal);
+        var actual = fixture.Endpoints.OfType<RouteEndpoint>().SelectMany(endpoint =>
+            (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["*"]).Select(method =>
+            {
+                var policy = AccountRouteInventory.TryGet(method, endpoint, out var access)
+                    ? access.ToString() : "Blocked";
+                return $"{method} {endpoint.RoutePattern.RawText} {policy}";
+            })).Order(StringComparer.Ordinal).ToArray();
+        var path = Path.Combine(AppContext.BaseDirectory, "AccountRoutes.txt");
+        Assert.Equal(File.ReadAllLines(path), actual);
+    }
+
+    [Fact]
+    public async Task SharedLocal_RequiresExplicitSelection_AndSwitchRevokesOnlyTheInitiator()
+    {
+        using var fixture = new Fixture(AccountMode.SharedLocal);
+        using var browser = fixture.Client();
+        using var otherBrowser = fixture.Client();
+        Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/api/Health/ready")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await browser.GetAsync("/api/auth/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings")).StatusCode);
+        Assert.Empty(await (await Send(browser, HttpMethod.Get, "/api/auth/profiles")).Content.ReadFromJsonAsync<ProfileSummary[]>() ?? []);
+
+        var a = await Create(browser, "Unprotected editor", null);
+        var b = await Create(browser, "Protected reader", Password);
+        var list = await (await Send(browser, HttpMethod.Get, "/api/auth/profiles")).Content.ReadFromJsonAsync<ProfileSummary[]>();
+        Assert.Equal(new[] { b, a }, list);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(browser, HttpMethod.Post, "/api/auth/profiles",
+            new { displayName = "unprotected editor" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Post, "/api/auth/profiles/select",
+            new { profileId = b.Id })).StatusCode);
+
+        var first = await Select(browser, a.Id);
+        var independent = await Select(otherBrowser, a.Id);
+        var firstSettings = await Send(browser, HttpMethod.Put, "/api/usersettings",
+            new { theme = "dark", autoTranslateWords = true, discordWebhookUrl = "https://example.test/hidden" }, first);
+        Assert.Equal(HttpStatusCode.OK, firstSettings.StatusCode);
+        var saved = await firstSettings.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("dark", saved.GetProperty("theme").GetString());
+        Assert.False(saved.GetProperty("autoTranslateWords").GetBoolean());
+        Assert.False(saved.TryGetProperty("hasDiscordWebhookUrl", out _));
+        Assert.True(firstSettings.Headers.CacheControl?.NoStore == true);
+
+        var wrong = await Send(browser, HttpMethod.Post, "/api/auth/profiles/select",
+            new { profileId = b.Id, password = Password }, first,
+            request => request.Headers.Remove(AccountSessions.ContextHeader));
+        Assert.Equal(HttpStatusCode.Conflict, wrong.StatusCode);
+        Assert.False(wrong.Headers.Contains("Set-Cookie"));
+        var second = await Select(browser, b.Id, Password, first);
+        Assert.NotEqual(first.Context, second.Context);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: first)).StatusCode);
+        var stale = await Send(browser, HttpMethod.Put, "/api/usersettings", new { theme = "wrong" }, second with { Context = first.Context });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal("stale_context", (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        Assert.Equal("light", (await (await Send(browser, HttpMethod.Get, "/api/usersettings", session: second))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("theme").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await Send(otherBrowser, HttpMethod.Get, "/api/usersettings", session: independent)).StatusCode);
+
+        var blocked = await Send(browser, HttpMethod.Get, "/api/words/export/?FORMAT=anki", session: second);
+        Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+        var bearer = await Send(browser, HttpMethod.Get, "/api/auth/status", session: second,
+            configure: request => request.Headers.TryAddWithoutValidation("Authorization", "Bearer synthetic"));
+        Assert.Equal(HttpStatusCode.Unauthorized, bearer.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/api/admin/backup", new { }, second)).StatusCode);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(29));
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/auth/status", session: second)).StatusCode);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: second)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(otherBrowser, HttpMethod.Post, "/api/auth/logout", new { }, independent)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(otherBrowser, HttpMethod.Get, "/api/usersettings", session: independent)).StatusCode);
+    }
+
+    [Fact]
+    public async Task SharedLocal_MutationsRequireExactBrowserOriginAndRequestHeader()
+    {
+        using var fixture = new Fixture(AccountMode.SharedLocal);
+        using var client = fixture.Client();
+        var create = new { displayName = "Profile" };
+        var wrongPort = await Send(client, HttpMethod.Post, "/api/auth/profiles", create,
+            configure: request => { request.Headers.Remove("Origin"); request.Headers.TryAddWithoutValidation("Origin", "https://localhost:7444"); });
+        Assert.Equal(HttpStatusCode.Forbidden, wrongPort.StatusCode);
+        var wrongHeader = await Send(client, HttpMethod.Post, "/api/auth/profiles", create,
+            configure: request => request.Headers.Remove("X-Requested-With"));
+        Assert.Equal(HttpStatusCode.Forbidden, wrongHeader.StatusCode);
+        var wrongHost = await Send(client, HttpMethod.Get, "/api/auth/status",
+            configure: request => request.Headers.Host = "different.example:7443");
+        Assert.Equal(HttpStatusCode.Forbidden, wrongHost.StatusCode);
+        Assert.Empty(await (await Send(client, HttpMethod.Get, "/api/auth/profiles")).Content.ReadFromJsonAsync<ProfileSummary[]>() ?? []);
+    }
+
+    [Fact]
+    public Task Online_VerifiesOperatorAndLearner_ResetPreservesUnrelatedSession() =>
+        VerifyEnrollmentAndReset(null);
+
+    [PostgresStudyFact]
+    public async Task Postgres_ConcurrentInvitationAndPasswordReset_ConsumeEachProofOnce()
+    {
+        await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+        await using var db = target.Context();
+        await db.Database.MigrateAsync();
+        await VerifyEnrollmentAndReset(target.ConnectionString);
+        Assert.Equal(2, await db.Users.CountAsync());
+        Assert.Equal(2, await db.UserSettings.CountAsync());
+    }
+
+    private static async Task VerifyEnrollmentAndReset(string? connection)
+    {
+        using var fixture = new Fixture(AccountMode.Online, connection);
+        using var browser = fixture.Client();
+        using var independentBrowser = fixture.Client();
+        var status = await (await Send(browser, HttpMethod.Get, "/api/auth/status")).Content.ReadFromJsonAsync<AccountStatus>();
+        Assert.Equal("operator-enrollment", status?.SetupState);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Get, "/api/auth/profiles")).StatusCode);
+
+        var bootstrap = fixture.Bootstrap();
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/bootstrap",
+            new { token = bootstrap, email = "operator@example.test" })).StatusCode);
+        var operatorGrant = await fixture.Mail.TokenAsync("operator@example.test", "verify");
+        var preview = await Send(browser, HttpMethod.Post, "/api/auth/online/preview", new { purpose = "verify", token = operatorGrant });
+        Assert.Equal("operator@example.test", (await preview.Content.ReadFromJsonAsync<AccountGrantPreview>())?.Email);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = operatorGrant, password = Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = operatorGrant, password = Password })).StatusCode);
+        var @operator = await Login(browser, "operator@example.test", Password);
+        Assert.Contains("manage-accounts", @operator.Status.Capabilities!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/api/accounts/invites",
+            new { email = "learner@example.test" }, @operator)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Put, "/api/accounts/controls",
+            new AccountControls(true, true, true), @operator)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Post, "/api/accounts/invites",
+            new { email = "learner@example.test" }, @operator)).StatusCode);
+        var invite = await fixture.Mail.TokenAsync("learner@example.test", "enroll");
+        async Task<HttpResponseMessage> Redeem(string route, object body)
+        {
+            Task<HttpResponseMessage> Submit() => Send(browser, HttpMethod.Post, "/api/auth/online/" + route, body, @operator);
+            if (connection == null) return await Submit();
+            var results = await Task.WhenAll(Submit(), Submit());
+            Assert.Single(results, r => r.StatusCode == HttpStatusCode.BadRequest);
+            return Assert.Single(results, r => r.StatusCode == HttpStatusCode.NoContent);
+        }
+        Assert.Equal(HttpStatusCode.NoContent, (await Redeem("enroll", new { token = invite })).StatusCode);
+        var learnerGrant = await fixture.Mail.TokenAsync("learner@example.test", "verify");
+        var verified = await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = learnerGrant, password = Password }, @operator);
+        Assert.Equal(HttpStatusCode.NoContent, verified.StatusCode);
+        Assert.False(verified.Headers.Contains("Set-Cookie"));
+        var learner = await Login(independentBrowser, "LEARNER@example.test", Password);
+        Assert.DoesNotContain("manage-accounts", learner.Status.Capabilities!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Get, "/api/accounts/learners", session: learner)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await Send(browser, HttpMethod.Post, "/api/auth/online/forgot-password",
+            new { email = "learner@example.test" }, @operator)).StatusCode);
+        var reset = await fixture.Mail.TokenAsync("learner@example.test", "reset-password");
+        var submitted = await Redeem("reset-password", new { token = reset, password = Replacement });
+        Assert.Equal(HttpStatusCode.NoContent, submitted.StatusCode);
+        Assert.False(submitted.Headers.Contains("Set-Cookie"));
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: @operator)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(independentBrowser, HttpMethod.Get, "/api/usersettings", session: learner)).StatusCode);
+        var renewed = await Login(independentBrowser, "learner@example.test", Replacement);
+        Assert.Equal(learner.Status.UserId, renewed.Status.UserId);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post,
+            $"/api/accounts/learners/{learner.Status.UserId:D}/suspend", new { }, @operator)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(independentBrowser, HttpMethod.Get, "/api/usersettings", session: renewed)).StatusCode);
+    }
+
+    private static async Task<ProfileSummary> Create(HttpClient client, string name, string? password)
+    {
+        var response = await Send(client, HttpMethod.Post, "/api/auth/profiles", new { displayName = name, password });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<ProfileSummary>())!;
+    }
+
+    private static Task<SignedIn> Select(HttpClient client, Guid id, string? password = null, SignedIn? initiating = null) =>
+        ReadSession(Send(client, HttpMethod.Post, "/api/auth/profiles/select", new { profileId = id, password }, initiating));
+
+    private static Task<SignedIn> Login(HttpClient client, string email, string password) =>
+        ReadSession(Send(client, HttpMethod.Post, "/api/auth/login", new { email, password }));
+
+    private static async Task<SignedIn> ReadSession(Task<HttpResponseMessage> pending)
+    {
+        var response = await pending;
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("HttpOnly", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SameSite=Lax", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Domain=", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Expires=", cookie, StringComparison.OrdinalIgnoreCase);
+        var status = (await response.Content.ReadFromJsonAsync<AccountStatus>())!;
+        return new(cookie.Split(';')[0], status.SessionContext!.Value, status);
+    }
+
+    private static async Task<HttpResponseMessage> Send(HttpClient client, HttpMethod method, string path,
+        object? body = null, SignedIn? session = null, Action<HttpRequestMessage>? configure = null)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Add(AccountSessions.ProtocolHeader, AccountSessions.ProtocolVersion);
+        if (body != null) request.Content = JsonContent.Create(body);
+        if (method != HttpMethod.Get)
+        {
+            request.Headers.Add("Origin", Origin.GetLeftPart(UriPartial.Authority));
+            request.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        }
+        if (session != null)
+        {
+            request.Headers.Add("Cookie", session.Cookie);
+            request.Headers.Add(AccountSessions.ContextHeader, session.Context.ToString("D"));
+        }
+        configure?.Invoke(request);
+        return await client.SendAsync(request);
+    }
+
+    private sealed record SignedIn(string Cookie, Guid Context, AccountStatus Status);
+
+    private sealed class Fixture : IDisposable
+    {
+        public readonly FakeTimeProvider Clock = new(new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero));
+        public readonly RecordingMail Mail = new();
+        private readonly WebApplicationFactory<Program> _factory;
+        private readonly Guid _installation = Guid.NewGuid();
+
+        public Fixture(string mode, string? connection = null)
+        {
+            var dbName = Guid.NewGuid().ToString();
+            _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            {
+                builder.UseEnvironment("Testing");
+                builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Auth:AccountMode"] = mode,
+                    ["Auth:TestInstallationId"] = _installation.ToString(),
+                    ["Auth:PublicOrigin"] = Origin.GetLeftPart(UriPartial.Authority),
+                    ["Auth:LocalMode"] = "false",
+                    ["Auth:LocalProxy"] = "false",
+                    ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=unused"
+                }));
+                builder.ConfigureServices(services =>
+                {
+                    foreach (var descriptor in services.Where(d => d.ServiceType == typeof(DbContextOptions<AppDbContext>) ||
+                        d.ServiceType == typeof(DbContextOptions) || (d.ServiceType.IsGenericType &&
+                        d.ServiceType.GetGenericTypeDefinition().Name.StartsWith("IDbContextOptionsConfiguration", StringComparison.Ordinal))).ToList())
+                        services.Remove(descriptor);
+                    services.AddDbContext<AppDbContext>(options =>
+                    {
+                        if (connection == null) options.UseInMemoryDatabase(dbName);
+                        else options.UseNpgsql(connection, pg => pg.EnableRetryOnFailure());
+                    });
+                    services.RemoveAll<TimeProvider>();
+                    services.AddSingleton<TimeProvider>(Clock);
+                    services.RemoveAll<IAccountMail>();
+                    services.AddSingleton<IAccountMail>(Mail);
+                    services.AddSingleton<IStartupFilter, LoopbackFilter>();
+                });
+            });
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.AccountInstallations.Add(new AccountInstallation { Id = _installation, Mode = mode, Ready = true, Generation = Guid.NewGuid() });
+            db.SaveChanges();
+        }
+
+        public string Bootstrap()
+        {
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var installation = db.AccountInstallations.Single();
+            var token = OnlineAccounts.MakeGrant(db, installation, OnlineAccounts.Bootstrap, installation.Id, null,
+                Clock.GetUtcNow().AddMinutes(30));
+            db.SaveChanges();
+            return token;
+        }
+
+        public IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints =>
+            _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints;
+
+        public HttpClient Client() => _factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = Origin, HandleCookies = false
+        });
+
+        public void Dispose() => _factory.Dispose();
+    }
+
+    private sealed class RecordingMail : IAccountMail
+    {
+        private readonly ConcurrentQueue<AccountMessage> _messages = new();
+
+        public Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
+        {
+            _messages.Enqueue(message);
+            return Task.FromResult(true);
+        }
+
+        public async Task<string> TokenAsync(string recipient, string purpose)
+        {
+            var marker = $"#account={purpose}&token=";
+            for (var attempt = 0; attempt < 50; attempt++)
+            {
+                var matching = _messages.LastOrDefault(x => x.Recipient == recipient && x.Body.Contains(marker));
+                if (matching != null)
+                {
+                    var value = matching.Body[(matching.Body.IndexOf(marker, StringComparison.Ordinal) + marker.Length)..];
+                    return value.Split('\n')[0].Trim();
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(20));
+            }
+            throw new InvalidOperationException("The synthetic email did not arrive.");
+        }
+    }
+
+    private sealed class LoopbackFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, continuation) =>
+            {
+                context.Connection.RemoteIpAddress = IPAddress.Loopback;
+                return continuation(context);
+            });
+            next(app);
+        };
+    }
+}

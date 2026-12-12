@@ -146,7 +146,7 @@ namespace LinguaReadApi.Controllers
                     IsFinished = b.IsFinished,
                     SortOrder = b.SortOrder,
                     FolderId = b.FolderId,
-                    Tags = b.BookTags.Select(bt => bt.Tag.Name).ToList()
+                    Tags = b.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.Name).ToList()
                 })
                 .ToListAsync();
 
@@ -242,7 +242,7 @@ namespace LinguaReadApi.Controllers
                 {
                     b.BookId, b.Title, b.Author, LanguageName = b.Language.Name, b.FolderId,
                     b.IsFinished, b.TotalWords, b.KnownWords,
-                    Tags = b.BookTags.Select(bt => bt.Tag.Name).ToList()
+                    Tags = b.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.Name).ToList()
                 })
                 .ToListAsync();
 

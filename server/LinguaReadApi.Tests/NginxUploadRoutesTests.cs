@@ -46,7 +46,8 @@ public class NginxUploadRoutesTests
             var location = Assert.Single(locations, l => Regex.IsMatch(endpoint.SamplePath, l.Pattern, RegexOptions.IgnoreCase));
             Assert.True(location.MaxBodyBytes == endpoint.LimitBytes,
                 $"{configName}: {endpoint.SamplePath} allows {location.MaxBodyBytes} bytes in nginx but {endpoint.LimitBytes} in the API.");
-            Assert.Equal(endpoint.AdminOnly ? AdminCheck : SessionCheck, location.AuthRequest);
+            var audio = endpoint.SamplePath.Contains("audio", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(endpoint.AdminOnly ? AdminCheck : audio ? "/api/internal/upload/audio" : SessionCheck, location.AuthRequest);
             Assert.True(location.ForwardsPreflight, $"{configName}: {location.Pattern} must forward CORS preflights.");
         }
 

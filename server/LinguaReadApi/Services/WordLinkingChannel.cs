@@ -6,15 +6,16 @@ namespace LinguaReadApi.Services
 
     public class WordLinkingChannel
     {
-        // Unbounded because every writer is an HTTP request (book import,
-        // re-split, audio lessons). With the old bound of 100 and
-        // FullMode.Wait, a large import waited on the single worker and
-        // held its request open until all but the last 100 parts were
-        // linked (217 of 317 for one staging book). The worker drains one
-        // request at a time either way; a queued book costs roughly its
-        // own text in memory.
-        private readonly Channel<WordLinkingRequest> _channel =
-            Channel.CreateUnbounded<WordLinkingRequest>();
+        // Pilot imports commit the processing status first. These bounded hints
+        // wake the worker, which can always recover missing hints from PostgreSQL.
+        private readonly Channel<WordLinkingRequest> _channel;
+        public WordLinkingChannel(Authorization.AccountRuntime? runtime = null)
+        {
+            _channel = runtime?.IsNewMode == true
+                ? Channel.CreateBounded<WordLinkingRequest>(new BoundedChannelOptions(32)
+                    { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true })
+                : Channel.CreateUnbounded<WordLinkingRequest>();
+        }
 
         public ChannelWriter<WordLinkingRequest> Writer => _channel.Writer;
         public ChannelReader<WordLinkingRequest> Reader => _channel.Reader;

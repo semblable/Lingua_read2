@@ -26,6 +26,9 @@ services:
       Jwt__Key: synthetic-verification-signing-key-at-least-32-bytes
       Jwt__Issuer: fixture
       Jwt__Audience: fixture
+      Auth__AccountMode: legacy-owner
+      Auth__DeploymentIntent: initialize
+      Auth__InstallationRecordPath: /app/keys/installation.json
       Auth__SetupToken: synthetic-operator-token
       ExternalWrites__Disabled: "true"
       DeepL__ApiKey: ""

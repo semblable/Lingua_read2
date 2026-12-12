@@ -1,3 +1,4 @@
+import { privateStorage } from '../utils/accountSession';
 const LANGUAGE_TAG_OVERRIDES: Record<string, string> = {
   AR: 'ar-SA',
   BG: 'bg-BG',
@@ -174,7 +175,7 @@ const VOICE_PREFS_STORAGE_KEY = 'linguaReadTtsVoices';
 
 const readVoicePrefs = (): Record<string, string | null> => {
   try {
-    const stored = localStorage.getItem(VOICE_PREFS_STORAGE_KEY);
+    const stored = privateStorage.getItem(VOICE_PREFS_STORAGE_KEY);
     const parsed: unknown = stored ? JSON.parse(stored) : null;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     return Object.fromEntries(Object.entries(parsed).filter(([, value]) => value === null || typeof value === 'string'));
@@ -211,7 +212,7 @@ export function setPreferredVoiceURI(
   // resurrect a cleared preference. Other regional/script preferences survive.
   prefs[tag] = voiceURI || null;
   try {
-    localStorage.setItem(VOICE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    privateStorage.setItem(VOICE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
   } catch (error) {
     console.error('Error saving TTS voice choice to localStorage:', error);
   }

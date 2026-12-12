@@ -1,0 +1,268 @@
+import React, { useContext, useEffect, useState } from 'react';
+import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
+import { accountSession, announceChange, can, invalidateAccount, lockedContext, noteActivity, sessionEvent } from '../utils/accountSession';
+import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
+import { authStatus } from '../utils/api/auth';
+import { getAllLanguages, updateUserSettings } from '../utils/api';
+import type { Language } from '../utils/api/languages';
+import { SettingsContext } from '../contexts/SettingsContext';
+import { OperatorPanel } from './OperatorPanel';
+
+import { grantAction, grantToken, hasGrant } from '../utils/accountLinks';
+
+const titles = {
+  picker: 'Choose a profile', create: 'Create profile', unlock: 'Unlock profile', login: 'Sign in',
+  bootstrap: 'Set up the operator account', enroll: 'Accept invitation', verify: 'Verify and set password',
+  'forgot-password': 'Forgot password?', 'reset-password': 'Reset password', 'verify-email': 'Confirm email change'
+};
+type Action = keyof typeof titles;
+const message = (error: unknown) => error instanceof Error ? error.message : 'Unable to reach LinguaRead. Please retry.';
+const frame = (children: React.ReactNode) => <main className="container py-5" style={{ maxWidth: 520 }}>
+  <p className="fw-semibold text-center fs-4">LinguaRead</p>
+  <Card className="shadow-sm"><Card.Body className="p-4">{children}</Card.Body></Card>
+</main>;
+
+export function AccountGate({ error }: { error?: string }) {
+  const account = accountSession();
+  const local = account?.accountMode === 'shared-local';
+  const initial: Action = local ? 'picker' : hasGrant() ? grantAction as Action :
+    account?.setupState === 'operator-enrollment' ? 'bootstrap' : 'login';
+  const [action, setAction] = useState(initial);
+  const [recipient, setRecipient] = useState('');
+  const [profiles, setProfiles] = useState<Profile[]>();
+  const [selected, setSelected] = useState<Profile>();
+  const [problem, setProblem] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const change = (next: Action) => {
+    setProblem('');
+    if (next === 'picker') setSelected(undefined);
+    setAction(next);
+  };
+
+  useEffect(() => {
+    if (!local || error) return;
+    let active = true;
+    accountRequest<Profile[]>('/auth/profiles').then(rows => {
+      if (active) setProfiles(rows);
+    }).catch(err => { if (active) setProblem(message(err)); });
+    return () => { active = false; };
+  }, [local, error]);
+
+  useEffect(() => {
+    if (error || local || !hasGrant() || grantAction === 'bootstrap') return;
+    let active = true;
+    accountRequest<{ email: string }>('/auth/online/preview', { purpose: grantAction, token: grantToken })
+      .then(data => { if (active) setRecipient(data.email); })
+      .catch(err => { if (active) setProblem(message(err)); });
+    return () => { active = false; };
+  }, [local, error]);
+
+  async function submit(data: FormData, profile = selected) {
+    if (busy) return;
+    setBusy(true);
+    setProblem('');
+    const email = String(data.get('email') ?? '').trim();
+    const password = String(data.get('password') ?? '');
+    try {
+      if (action === 'create') {
+        profile = await accountRequest<Profile>('/auth/profiles', { displayName: data.get('name'), password: password || null });
+        setProfiles(old => [...(old ?? []), profile!]);
+      }
+      if (local && profile) {
+        await accountRequest('/auth/profiles/select', { profileId: profile.id, password: password || null });
+      } else if (action === 'login') {
+        await accountRequest('/auth/login', { email, password });
+      } else {
+        const token = grantToken || data.get('token');
+        await accountRequest('/auth/online/' + action, { email, password, token });
+        if (['bootstrap','enroll','forgot-password'].includes(action)) {
+          setNotice('If eligible, you will receive an email with the next step. Check your inbox.');
+        } else {
+          setNotice('Your account has been updated. Sign in with your new details.');
+        }
+        return;
+      }
+      announceChange();
+      window.location.replace('/');
+    } catch (err) {
+      setProblem(message(err));
+    } finally { setBusy(false); }
+  }
+
+  if (error) return frame(<>
+    <h1 className="h4">Unable to open LinguaRead</h1>
+    <Alert variant="warning">{error}</Alert>
+    <Button onClick={() => location.reload()}>Retry</Button>
+    {error.includes('Sign-out') && <Button variant="link" onClick={() => void signOutAccount(true)}>Retry sign-out</Button>}
+  </>);
+  if (notice) return frame(<><p role="status">{notice}</p><a href="/">Return to LinguaRead</a></>);
+  const needsEmail = ['login','forgot-password','bootstrap'].includes(action);
+  const newPassword = ['create','verify','reset-password'].includes(action);
+  return frame(<>
+    <h1 className="h4 mb-3">{titles[action]}</h1>
+    {problem && <Alert variant="danger">{problem}
+      {hasGrant() && <div>Request a new link or contact the operator. <a href="/">Return to sign-in</a></div>}
+    </Alert>}
+    {recipient && <p>For <strong>{recipient}</strong></p>}
+    {action === 'verify' && problem && <Button variant="link" onClick={() => {
+      void accountRequest('/auth/online/resend', { token: grantToken })
+        .then(() => setNotice('Check your email for a new verification link.'))
+        .catch(err => setProblem(message(err)));
+    }}>Resend verification</Button>}
+    <fieldset disabled={busy || (!local && hasGrant() && action !== 'bootstrap' && !recipient)}>
+      {action === 'picker' ? <>
+        {!profiles && !problem && <p role="status">Loading profiles…</p>}
+        {profiles?.length === 0 && <p>Start your own library, vocabulary and review history on this computer.</p>}
+        <ListGroup className="mb-3">{profiles?.map(profile =>
+          <ListGroup.Item key={profile.id} action onClick={() => {
+            setSelected(profile);
+            if (profile.isLocked) change('unlock');
+            else void submit(new FormData(), profile);
+          }} className="d-flex justify-content-between align-items-center">
+            <strong>{profile.displayName}</strong>
+            <span className="small">{profile.isLocked ? 'Password required' : 'Open'}</span>
+          </ListGroup.Item>)}</ListGroup>
+        <Button onClick={() => change('create')}>Create profile</Button>
+        {!profiles && problem && <Button variant="link" onClick={() => location.reload()}>Retry</Button>}
+      </> : <Form key={action} onSubmit={event => {
+        event.preventDefault();
+        void submit(new FormData(event.currentTarget));
+      }}>
+        {action === 'unlock' && <p>{selected?.displayName}</p>}
+        {action === 'create' && <label className="d-block mb-3">Profile name
+          <Form.Control name="name" required maxLength={100} autoComplete="off" /></label>}
+        {action === 'bootstrap' && !grantToken && <label className="d-block mb-3">Host setup token
+          <Form.Control type="password" name="token" required autoComplete="off" /></label>}
+        {needsEmail && <label className="d-block mb-3">Email
+          <Form.Control type="email" name="email" autoComplete="email" required /></label>}
+        {(newPassword || action === 'login' || action === 'unlock') && <label className="d-block mb-3">
+          {newPassword ? 'New password' : 'Password'}{action === 'create' ? ' (optional)' : ''}
+          <Form.Control type="password" name="password" autoComplete={newPassword ? 'new-password' : 'current-password'}
+            minLength={newPassword ? 12 : undefined} required={action !== 'create'} />
+          {newPassword && <Form.Text>Use at least 12 characters.{action === 'create' && ' Anyone on this computer can select a profile without a password.'}</Form.Text>}
+        </label>}
+        {action === 'enroll' && <p>Send a verification link to the invited email address.</p>}
+        <Button type="submit">{action === 'forgot-password' ? 'Send reset link' : titles[action]}</Button>
+        {action === 'login' ? <Button variant="link" onClick={() => change('forgot-password')}>Forgot password?</Button>
+          : hasGrant() ? <a href="/" className="ms-3">Cancel</a>
+          : action !== 'bootstrap' && <Button variant="link" onClick={() => change(initial)}>Back</Button>}
+      </Form>}
+    </fieldset>
+  </>);
+}
+
+export function SessionGuard({ children }: { children: React.ReactNode }) {
+  const [locked, setLocked] = useState(false);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let request = 0;
+    let timeout = 0;
+    const lock = () => { setLocked(true); };
+    const recheck = async () => {
+      const current = ++request;
+      if (document.hidden) return;
+      try {
+        const result = await authStatus();
+        if (!alive || request !== current) return;
+        if (!result.account?.isAuthenticated || result.account.sessionContext !== accountSession()?.sessionContext)
+          return invalidateAccount();
+        schedule(result.account);
+        setChecking(false);
+      } catch {
+        if (alive && request === current) invalidateAccount();
+      }
+    };
+    function schedule(session: NonNullable<ReturnType<typeof accountSession>>) {
+      const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt].map(d => Date.parse(d || '')).filter(Number.isFinite);
+      clearTimeout(timeout);
+      timeout = window.setTimeout(() => {
+        setChecking(true);
+        void recheck();
+      }, Math.max(1000, Math.min(...deadlines, Date.now() + 300000) - Date.now()));
+    }
+    const hide = () => { ++request; setChecking(true); };
+    const wake = () => { hide(); if (!document.hidden) void recheck(); };
+    const storage = (e: StorageEvent) => {
+      if (e.key === sessionEvent || e.key === lockedContext) invalidateAccount();
+    };
+    const events = { 'linguaread:locked': lock, 'linguaread:recheck': recheck, storage,
+      pagehide: hide, pageshow: wake, focus: wake, online: wake, pointerdown: noteActivity, keydown: noteActivity };
+    for (const [name, handler] of Object.entries(events)) window.addEventListener(name, handler as EventListener);
+    document.addEventListener('visibilitychange', wake);
+    schedule(accountSession()!);
+    return () => {
+      alive = false;
+      clearTimeout(timeout);
+      for (const [name, handler] of Object.entries(events)) window.removeEventListener(name, handler as EventListener);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, []);
+  if (locked) return frame(<><h1 className="h4">Study session closed</h1>
+    <p>Check any unconfirmed edits when you return. Offline edits are unavailable.</p>
+    <a className="btn btn-primary" href="/">Continue</a></>);
+  return <div hidden={checking}>{children}</div>;
+}
+
+export function AccountPreferences() {
+  const { settings, refetchSettings } = useContext(SettingsContext);
+  const [languages, setLanguages] = useState<Language[]>([]);
+  const [removePassword, setRemovePassword] = useState(false);
+  const [result, setResult] = useState('');
+  useEffect(() => { getAllLanguages().then(setLanguages).catch(err => setResult(message(err))); }, []);
+  const save = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      if (data.has('language')) {
+        await updateUserSettings({ defaultLanguageId: Number(data.get('language')), textSize: Number(data.get('size')) });
+        await refetchSettings();
+        setResult('Study preferences saved.');
+      } else if (data.has('name')) {
+        await accountRequest('/auth/profiles/me', { displayName: data.get('name') }, 'PATCH');
+        location.reload();
+      } else if (data.has('email')) {
+        await accountRequest('/auth/online/change-email', { email: data.get('email'), currentPassword: data.get('current') });
+        setResult('Check your new inbox for a verification link.');
+      } else {
+        await accountRequest('/auth/change-password', { currentPassword: data.get('current'), newPassword: data.get('next') || null });
+        announceChange();
+        location.replace('/');
+      }
+    } catch (err) { setResult(message(err)); }
+  };
+  return <main className="container py-4" style={{maxWidth: 680}}>
+    <h1 className="h3">{accountSession()?.displayName}</h1>
+    {result && <Alert role="status">{result}</Alert>}
+    <Form onSubmit={save} key={settings.defaultLanguageId + '-' + settings.textSize + '-' + languages.length}>
+      <label className="d-block mb-3">Study language
+        <Form.Select name="language" required defaultValue={settings.defaultLanguageId || ''}>
+          <option value="">Choose a preset</option>
+          {languages.map(l => <option key={l.languageId} value={l.languageId}>{l.name}</option>)}
+        </Form.Select>
+      </label>
+      <label className="d-block mb-3">Reader text size
+        <Form.Control name="size" type="number" defaultValue={settings.textSize} min={12} max={40} required />
+      </label>
+      <Button type="submit">Save preferences</Button>
+    </Form>
+    {can('manage-profile') && <Form onSubmit={save} className="mt-4">
+      <label className="d-block mb-2">Profile name<Form.Control name="name" required defaultValue={accountSession()?.displayName} /></label>
+      <Button type="submit">Rename</Button>
+    </Form>}
+    {can('change-password') && <Form onSubmit={save} className="mt-4">
+      <label className="d-block mb-2">Current password<Form.Control type="password" required name="current" autoComplete="current-password" /></label>
+      {can('manage-profile') && <Form.Check id="remove-password" label="Remove password and allow anyone on this computer to open this profile"
+        checked={removePassword} onChange={event => setRemovePassword(event.target.checked)} />}
+      {!removePassword && <label className="d-block mb-2">New password<Form.Control type="password" name="next" autoComplete="new-password" minLength={12} required /></label>}
+      <Button type="submit">{removePassword ? 'Remove password and sign out' : 'Change password and sign out'}</Button>
+    </Form>}
+    {can('change-email') && <Form onSubmit={save} className="mt-4">
+      <label className="d-block mb-2">Current password<Form.Control name="current" required type="password" autoComplete="current-password" /></label>
+      <label className="d-block mb-2">New email<Form.Control name="email" type="email" required /></label>
+      <Button type="submit">Verify new email</Button>
+    </Form>}
+    {can('manage-accounts') && <OperatorPanel />}
+  </main>;
+}

@@ -1,3 +1,4 @@
+import { isMultiUser } from '../accountSession';
 import { enqueue, listPending, type PendingOp, type StoredPendingOp } from './syncQueue';
 import { offlineSessionRevision } from './events';
 
@@ -33,6 +34,10 @@ export async function enqueueIfOffline<T>(
   coalesceKey?: string,
   options: { queueOnUnauthorized?: boolean; queueOnly?: boolean } = {}
 ): Promise<T | OfflineQueuedResult> {
+  if (isMultiUser()) {
+    if (options.queueOnly) throw new Error('Changes were not saved. Sign in and try again.');
+    return run();
+  }
   const session = offlineSessionRevision();
   const assertSession = () => {
     if (offlineSessionRevision() !== session) throw new Error('The session ended before this change could be queued.');

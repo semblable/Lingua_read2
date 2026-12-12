@@ -16,6 +16,9 @@ namespace LinguaReadApi.Authorization
     public sealed class AdminOnlyRequirement : IAuthorizationRequirement
     {
         public const string PolicyName = "AdminOnly";
+        public const string PresetPolicyName = "PresetManagement";
+        public bool AllowsOnlineOperator { get; }
+        public AdminOnlyRequirement(bool allowsOnlineOperator = false) => AllowsOnlineOperator = allowsOnlineOperator;
     }
 
     public sealed class AdminOnlyHandler : AuthorizationHandler<AdminOnlyRequirement>
@@ -39,6 +42,14 @@ namespace LinguaReadApi.Authorization
         {
             if (context.User.Identity?.IsAuthenticated != true)
             {
+                return Task.CompletedTask;
+            }
+
+            if (context.User.Identity.AuthenticationType == AccountSessions.Scheme)
+            {
+                if (requirement.AllowsOnlineOperator && context.Resource is HttpContext http &&
+                    VerifiedAccountSession.Get(http)?.IsOperator == true)
+                    context.Succeed(requirement);
                 return Task.CompletedTask;
             }
 

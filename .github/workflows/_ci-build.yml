@@ -236,6 +236,13 @@ jobs:
         env:
           CI: true
 
+      - name: Test shared profiles and account isolation
+        run: npm run test:app
+        working-directory: client/lingua-read-client
+        env:
+          CI: true
+          LINGUA_VERIFY_MODE: shared-local
+
       - name: Upload app smoke failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

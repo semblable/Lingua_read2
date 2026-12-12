@@ -1,3 +1,4 @@
+import { StudyImage } from '../StudyImage';
 import React from 'react';
 import { Button, Spinner, Badge } from 'react-bootstrap';
 import { buildDisplayBlocks, getTitleLineVariant, splitBlockIntoSentences } from '../../utils/readerText';
@@ -176,7 +177,7 @@ const StandardTextView = React.memo(({
           if (block.type === 'image') {
             return (
               <figure key={block.key} className={`reader-image-block reader-image-block-${modeClass}`}>
-                <img
+                <StudyImage
                   src={block.imageUrl ?? undefined}
                   alt={block.altText || block.caption || 'Illustration'}
                   className="reader-inline-image"

@@ -1,3 +1,4 @@
+import { privateStorage, isMultiUser } from '../utils/accountSession';
 import { createContext } from 'react';
 import type { SrsExampleSentenceDisplay } from '../utils/api/settings';
 import { normalizeTheme, readCachedTheme } from '../utils/theme';
@@ -221,8 +222,9 @@ export const SettingsContext = createContext<SettingsContextValue>({
 
 // Load cached settings from localStorage, merging with defaults for forward-compat
 export const getInitialSettings = (): Settings => {
+  if (isMultiUser()) return { ...defaultSettings, autoTranslateWords: false, autoTranslateOnOpen: false };
   try {
-    const cached = localStorage.getItem('cachedSettings');
+    const cached = privateStorage.getItem('cachedSettings');
     if (cached) {
       const parsed = JSON.parse(cached) as Partial<Settings>;
       return mergeSettings(parsed, { ...defaultSettings, theme: readCachedTheme() });

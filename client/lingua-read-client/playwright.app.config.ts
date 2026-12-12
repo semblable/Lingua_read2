@@ -3,12 +3,14 @@ import { defineConfig } from '@playwright/test';
 // The runner starts a fresh, isolated Compose project and supplies its loopback
 // port. Never accept a production/staging URL for these mutating tests.
 const baseURL = process.env.LINGUA_APP_SMOKE_URL;
-if (!baseURL || !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)) {
+if (!baseURL || !/^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(baseURL)) {
   throw new Error('Run npm run test:app to provision the synthetic app smoke stack.');
 }
 
 export default defineConfig({
   testDir: './app-smoke',
+  ...(process.env.LINGUA_VERIFY_MODE === 'shared-local'
+    ? { testMatch: '**/profiles.spec.ts' } : { testIgnore: '**/profiles.spec.ts' }),
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,

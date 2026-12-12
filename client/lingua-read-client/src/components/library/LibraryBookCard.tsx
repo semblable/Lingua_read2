@@ -1,3 +1,4 @@
+import { StudyImage } from '../StudyImage';
 import React from 'react';
 import { Card, ProgressBar, Badge } from 'react-bootstrap';
 import { Link, useNavigate } from 'react-router-dom';
@@ -53,12 +54,11 @@ const LibraryBookCard = ({ book, isSelected, onSelect, onItemClick }: LibraryBoo
         }}
       >
         {book.coverImagePath ? (
-          <Card.Img
-            variant="top"
+          <StudyImage
             src={normalizeMediaUrl(book.coverImagePath) ?? undefined}
             alt={`${book.title} cover`}
             loading="lazy"
-            className="library-cover"
+            className="card-img-top library-cover"
           />
         ) : (
           <div className="card-img-top library-cover library-cover-placeholder" aria-hidden="true">

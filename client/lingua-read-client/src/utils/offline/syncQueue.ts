@@ -1,3 +1,4 @@
+import { isMultiUser } from '../accountSession';
 // IndexedDB-backed FIFO queue for mutations that failed because the network was
 // unavailable. The PWA's API client wraps mutation calls; on a TypeError (the
 // fetch failure mode for network unreachable), the call is enqueued here and
@@ -46,6 +47,7 @@ export type PendingOp =
 export type StoredPendingOp = PendingOp & {
   id: number;
   enqueuedAt: number;
+  origin?: { installation: string; owner: string; version: 1 };
   // Set on last-write-wins ops. When present, enqueue() removes any existing
   // pending op with the same key before adding, so the queue keeps only the
   // newest value instead of dozens of stale 10s saves.
@@ -173,7 +175,21 @@ function txStore(db: IDBDatabase, mode: IDBTransactionMode): IDBObjectStore {
   return db.transaction(STORE, mode).objectStore(STORE);
 }
 
+function currentOrigin(): StoredPendingOp['origin'] {
+  try {
+    const installation = localStorage.getItem('linguaReadLegacyInstallation');
+    const owner = localStorage.getItem('linguaReadLastAuthUserId');
+    return installation && owner ? { installation, owner, version: 1 } : undefined;
+  } catch { return undefined; }
+}
+
+function sameOrigin(a: StoredPendingOp['origin'], b: StoredPendingOp['origin']) {
+  return a?.owner === b?.owner && a?.installation === b?.installation && a?.version === b?.version;
+}
+
 export async function enqueue(op: PendingOp, coalesceKey?: string): Promise<StoredPendingOp> {
+  if (isMultiUser()) throw new Error('Offline study is unavailable. Reconnect and try again.');
+  const origin = currentOrigin();
   const db = await openDb();
   return new Promise<StoredPendingOp>((resolve, reject) => {
     const store = txStore(db, 'readwrite');
@@ -186,6 +202,7 @@ export async function enqueue(op: PendingOp, coalesceKey?: string): Promise<Stor
     const add = () => {
       const record = {
         ...op,
+        ...(origin ? { origin } : {}),
         enqueuedAt,
         ...(exampleCapturedAt !== undefined ? { exampleCapturedAt } : {}),
         ...(coalesceKey ? { coalesceKey } : {})
@@ -208,7 +225,7 @@ export async function enqueue(op: PendingOp, coalesceKey?: string): Promise<Stor
       const cursor = cursorReq.result;
       if (cursor) {
         const previous = cursor.value as StoredPendingOp;
-        if (!previous.conflictingWord && previous.coalesceKey === coalesceKey) {
+        if (!previous.conflictingWord && sameOrigin(previous.origin, origin) && previous.coalesceKey === coalesceKey) {
           if ((previous.type === 'wordStatusUpdate' && op.type === 'wordStatusUpdate') ||
             (previous.type === 'wordCreate' && op.type === 'wordCreate')) {
             const merged = mergeWordEdits(previous, op, enqueuedAt, exampleCapturedAt);
@@ -239,6 +256,11 @@ export async function pending(): Promise<number> {
 }
 
 async function listQueue(): Promise<StoredPendingOp[]> {
+  if (isMultiUser()) return [];
+  return readLegacyQueue();
+}
+
+export async function readLegacyQueue(): Promise<StoredPendingOp[]> {
   const db = await openDb();
   return new Promise<StoredPendingOp[]>((resolve, reject) => {
     const store = txStore(db, 'readonly');
@@ -293,6 +315,7 @@ export async function resolveWordConflict(id: number, reapply: boolean): Promise
  * the user undid while offline. Returns how many were removed.
  */
 export async function removePending(match: (op: StoredPendingOp) => boolean): Promise<number> {
+  if (isMultiUser()) return 0;
   const matches = (await listQueue()).filter(match);
   for (const op of matches) await deleteOp(op.id);
   return matches.length;
@@ -364,6 +387,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
     // while an earlier handler in this snapshot was awaiting its response.
     if (!await hasPending(op.id)) continue;
     if (offlineSessionRevision() !== session) break;
+    if (op.origin && !sameOrigin(op.origin, currentOrigin())) { failed++; continue; }
     attempted++;
     try {
       let result: unknown;
@@ -440,6 +464,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
 }
 
 export async function drain(handlers: SyncHandlers): Promise<SyncResult> {
+  if (isMultiUser()) return SKIPPED;
   // Guard: do not attempt while offline — we'd just re-enqueue everything.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return SKIPPED;
@@ -483,6 +508,7 @@ export async function drain(handlers: SyncHandlers): Promise<SyncResult> {
  * mutations (cross-user leak). Also used as a reset-between-tests primitive.
  */
 export async function clearAll(): Promise<void> {
+  if (isMultiUser()) return;
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const store = txStore(db, 'readwrite');

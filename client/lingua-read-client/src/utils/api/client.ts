@@ -1,3 +1,4 @@
+import { accountHeaders, checkSessionResponse, invalidateAccount, isMultiUser } from '../accountSession';
 // Internal HTTP helpers shared by every src/utils/api/* domain module.
 // Public surface (API_URL + fetchApi + fetchApiDownload + uploadWithProgress)
 // is re-exported from src/utils/api/index.ts so call sites keep using
@@ -26,6 +27,7 @@ export const API_URL = isWeb ? WEB_API_BASE_URL : MOBILE_API_BASE_URL;
 // Clear cached pages, but retain pending mutations for replay after re-auth.
 // Only explicit logout may discard offline work.
 export const handleUnauthorized = (): void => {
+  if (isMultiUser()) return invalidateAccount();
   forgetOfflineAccount();
   if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
     void clearOfflineCaches();
@@ -66,7 +68,10 @@ export const uploadWithProgress = (
     xhr.withCredentials = true; // Send httpOnly auth cookie
     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest'); // CSRF protection
 
+    for (const [name, value] of Object.entries(accountHeaders(true))) xhr.setRequestHeader(name, value);
     xhr.onload = () => {
+      if (isMultiUser() && xhr.status === 403) window.dispatchEvent(new Event('linguaread:recheck'));
+      try { checkSessionResponse(xhr.status); } catch (error) { reject(error); return; }
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           if (xhr.status === 204 || xhr.getResponseHeader('Content-Length') === '0') {
@@ -207,13 +212,14 @@ export const fetchApi = async <T = unknown>(
 
     const requestConfig: RequestInit = {
       ...requestOptions,
-      headers,
+      headers: { ...headers, ...accountHeaders(true) },
       credentials: 'include',
       mode: 'cors'
     };
 
     const fullUrl = API_URL + endpoint;
     const response = await fetch(fullUrl.toString(), requestConfig);
+    checkSessionResponse(response.status);
 
     if (response.status === 401) {
       forgetOfflineAccount();
@@ -269,6 +275,7 @@ export const fetchApi = async <T = unknown>(
         error: errorMessage
       });
 
+      checkSessionResponse(response.status, errorData);
       throw new ApiError(errorMessage, response.status, errorData);
     }
 
@@ -316,13 +323,14 @@ export const fetchApiDownload = async (
 
     const requestConfig: RequestInit = {
       ...options,
-      headers,
+      headers: { ...headers, ...accountHeaders(true) },
       credentials: 'include',
       mode: 'cors'
     };
 
     const fullUrl = API_URL + endpoint;
     const response = await fetch(fullUrl.toString(), requestConfig);
+    checkSessionResponse(response.status);
 
     if (!response.ok) {
       if (response.status === 401) {

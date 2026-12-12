@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
@@ -1871,6 +1872,51 @@ public class PostgresStudyActivityTests
     private static TextsController Texts(AppDbContext c, IServiceProvider provider) => new(c, NullLogger<TextsController>.Instance,
             new UserActivityService(c, NullLogger<UserActivityService>.Instance), new WordLinkingChannel(),
             new StatsRecomputeService(provider, NullLogger<StatsRecomputeService>.Instance, new MigrationSignal())) { ControllerContext = Identity };
+    [PostgresStudyFact]
+    public async Task TermsImport_PreviewsWithoutWriting_RejectsChanges_AndRetriesOnlyForTheSameSession()
+    {
+        await using var db = await Database.Create();
+        await using var c = db.Context();
+        await c.Database.ExecuteSqlRawAsync("""SELECT setval(pg_get_serial_sequence('"Words"', 'WordId'), 1)""");
+        var api = Words(c);
+        var session = new AccountBrowserSession { Context = Guid.NewGuid(), Stamp = "test" };
+        api.HttpContext.Features.Set(new VerifiedAccountSession(
+            new AccountInstallation { Mode = AccountMode.SharedLocal },
+            new AccountAccess { Mode = AccountMode.SharedLocal, Role = AccountAccess.Profile, DisplayName = "Reader" },
+            await c.Users.SingleAsync(), session));
+        var request = new TermsImportRequest(Guid.NewGuid(), 1, [
+            new("one", "keep existing", 3, "English"), new("two", "second", 2, "English"),
+            new("three", null, 0, "English"), new("four", null, null, null)
+        ]);
+        async Task<TermsImportSummary> Preview(TermsImportRequest input) =>
+            Assert.IsType<TermsImportSummary>(Assert.IsType<OkObjectResult>(await api.PreviewTerms(input)).Value);
+        Assert.IsType<BadRequestObjectResult>(await api.PreviewTerms(request with {
+            Rows = [new("uno", null, 3, "Spanish")] }));
+        var preview = await Preview(request);
+        Assert.Equal((2, 0, 2, 1), (preview.Added, preview.Updated, preview.Skipped, preview.NewCards));
+        Assert.Single(await c.Words.ToListAsync());
+        Assert.Empty(await c.SrsCardReviews.ToListAsync());
+        var commit = request with { Preview = preview.Preview };
+        Assert.IsType<ConflictObjectResult>(await api.CommitTerms(commit with { UpdateLevels = true }));
+        Assert.IsType<OkObjectResult>(await api.CommitTerms(commit));
+        Assert.IsType<OkObjectResult>(await api.CommitTerms(commit));
+        c.ChangeTracker.Clear();
+        var rows = await c.Words.Include(w => w.Translation).OrderBy(w => w.Term).ToListAsync();
+        Assert.Equal(new[] { "four", "one", "two" }, rows.Select(w => w.Term));
+        Assert.Equal(new[] { 5, 5, 2 }, rows.Select(w => w.Status));
+        Assert.Null(rows[1].Translation);
+        Assert.Equal("second", rows[2].Translation.Translation);
+        Assert.Equal(rows[2].WordId, (await c.SrsCardReviews.SingleAsync()).WordId);
+        session.Context = Guid.NewGuid();
+        Assert.IsType<ConflictObjectResult>(await api.CommitTerms(commit));
+        var changes = request with { OperationId = Guid.NewGuid(), UpdateLevels = true, UpdateDefinitions = true };
+        var changed = await Preview(changes);
+        Assert.Equal((1, 1, 1), (changed.Updated, changed.Definitions, changed.NewCards));
+        await c.Words.Where(w => w.WordId == 1).ExecuteUpdateAsync(set => set.SetProperty(w => w.Status, 6));
+        Assert.IsType<ConflictObjectResult>(await api.CommitTerms(changes with { Preview = changed.Preview }));
+        Assert.Single(await c.Set<TermsImportReceipt>().ToListAsync());
+    }
+
     private static WordsController Words(AppDbContext c, Guid? userId = null) => new(c, NullLogger<WordsController>.Instance)
     {
         ControllerContext = new ControllerContext

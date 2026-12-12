@@ -14,7 +14,7 @@ namespace LinguaReadApi.Data
         private static readonly Guid DefaultUserId = new Guid("a1a1a1a1-b2b2-c3c3-d4d4-e5e5e5e5e5e5");
         private const string DefaultUserEmail = "localuser@lingua.read";
 
-        public static void Initialize(IServiceProvider serviceProvider)
+        public static void Initialize(IServiceProvider serviceProvider, bool seedOwner = true)
         {
             var localMode = serviceProvider.GetService<IConfiguration>()?.GetValue<bool>("Auth:LocalMode") == true;
             using (var context = new AppDbContext(
@@ -95,6 +95,12 @@ namespace LinguaReadApi.Data
                     languagesSeeded = true; // Mark that languages were added
                 }
 
+                if (!seedOwner)
+                {
+                    if (languagesSeeded) context.SaveChanges();
+                    return;
+                }
+
                 // --- Seed Default User ---
                 // Check if the default user needs seeding (INDEPENDENTLY of languages)
                 var existingUser = context.Users.FirstOrDefault(u => u.Id == DefaultUserId);
@@ -119,7 +125,7 @@ namespace LinguaReadApi.Data
                     };
 
                     // Bootstrap password from env var if provided
-                    var initialPassword = localMode ? null : Environment.GetEnvironmentVariable("Auth__InitialPassword");
+                    var initialPassword = localMode ? null : serviceProvider.GetService<IConfiguration>()?["Auth:InitialPassword"];
                     if (!string.IsNullOrWhiteSpace(initialPassword))
                     {
                         if (initialPassword.Length < 12) throw new InvalidOperationException("Auth:InitialPassword must be at least 12 characters.");
@@ -138,7 +144,7 @@ namespace LinguaReadApi.Data
                     // If user has no password and env var is set, bootstrap the password
                     if (string.IsNullOrEmpty(existingUser.PasswordHash))
                     {
-                        var initialPassword = localMode ? null : Environment.GetEnvironmentVariable("Auth__InitialPassword");
+                        var initialPassword = localMode ? null : serviceProvider.GetService<IConfiguration>()?["Auth:InitialPassword"];
                         if (!string.IsNullOrWhiteSpace(initialPassword))
                         {
                             if (initialPassword.Length < 12) throw new InvalidOperationException("Auth:InitialPassword must be at least 12 characters.");

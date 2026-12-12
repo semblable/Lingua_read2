@@ -1,3 +1,4 @@
+import { protocol, type AccountStatus } from '../accountSession';
 // Auth uses bare fetch (not the internal fetchApi helper) because callers in
 // store.js consume the raw Response — they check `res.ok`, sometimes parse
 // JSON, and need to react to specific status codes.
@@ -13,6 +14,8 @@ export type AuthUser = {
 // opaque (no schema) — these fields are inferred from store.js call sites.
 export type AuthStatus = {
   authenticated: boolean;
+  account?: AccountStatus;
+  installationId?: string;
   needsSetup?: boolean;
   localMode?: boolean;
   user?: AuthUser | null;
@@ -28,12 +31,16 @@ export const authStatus = async (): Promise<AuthStatus> => {
       cache: 'no-store',
       credentials: 'include',
       signal: controller.signal,
-      headers: { Accept: 'application/json' }
+      headers: { Accept: 'application/json', ...protocol }
     });
-    if (res.status === 401 || res.status === 403) return { authenticated: false };
+    if (res.status === 401 || res.status === 403) throw new Error('The server rejected this address. Check the configured app URL.');
     if ([502, 503, 504].includes(res.status)) throw new AuthStatusUnavailable();
     if (!res.ok) throw new Error('Failed to check auth status');
-    const status: AuthStatus = await res.json();
+    const status: AuthStatus & Partial<AccountStatus> = await res.json();
+    if (status.accountMode === 'shared-local' || status.accountMode === 'online') {
+      if (typeof status.isAuthenticated !== 'boolean') throw new Error('Invalid account status');
+      return { authenticated: status.isAuthenticated, account: status as AccountStatus };
+    }
     if (typeof status?.authenticated !== 'boolean') throw new Error('Invalid auth status');
     return status;
   } catch (error) {

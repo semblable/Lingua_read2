@@ -1,3 +1,4 @@
+import { accountHeaders } from '../accountSession';
 import { fetchApi, uploadWithProgress, API_URL, ApiError, handleUnauthorized } from './client';
 import type { FetchApiOptions, UploadProgressCallback } from './client';
 import type { ResponseOf } from '../fetchApi';
@@ -23,7 +24,7 @@ export const getText = (textId: number | string, options?: FetchApiOptions): Pro
 export const getTextSrt = async (textId: number | string, signal?: AbortSignal): Promise<string> => {
   const fullUrl = API_URL + `/texts/${textId}/srt`;
   const response = await fetch(fullUrl, {
-    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    headers: { 'X-Requested-With': 'XMLHttpRequest', ...accountHeaders() },
     credentials: 'include',
     signal,
     mode: 'cors'

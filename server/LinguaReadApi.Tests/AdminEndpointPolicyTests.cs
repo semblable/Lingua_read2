@@ -23,7 +23,8 @@ public class AdminEndpointPolicyTests
             .Any(a => a.HttpMethods.Any(v => v is "POST" or "PUT" or "DELETE"))
             && m.Name != "ResetLanguageContent").ToList();
         Assert.Equal(3, mutations.Count);
-        Assert.All(mutations, action => Assert.True(HasAdminPolicy(action.GetCustomAttributes<AuthorizeAttribute>())));
+        Assert.All(mutations, action => Assert.Contains(action.GetCustomAttributes<AuthorizeAttribute>(),
+            authorization => authorization.Policy == AdminOnlyRequirement.PresetPolicyName));
         Assert.All(actions.Where(m => m.IsDefined(typeof(HttpGetAttribute))),
             action => Assert.False(HasAdminPolicy(action.GetCustomAttributes<AuthorizeAttribute>())));
         Assert.False(HasAdminPolicy(typeof(LinguaReadApi.Controllers.LanguagesController)

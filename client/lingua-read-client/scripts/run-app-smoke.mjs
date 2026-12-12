@@ -11,8 +11,10 @@ const args = process.argv.slice(2);
 const discoveryOnly = args.includes('--list');
 // Every invocation owns its containers and volumes; cleanup cannot touch a
 // developer's running verification stack or an earlier synthetic checkpoint.
+const shared = process.env.LINGUA_VERIFY_MODE === 'shared-local';
+const profileOverlay = fileURLToPath(new URL('../../../verification/compose.profiles.yml', import.meta.url));
 const project = `linguaread-app-smoke-${randomBytes(6).toString('hex')}`;
-const compose = ['compose', '-f', composeFile, '-p', project];
+const compose = ['compose', '-f', composeFile, ...(shared ? ['-f', profileOverlay] : []), '-p', project];
 let child;
 let interrupted = false;
 
@@ -50,7 +52,7 @@ const port = discoveryOnly ? 18082 : await freePort();
 const env = {
   ...process.env,
   VERIFY_PORT: String(port),
-  LINGUA_APP_SMOKE_URL: `http://127.0.0.1:${port}`,
+  LINGUA_APP_SMOKE_URL: `http://${shared ? 'localhost' : '127.0.0.1'}:${port}`,
 };
 
 async function waitForApp() {
@@ -59,8 +61,15 @@ async function waitForApp() {
   for (let attempt = 0; attempt < 60; attempt++) {
     if (interrupted) throw new Error('App smoke interrupted');
     try {
-      const response = await fetch(`${env.LINGUA_APP_SMOKE_URL}/api/auth/status`, { signal: AbortSignal.timeout(2_000) });
-      if (response.ok && (await response.json()).needsSetup === true) return;
+      const ready = await fetch(`${env.LINGUA_APP_SMOKE_URL}/api/Health/ready`, { signal: AbortSignal.timeout(2_000) });
+      if (!ready.ok) throw new Error('Database starting');
+      const response = await fetch(`${env.LINGUA_APP_SMOKE_URL}/api/auth/status`, {
+        headers: { 'X-LinguaRead-Protocol': '1' }, signal: AbortSignal.timeout(2_000)
+      });
+      if (response.ok) {
+        const status = await response.json();
+        if (shared ? status.accountMode === 'shared-local' && !status.isAuthenticated : status.needsSetup === true) return;
+      }
     } catch {
       // Connection refused / nginx 502 while the isolated API is starting.
     }

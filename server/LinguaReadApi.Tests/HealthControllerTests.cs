@@ -35,7 +35,7 @@ public class HealthControllerTests
         await using var db = new AppDbContext(options);
         var controller = new HealthController(NullLogger<HealthController>.Instance);
 
-        var result = await controller.GetReady(db);
+        var result = await controller.GetReady(db, new LinguaReadApi.Authorization.AccountRuntime());
 
         // Anonymous endpoint: the reason code is enough for probes; ids stay out of the body.
         var objectResult = Assert.IsType<ObjectResult>(result);

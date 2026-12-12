@@ -1,0 +1,38 @@
+import { API_URL } from './client';
+import { accountHeaders, accountSession, announceChange, invalidateAccount, lockedContext, protocol } from '../accountSession';
+
+export type Profile = { id: string; displayName: string; isLocked: boolean };
+
+export async function accountRequest<T = void>(path: string, data?: unknown, method = data === undefined ? 'GET' : 'POST'): Promise<T> {
+  const response = await fetch(API_URL + path, {
+    method, credentials: 'same-origin', cache: 'no-store',
+    headers: { ...protocol, ...accountHeaders(true), 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    body: data === undefined ? undefined : JSON.stringify(data)
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (result?.code === 'stale_context' || (response.status === 401 && accountSession()?.isAuthenticated)) invalidateAccount();
+    throw new Error(result?.message || (response.status === 429 ? 'Too many attempts. Try again later.' :
+      'Unable to complete that action. Check your details and try again.'));
+  }
+  return result as T;
+}
+
+export async function signOutAccount(retry = false) {
+  const context = retry ? localStorage.getItem(lockedContext) : accountSession()?.sessionContext;
+  if (!context) return;
+  localStorage.setItem(lockedContext, context);
+  invalidateAccount();
+  announceChange();
+  try {
+    const response = await fetch(API_URL + '/auth/logout', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { ...protocol, 'X-LinguaRead-Context': context, 'X-Requested-With': 'XMLHttpRequest' }
+    });
+    if (response.ok || response.status === 401 || response.status === 409) {
+      if (localStorage.getItem(lockedContext) === context) localStorage.removeItem(lockedContext);
+    }
+  } finally {
+    window.location.replace('/');
+  }
+}

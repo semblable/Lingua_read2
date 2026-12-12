@@ -1,3 +1,4 @@
+import { isMultiUser } from './accountSession';
 import { newClientEventId } from './offline/clientEventId';
 import { useAuthStore } from './store';
 
@@ -8,6 +9,7 @@ const memoryIntents = new Map<string, PendingIntent | null>();
 
 function readIntent(key: string): PendingIntent | null {
   if (memoryIntents.has(key)) return memoryIntents.get(key) ?? null;
+  if (isMultiUser()) return null;
   try {
     const stored = sessionStorage.getItem(key);
     const value: unknown = stored ? JSON.parse(stored) : null;
@@ -34,7 +36,7 @@ export function studyIntent(textId: number | string, kind: string, revision = ''
   const finish = (id: string) => {
     if (readIntent(key)?.id !== id) return;
     memoryIntents.set(key, null);
-    try { sessionStorage.removeItem(key); }
+    try { if (!isMultiUser()) sessionStorage.removeItem(key); }
     catch { /* The in-memory acknowledgement overrides a stale stored copy. */ }
   };
   const previous = readIntent(key);
@@ -45,7 +47,7 @@ export function studyIntent(textId: number | string, kind: string, revision = ''
   const id = newClientEventId();
   const intent = { id, seconds };
   memoryIntents.set(key, intent);
-  try { sessionStorage.setItem(key, JSON.stringify(intent)); }
+  try { if (!isMultiUser()) sessionStorage.setItem(key, JSON.stringify(intent)); }
   catch { /* Retry identity remains available in memory for this page lifetime. */ }
   return { id, done: () => finish(id) };
 }

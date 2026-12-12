@@ -60,9 +60,10 @@ API=""
 API_STOPPED=0
 STAGING_MARKER_PENDING=0
 INSTALL_RECORD_SAVED=0
+DB_SWAPPED=0
 on_exit() {
   local code=$?
-  if [ "$INSTALL_RECORD_SAVED" = 1 ] && [ "$API_STOPPED" = 1 ] && [ -n "$API" ] && [ -f "$WORK/installation.json" ]; then
+  if [ "$INSTALL_RECORD_SAVED" = 1 ] && [ "$DB_SWAPPED" = 0 ] && [ "$API_STOPPED" = 1 ] && [ -n "$API" ] && [ -f "$WORK/installation.json" ]; then
     docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || true
   fi
   # prod.backup too, also after a failure: a leftover copy of production's database that ever
@@ -263,7 +264,9 @@ wait_healthy() {
 log "stopping api for the swap"
 docker stop "$API" >/dev/null
 API_STOPPED=1
-if [ "$STAGING_MARKER_PENDING" = 1 ] && docker cp -a "$API:/app/keys/installation.json" "$WORK/installation.json" 2>/dev/null; then
+if [ "$STAGING_MARKER_PENDING" = 1 ]; then
+  docker cp -a "$API:/app/keys/installation.json" "$WORK/installation.json" \
+    || die "could not copy staging installation.json before refreshing a pre-account-modes production dump"
   rec_owner=$(stat -c '%u:%g' "$WORK/installation.json")
   sed -E 's/"Ready"[[:space:]]*:[[:space:]]*true/"Ready":false/' "$WORK/installation.json" > "$WORK/installation.pending.json"
   grep -qE '"Ready"[[:space:]]*:[[:space:]]*false' "$WORK/installation.pending.json" \
@@ -275,6 +278,7 @@ if [ "$STAGING_MARKER_PENDING" = 1 ] && docker cp -a "$API:/app/keys/installatio
   log "marked staging installation.json pending so api can migrate the pre-account-modes production dump"
 fi
 swap "$NEW_DB" "$PREV_DB" >/dev/null
+DB_SWAPPED=1
 docker start "$API" >/dev/null
 API_STOPPED=0
 log "api started on the refreshed database (it applies staging's pending migrations now)"
@@ -288,6 +292,7 @@ if ! wait_healthy; then
     INSTALL_RECORD_SAVED=0
   fi
   swap "$PREV_DB" "$FAILED_DB" >/dev/null
+  DB_SWAPPED=0
   docker start "$API" >/dev/null
   API_STOPPED=0
   die "kept the refreshed copy as $FAILED_DB for inspection; staging is back on its previous data"

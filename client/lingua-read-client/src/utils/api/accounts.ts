@@ -19,18 +19,25 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
 }
 
 export async function signOutAccount(retry = false) {
-  const context = retry ? localStorage.getItem(lockedContext) : accountSession()?.sessionContext;
+  let context: string | null | undefined;
+  try {
+    context = retry ? localStorage.getItem(lockedContext) : accountSession()?.sessionContext;
+  } catch {
+    context = retry ? null : accountSession()?.sessionContext;
+  }
   if (!context) return;
   try { localStorage.setItem(lockedContext, context); } catch { /* continue logout */ }
   invalidateAccount();
-  announceChange();
+  try { announceChange(); } catch { /* continue logout */ }
   try {
     const response = await fetch(API_URL + '/auth/logout', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { ...protocol, 'X-LinguaRead-Context': context, 'X-Requested-With': 'XMLHttpRequest' }
     });
     if (response.ok || response.status === 401 || response.status === 409) {
-      if (localStorage.getItem(lockedContext) === context) localStorage.removeItem(lockedContext);
+      try {
+        if (localStorage.getItem(lockedContext) === context) localStorage.removeItem(lockedContext);
+      } catch { /* continue logout */ }
     }
   } catch { /* keep lockedContext for retry after reload */ } finally {
     window.location.replace('/');

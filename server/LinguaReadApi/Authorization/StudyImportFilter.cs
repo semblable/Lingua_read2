@@ -84,25 +84,33 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
         var root = Path.Combine(host.ContentRootPath, "wwwroot", "epub_assets", owner.ToString());
         if (!Directory.Exists(root)) return false;
         long bytes = 0;
-        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false,
-            AttributesToSkip = FileAttributes.ReparsePoint };
-        try
+        var fileOptions = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        var dirOptions = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(new DirectoryInfo(root));
+        while (pending.Count > 0)
         {
-            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", options))
+            var dir = pending.Pop();
+            try
             {
-                try
+                foreach (var file in dir.EnumerateFiles("*", fileOptions))
                 {
-                    if ((bytes += file.Length) >= 512 * MiB) return true;
+                    try
+                    {
+                        if ((bytes += file.Length) >= 512 * MiB) return true;
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        // File vanished during concurrent book deletion; skip it.
+                    }
                 }
-                catch (FileNotFoundException)
-                {
-                    // File vanished during concurrent book deletion; skip it.
-                }
+                foreach (var sub in dir.EnumerateDirectories("*", dirOptions))
+                    pending.Push(sub);
             }
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return false;
+            catch (DirectoryNotFoundException)
+            {
+                // Directory vanished during concurrent book deletion; skip it.
+            }
         }
         return false;
     }

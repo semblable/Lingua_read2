@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
-import { accountSession, announceChange, can, invalidateAccount, lockedContext, noteActivity, sessionEvent } from '../utils/accountSession';
+import { accountSession, announceChange, bindAccount, can, invalidateAccount, lockedContext, noteActivity, sessionEvent } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
 import { authStatus, AuthStatusUnavailable } from '../utils/api/auth';
 import { getAllLanguages, updateUserSettings } from '../utils/api';
@@ -157,6 +157,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(false);
   const [offlineCheck, setOfflineCheck] = useState(false);
+  const [retryingOffline, setRetryingOffline] = useState(false);
   const checkingRef = useRef(false);
   useEffect(() => {
     let alive = true;
@@ -183,8 +184,10 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         if (!alive || request !== current) return;
         if (!result.account?.isAuthenticated || result.account.sessionContext !== accountSession()?.sessionContext)
           return invalidateAccount();
+        bindAccount(result.account);
         schedule(result.account);
         setOfflineCheck(false);
+        setRetryingOffline(false);
         setHidden(false);
       } catch (error) {
         if (!alive || request !== current) return;
@@ -192,6 +195,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
           if (checkingRef.current || fromHidden) {
             setHidden(true);
             setOfflineCheck(true);
+            setRetryingOffline(false);
           } else {
             const session = accountSession();
             if (session) schedule(session, 15000);
@@ -246,10 +250,10 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     {offlineCheck && frame(<>
       <h1 className="h4">Unable to verify session</h1>
       <p>Reconnect to the server and try again.</p>
-      <Button onClick={() => {
-        setOfflineCheck(false);
+      <Button disabled={retryingOffline} onClick={() => {
+        setRetryingOffline(true);
         window.dispatchEvent(new Event('linguaread:recheck'));
-      }}>Retry</Button>
+      }}>{retryingOffline ? 'Checking…' : 'Retry'}</Button>
     </>)}
     <div hidden={checking || offlineCheck}>{children}</div>
   </>;

@@ -136,12 +136,13 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       } catch (error) {
         if (revision !== authRevision) return;
         if (isMultiUser()) return invalidateAccount();
-        if (!isMultiUser() && keepReader && get().isAuthenticated && !get().offlineAccess && error instanceof AuthStatusUnavailable) {
+        const account = error instanceof AuthStatusUnavailable && storage.getItem(modeKey) === 'legacy-owner'
+          && !isLocallySignedOut() ? readOfflineAccount() : null;
+        if (!account && keepReader && get().isAuthenticated && !get().offlineAccess && error instanceof AuthStatusUnavailable) {
+          set({ isLoading: false });
           notifyOfflineEvent('auth-required');
           return;
         }
-        const account = error instanceof AuthStatusUnavailable && storage.getItem(modeKey) === 'legacy-owner'
-          && !isLocallySignedOut() ? readOfflineAccount() : null;
         if (!account) set({ statusError: error instanceof Error && error.message
           ? error.message : 'LinguaRead is unavailable. Reconnect to the server and try again.' });
         if (!(error instanceof AuthStatusUnavailable)) forgetOfflineAccount();

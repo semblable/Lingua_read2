@@ -64,7 +64,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 enrollment.Id, grant.Digest, DigestOrNull(token)!);
         });
         await DeliverOrCompensateAsync(message, enrollmentId, grantDigest, verifyDigest,
-            closeEnrollment: true, reopenConsumed: true, context.RequestAborted);
+            closeEnrollment: true, reopenConsumed: true);
     }
 
     internal async Task BeginInvitationAsync(HttpContext context, string token)
@@ -87,7 +87,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 enrollment.Id, grant.Digest, DigestOrNull(proof)!);
         });
         await DeliverOrCompensateAsync(message, enrollmentId, inviteDigest, verifyDigest,
-            closeEnrollment: false, reopenConsumed: true, context.RequestAborted);
+            closeEnrollment: false, reopenConsumed: true);
     }
 
     internal async Task ResendAsync(HttpContext context, string token)
@@ -112,7 +112,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 enrollment.Id, grant.Digest, DigestOrNull(replacement)!);
         });
         await DeliverOrCompensateAsync(message, enrollmentId, previousDigest, replacementDigest,
-            closeEnrollment: false, reopenConsumed: false, context.RequestAborted);
+            closeEnrollment: false, reopenConsumed: false);
     }
 
     internal async Task ConfirmEnrollmentAsync(HttpContext context, AccountGrantPasswordRequest request)
@@ -426,9 +426,9 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
     }
 
     private async Task DeliverOrCompensateAsync(AccountMessage message, Guid enrollmentId, string previousDigest,
-        string createdDigest, bool closeEnrollment, bool reopenConsumed, CancellationToken ct)
+        string createdDigest, bool closeEnrollment, bool reopenConsumed)
     {
-        if (await mail.SendAsync(message, ct)) return;
+        if (await mail.SendAsync(message, CancellationToken.None)) return;
         await AtomicAsync(db, async () =>
         {
             var installation = await accounts.InstallationAsync(CancellationToken.None);

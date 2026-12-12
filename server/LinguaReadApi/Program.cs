@@ -468,7 +468,7 @@ app.Use(async (context, next) =>
         await context.Response.WriteAsJsonAsync(new
         {
             message = ex.StatusCode == StatusCodes.Status413PayloadTooLarge
-                ? "File exceeds the study import limit."
+                ? "Request payload is too large."
                 : "Bad request."
         });
     }

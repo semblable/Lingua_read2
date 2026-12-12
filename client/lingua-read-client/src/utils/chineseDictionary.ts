@@ -32,7 +32,7 @@ export const ensureChineseSegmentation = (): Promise<void> => {
     const response = await fetch(url, { credentials: 'include', headers: accountHeaders() });
     if (!response.ok) {
       const body = response.status === 409 && typeof response.json === 'function'
-        ? await response.json().catch(() => undefined)
+        ? await (typeof response.clone === 'function' ? response.clone() : response).json().catch(() => undefined)
         : undefined;
       checkSessionResponse(response.status, body);
     }

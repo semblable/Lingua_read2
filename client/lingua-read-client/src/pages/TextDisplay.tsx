@@ -2930,7 +2930,7 @@ const TextDisplay = () => {
   ) : null;
   const studyControls = text?.textId ? (
     <LessonStudyPanel textId={text.textId} bookId={text.bookId} sourceRevision={text.studyRevision}
-      rereadStartedAt={book?.rereadStartedAt} hasAudio={!!text.isAudioLesson || !!audioSrc || (book?.audiobookTracks?.length ?? 0) > 0} />
+      rereadStartedAt={book?.rereadStartedAt} hasAudio={!isMultiUser() && (!!text.isAudioLesson || !!audioSrc || (book?.audiobookTracks?.length ?? 0) > 0)} />
   ) : null;
   const pendingWordCount = wordStatusStates.filter(state => state.pending).length;
   const queuedWordCount = wordStatusStates.filter(state => state.queuedOffline && !state.pending).length;

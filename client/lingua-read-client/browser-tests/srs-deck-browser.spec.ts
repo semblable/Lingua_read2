@@ -20,6 +20,69 @@ async function openCardFromList(page: Page, term: string) {
 }
 
 test.describe('SRS Deck Browser & Editor', () => {
+  test('runs a saved search after reload and practices its results without a grade write', async ({ page, harness }) => {
+    await page.goto('/srs/decks/21');
+    const search = page.getByLabel('Search term or translation');
+    await search.fill('epoustouflant');
+    await expect(page).toHaveURL(/q=epoustouflant/);
+    await page.getByRole('button', { name: 'Save search', exact: true }).click();
+    const saveDialog = page.getByRole('dialog', { name: 'Save search' });
+    await saveDialog.getByLabel('Search name').fill('Scenery');
+    await saveDialog.getByRole('button', { name: 'Save search' }).click();
+    await expect(saveDialog).toBeHidden();
+
+    await page.goto('/srs/decks/21');
+    await page.getByLabel('Saved searches').selectOption({ label: 'Scenery' });
+    await page.getByRole('button', { name: 'Run search' }).click();
+    await expect(page).toHaveURL(/q=epoustouflant/);
+    await expect(search).toHaveValue('epoustouflant');
+    await expect(page.getByText(/of 1 cards/)).toBeVisible();
+    const refetch = page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === '/api/srs/decks/21/cards' && url.searchParams.get('search') === 'epoustouflant';
+    });
+    await page.getByRole('button', { name: 'Run search' }).click();
+    await refetch;
+    harness.resetWriteCount();
+    await page.getByRole('button', { name: 'Practice these cards' }).click();
+    const practice = page.getByRole('dialog', { name: 'Practice these cards' });
+    await expect(practice.getByText('époustouflant', { exact: true })).toBeVisible();
+    await practice.getByRole('button', { name: 'Show answer' }).click();
+    await expect(practice.getByText('breathtaking', { exact: true })).toBeVisible();
+    await practice.getByRole('button', { name: 'Remembered', exact: true }).click();
+    await expect(practice.getByRole('status')).toContainText('You remembered 1 of 1 cards');
+    expect(harness.getWriteCount()).toBe(0);
+  });
+
+  test('hides the previous deck’s rows and clears bulk selection while a named deck loads', async ({ page, harness }) => {
+    await page.route(url => url.pathname === '/api/srs/decks/21/named', route => route.fulfill({ json: [
+      { deckId: 0, name: 'Default', totalCards: 4 }, { deckId: 73, name: 'Travel', totalCards: 0 },
+    ] }));
+    let releaseResponse = () => {};
+    const heldResponse = new Promise<void>(resolve => { releaseResponse = resolve; });
+    await page.route(url => url.pathname === '/api/srs/decks/21/cards' && url.searchParams.get('deckId') === '73', async route => {
+      await heldResponse;
+      await route.fulfill({ json: { languageId: 21, languageName: 'Français', deckTotalCards: 0, totalCount: 0, items: [] } });
+    });
+
+    try {
+      await page.goto('/srs/decks/21');
+      const selectAll = page.getByRole('checkbox', { name: 'Select all cards on this page' });
+      await selectAll.check();
+      await expect(page.getByTestId('srs-bulk-action-bar')).toBeVisible();
+
+      await page.getByLabel('Card deck').selectOption('73');
+      await expect(page.getByRole('heading', { name: 'Travel · Français' })).toBeVisible();
+      await expect(page.getByRole('status').filter({ hasText: 'Loading cards...' })).toBeVisible();
+      await expect(selectAll).toHaveCount(0);
+      await expect(page.getByTestId('srs-bulk-action-bar')).toHaveCount(0);
+    } finally {
+      releaseResponse();
+    }
+    await expect(page.getByTestId('srs-deck-empty')).toBeVisible();
+    expect(harness.getWriteCount()).toBe(0);
+  });
+
   test('supports full browse, search, preview, unsaved guard, save error/retry, filter exclusion, reload, and Study', async ({ page, harness }) => {
     await harness.openHome();
 

@@ -4,11 +4,12 @@ import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useR
 import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, Modal } from 'react-bootstrap';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SettingsContext } from '../contexts/SettingsContext';
-import { getAllLanguages, getSrsDueCards, submitSrsReview, getSrsStats, updateUserSettings, undoSrsReview, cancelQueuedSrsReview, getSrsForecast, suspendSrsCard, unsuspendSrsCard, burySrsCard, updateSrsCard, getSrsHeatmap, getSrsAnalytics, getSrsSuspendedCards } from '../utils/api';
+import { getAllLanguages, getSrsDeckCards, getSrsDueCards, submitSrsReview, getSrsStats, updateUserSettings, undoSrsReview, cancelQueuedSrsReview, getSrsForecast, suspendSrsCard, unsuspendSrsCard, burySrsCard, updateSrsCard, getSrsHeatmap, getSrsAnalytics, getSrsSuspendedCards } from '../utils/api';
 import { ApiError } from '../utils/api/client';
 import type { Language } from '../utils/api/languages';
 import type { SrsExampleSentenceDisplay } from '../utils/api/settings';
 import type { SrsDueCards, SrsStats, SrsForecast, SrsHeatmap, SrsAnalytics, SrsSuspendedCards } from '../utils/api/srs';
+import { parseDeckId } from '../utils/srsDeckBrowserQuery';
 import {
   createSessionQueue,
   formatInterval,
@@ -124,6 +125,7 @@ const SrsReview = () => {
   const [selectedLanguage, setSelectedLanguage] = useState(() =>
     urlLanguageId ? '' : (storage.getItem('srsSelectedLanguage') || '')
   );
+  const reviewDeckId = selectedLanguage === urlLanguageId ? parseDeckId(searchParams.get('deckId')) : null;
   const [syncedUrlLanguageKey, setSyncedUrlLanguageKey] = useState<string | null>(null);
   // Include Known (5): stats count all due SRS cards; excluding 5 hid due "Known" words from sessions.
   const [statusFilter, setStatusFilter] = useState<number[]>([1, 2, 3, 4, 5]);
@@ -259,6 +261,10 @@ const SrsReview = () => {
 
   // Stats
   const [stats, setStats] = useState<SrsStats | null>(null);
+  const [namedDeckAvailability, setNamedDeckAvailability] = useState<{ language: string; deckId: number; due: number; available: number }>();
+  const activeDeckAvailability = namedDeckAvailability?.deckId === reviewDeckId && namedDeckAvailability?.language === selectedLanguage
+    ? namedDeckAvailability : undefined;
+  const availableToday = reviewDeckId == null ? stats?.reviewableCount ?? stats?.dueCount : activeDeckAvailability?.available;
   const [statsLoading, setStatsLoading] = useState(false);
   const [forecast, setForecast] = useState<ForecastEntry[]>([]);
   const [heatmap, setHeatmap] = useState<HeatmapEntry[]>([]);
@@ -283,6 +289,7 @@ const SrsReview = () => {
     setError(null);
     setStatusNotice(null);
     setStats(null);
+    setNamedDeckAvailability(undefined);
     setStatsLoading(false);
     setForecast([]);
     setHeatmap([]);
@@ -345,23 +352,28 @@ const SrsReview = () => {
       const data = await getSrsStats(selectedLanguage);
       if (request !== statsRequest.current) return;
       setStats(data);
-      const [forecastData, heatmapData, analyticsData, suspendedData] = await Promise.allSettled([
+      const [forecastData, heatmapData, analyticsData, suspendedData, scopedDeckData] = await Promise.allSettled([
         getSrsForecast(selectedLanguage, 14),
         getSrsHeatmap(365, selectedLanguage),
         getSrsAnalytics(selectedLanguage),
         getSrsSuspendedCards(selectedLanguage),
+        reviewDeckId == null ? null : getSrsDeckCards(selectedLanguage, { deckId: reviewDeckId, pageSize: 1 }),
       ]);
       if (request !== statsRequest.current) return;
       if (forecastData.status === 'fulfilled') setForecast(forecastData.value);
       if (heatmapData.status === 'fulfilled') setHeatmap(heatmapData.value);
       if (analyticsData.status === 'fulfilled') setAnalytics(analyticsData.value);
       if (suspendedData.status === 'fulfilled') setSuspendedCards(suspendedData.value ?? []);
+      if (reviewDeckId != null && scopedDeckData.status === 'fulfilled' && scopedDeckData.value) {
+        setNamedDeckAvailability({ language: selectedLanguage, deckId: reviewDeckId,
+          due: scopedDeckData.value.dueCount ?? 0, available: scopedDeckData.value.availableTodayCount ?? 0 });
+      }
     } catch (err) {
       console.error('Failed to load stats, forecast, or heatmap:', err);
     } finally {
       if (request === statsRequest.current) setStatsLoading(false);
     }
-  }, [selectedLanguage]);
+  }, [selectedLanguage, reviewDeckId]);
 
   useEffect(() => {
     loadStats();
@@ -506,6 +518,7 @@ const SrsReview = () => {
       const data = await getSrsDueCards(selectedLanguage, {
         status: statusFilter,
         onlyOneTarget,
+        ...(reviewDeckId == null ? {} : { deckId: reviewDeckId }),
         limit: sessionLimit
       });
       if (sessionIdRef.current !== activeSessionId) return;
@@ -623,7 +636,10 @@ const SrsReview = () => {
     setUndoVisible(false); // Hide any existing undo before submitting new
 
     try {
-      const submitted = await submitSrsReview(currentCard.srsCardReviewId, grade, { durationMs });
+      const submitted = await submitSrsReview(currentCard.srsCardReviewId, grade, {
+        durationMs,
+        schedulingRevision: currentCard.schedulingRevision,
+      });
       if (sessionIdRef.current !== activeSessionId) return;
       gradedCardIdsRef.current.add(currentCard.srsCardReviewId);
       setReviewedCount(prev => prev + 1);
@@ -676,6 +692,9 @@ const SrsReview = () => {
           const term = currentCard.term;
           removeCardFromSession(currentCard.srsCardReviewId);
           setStatusNotice(`"${term}" was buried in another session and skipped.`);
+        } else if (errorCode === 'card_schedule_changed') {
+          removeCardFromSession(currentCard.srsCardReviewId);
+          setStatusNotice(`The schedule for "${currentCard.term}" changed and the card was skipped.`);
         } else {
           setError(`Failed to submit review: ${(err as Error)?.message}`);
         }
@@ -813,6 +832,7 @@ const SrsReview = () => {
     storage.setItem('srsSelectedLanguage', langId);
     if (searchParams.has('languageId') || langId) {
       const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('deckId');
       if (langId) nextParams.set('languageId', langId);
       else nextParams.delete('languageId');
       setSearchParams(nextParams, { replace: true });
@@ -843,6 +863,7 @@ const SrsReview = () => {
       const result = shouldReplace
         ? await suspendSrsCard(cardId, {
             replaceNew: true,
+            ...(reviewDeckId == null ? {} : { deckId: reviewDeckId }),
             status: statusFilter,
             onlyOneTarget,
             excludeCardIds: Array.from(new Set([
@@ -988,7 +1009,6 @@ const SrsReview = () => {
 
   // Setup Screen
   if (!sessionStarted) {
-    const availableToday = stats?.reviewableCount ?? stats?.dueCount;
     const estimatedCards = Math.min(sessionLimit, availableToday ?? sessionLimit);
     const recentPace = (stats?.timedReviewsCount30d ?? 0) >= 10 ? stats?.avgReviewDurationMs30d : null;
     const estimatedMinutes = Math.max(1, Math.round(estimatedCards * (recentPace || 15_000) / 60_000));
@@ -1015,10 +1035,10 @@ const SrsReview = () => {
               </div>
               <Row className="text-center g-2 mb-3">
                 <Col>
-                  <div className="srs-stat-value srs-stat-due">{(stats.reviewableCount ?? stats.dueCount ?? 0).toLocaleString()}</div>
+                  <div className="srs-stat-value srs-stat-due">{availableToday?.toLocaleString() ?? '—'}</div>
                   <div className="srs-stat-label">
-                    Due
-                    {stats.dueReviewCount != null && stats.reviewableReviewCount != null && stats.dueReviewCount > stats.reviewableReviewCount ? (
+                    {reviewDeckId == null ? 'Due' : 'Due in this deck'}
+                    {reviewDeckId == null && stats.dueReviewCount != null && stats.reviewableReviewCount != null && stats.dueReviewCount > stats.reviewableReviewCount ? (
                       <small className="text-muted"> (+{(stats.dueReviewCount - stats.reviewableReviewCount).toLocaleString()} queued)</small>
                     ) : ''}
                   </div>
@@ -1386,7 +1406,7 @@ const SrsReview = () => {
                 <Form.Label className="mb-0">Language</Form.Label>
                 <div className="d-flex align-items-center gap-2">
                   <Link
-                    to={selectedLanguage ? `/srs/decks/${selectedLanguage}` : '/srs/decks'}
+                    to={selectedLanguage ? `/srs/decks/${selectedLanguage}${reviewDeckId == null ? '' : `?deckId=${reviewDeckId}`}` : '/srs/decks'}
                     className="btn btn-outline-secondary btn-sm"
                   >
                     Browse cards
@@ -1400,6 +1420,7 @@ const SrsReview = () => {
                   <option key={lang.languageId} value={lang.languageId}>{lang.name}</option>
                 ))}
               </Form.Select>
+              {reviewDeckId != null && <Form.Text>Review uses the deck selected in Browse cards. Daily limits and card totals cover the whole language.</Form.Text>}
             </Form.Group>
 
             <Form.Group className="mb-3" controlId="srs-session-size">
@@ -1464,7 +1485,7 @@ const SrsReview = () => {
                 size="lg"
                 className="flex-grow-1"
                 onClick={startSession}
-                disabled={!selectedLanguage || loading}
+                disabled={!selectedLanguage || loading || (reviewDeckId != null && (statsLoading || availableToday === 0))}
               >
                 {loading ? <><Spinner size="sm" className="me-2" />Loading...</> : 'Start Review'}
               </Button>
@@ -1789,7 +1810,8 @@ const SrsReview = () => {
 
   // Session Complete Screen
   if (sessionComplete) {
-    const remainingDueToday = stats ? (stats.reviewableCount ?? stats.dueCount ?? 0) : 0;
+    const remainingDueToday = availableToday ?? 0;
+    const dueBeforeLimits = reviewDeckId == null ? stats?.dueCount ?? 0 : activeDeckAvailability?.due ?? 0;
     const hasFilterActive = onlyOneTarget || statusFilter.length < 5;
     const hasUntouchedNew = (stats?.dueNewCount ?? stats?.newCards ?? 0) > 0;
     const reviewLimitReached = stats?.dueReviewCount != null && stats?.reviewableReviewCount != null
@@ -1838,7 +1860,7 @@ const SrsReview = () => {
                   <Col><div className="srs-stat-value">{(stats.reviewedToday ?? 0).toLocaleString()}</div><div className="srs-stat-label">Today</div></Col>
                   <Col><div className="srs-stat-value text-success">{(stats.matureCards ?? 0).toLocaleString()}</div><div className="srs-stat-label">Mature</div></Col>
                 </Row>
-                {(stats.dueCount ?? 0) > 0 && remainingDueToday === 0 && (showNewPaused || showNewPausedByReviewLimit || showNewLimitReached || showReviewLimitReached) && (
+                {dueBeforeLimits > 0 && remainingDueToday === 0 && (showNewPaused || showNewPausedByReviewLimit || showNewLimitReached || showReviewLimitReached) && (
                   <Alert variant="info" className="mb-4 text-start py-2 small" data-testid="srs-limit-reached-alert">
                     {showNewPaused && <div>New cards paused (0/day)</div>}
                     {showNewPausedByReviewLimit && <div>New cards paused today while scheduled reviews fill your daily limit</div>}
@@ -1856,7 +1878,8 @@ const SrsReview = () => {
                   ↩ Undo last ({undoTimer}s)
                 </Button>
               )}
-              <Button variant="primary" onClick={startSession} disabled={loading || submitting || (stats != null && remainingDueToday === 0)}>
+              <Button variant="primary" onClick={startSession} disabled={loading || submitting ||
+                (reviewDeckId != null && statsLoading) || (stats != null && remainingDueToday === 0)}>
                 {loading ? 'Loading…' : 'Review More'}
               </Button>
               <Button variant="outline-secondary" disabled={loading || submitting} onClick={() => {

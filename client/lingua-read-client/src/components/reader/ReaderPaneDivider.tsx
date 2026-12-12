@@ -95,13 +95,20 @@ export default function ReaderPaneDivider({
     onLostPointerCapture={() => { if (drag.current) clearDrag(); }}
     onKeyDown={event => {
       const step = event.shiftKey ? 5 : 1;
+      let requestedWidth: number | undefined;
       switch (event.key) {
-        case 'ArrowLeft': resize(appliedWidth - step); break;
-        case 'ArrowRight': resize(appliedWidth + step); break;
-        case 'Home': resize(range.min); break;
-        case 'End': resize(range.max); break;
+        case 'ArrowLeft': requestedWidth = appliedWidth - step; break;
+        case 'ArrowRight': requestedWidth = appliedWidth + step; break;
+        case 'Home': requestedWidth = range.min; break;
+        case 'End': requestedWidth = range.max; break;
+        case 'Escape':
+          if (!drag.current) return;
+          // Keep the pointer captured until release so it can't click the lesson.
+          clearDrag();
+          break;
         default: return;
       }
+      if (requestedWidth !== undefined && !drag.current) resize(requestedWidth);
       event.preventDefault();
       event.stopPropagation();
     }}

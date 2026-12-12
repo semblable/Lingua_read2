@@ -1,6 +1,6 @@
 import { fetchApi } from './client';
 import type { ResponseOf, RequestBodyOf } from '../fetchApi';
-import { tzOffsetMinutes } from '../timezone';
+import { srsTimeQuery } from '../timezone';
 
 export type UserSettings = ResponseOf<'/api/UserSettings', 'get'>;
 export type SrsExampleSentenceDisplay = NonNullable<UserSettings['srsExampleSentenceDisplay']>;
@@ -45,7 +45,7 @@ export const updateUserSettings = (
       const keepaliveOptions = options.keepalive
         ? { keepalive: new TextEncoder().encode(body).byteLength <= 64 * 1024 }
         : {};
-      return await fetchApi<UserSettings>(`/usersettings?timezoneOffsetMinutes=${tzOffsetMinutes()}`, {
+      return await fetchApi<UserSettings>(`/usersettings?${srsTimeQuery()}`, {
         method: 'PUT',
         body,
         ...options,

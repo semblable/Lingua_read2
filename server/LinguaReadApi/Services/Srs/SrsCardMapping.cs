@@ -81,7 +81,8 @@ namespace LinguaReadApi.Services.Srs
         /// <summary>Learning cards due within this window are served early when nothing else is left.</summary>
         public static readonly TimeSpan LearnAhead = TimeSpan.FromMinutes(20);
 
-        public static SrsSchedulerOptions FromUserSettings(UserSettings? settings, int tzOffsetMinutes) => new()
+        public static SrsSchedulerOptions FromUserSettings(UserSettings? settings, int tzOffsetMinutes,
+            TimeZoneInfo? timeZone = null) => new()
         {
             LearningSteps = SrsSchedulerOptions.ParseStepMinutes(
                 settings?.SrsLearningStepMinutes, SrsSchedulerOptions.DefaultLearningSteps),
@@ -94,6 +95,7 @@ namespace LinguaReadApi.Services.Srs
             LapseMinimumIntervalDays = settings?.SrsLapseMinimumIntervalDays is > 0 ? settings.SrsLapseMinimumIntervalDays : 1,
             Parameters = FsrsParameters.ParseOrDefault(settings?.SrsFsrsWeights),
             TimezoneOffsetMinutes = TimezoneOffset.Clamp(tzOffsetMinutes),
+            TimeZone = timeZone,
             DayStartHour = SrsDay.ClampDayStartHour(settings?.SrsDayStartHour ?? SrsDay.DefaultDayStartHour),
         };
     }

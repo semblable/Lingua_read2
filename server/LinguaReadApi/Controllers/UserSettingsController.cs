@@ -13,6 +13,7 @@ using LinguaReadApi.Models;
 using LinguaReadApi.Services;
 using LinguaReadApi.Services.Ai;
 using LinguaReadApi.Services.Srs;
+using LinguaReadApi.Utilities;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -575,7 +576,8 @@ namespace LinguaReadApi.Controllers
             // were stored, a retry would see nothing changed and never reschedule.
             if (scheduleBefore != (settings.SrsDesiredRetention, settings.SrsMaxIntervalDays, settings.SrsFsrsWeights, settings.SrsDayStartHour))
             {
-                await SrsRescheduler.RescheduleUserAsync(_context, userId, settings, timezoneOffsetMinutes);
+                var timeZone = SrsDay.ResolveTimeZone(ControllerContext.HttpContext?.Request.Query["timeZoneId"].ToString());
+                await SrsRescheduler.RescheduleUserAsync(_context, userId, settings, timezoneOffsetMinutes, timeZone: timeZone);
             }
 
             await _context.SaveChangesAsync();

@@ -7,6 +7,7 @@ import {
   getAllLanguages,
   getSrsStats,
   getSrsDeckSettings,
+  getSrsDeckCards,
   updateSrsDeckSettings,
   getSrsDueCards,
   submitSrsReview,
@@ -56,6 +57,7 @@ vi.mock('../utils/api', () => ({
   getAllLanguages: vi.fn(),
   getSrsStats: vi.fn(),
   getSrsDeckSettings: vi.fn(),
+  getSrsDeckCards: vi.fn(),
   updateSrsDeckSettings: vi.fn(),
   getSrsDueCards: vi.fn(),
   submitSrsReview: vi.fn(),
@@ -232,6 +234,18 @@ describe('SrsReview', () => {
     fireEvent.change(select, { target: { value: '1' } });
     return select;
   };
+
+  it('uses the named deck availability when the language still has cards due', async () => {
+    window.history.replaceState({}, '', '/srs?languageId=1&deckId=7');
+    getSrsDeckCards.mockResolvedValue({ dueCount: 0, availableTodayCount: 0, items: [] });
+    renderComponent();
+    await screen.findByText('Due in this deck');
+    await waitFor(() => {
+      expect(getSrsDeckCards).toHaveBeenCalledWith('1', { deckId: 7, pageSize: 1 });
+      expect(screen.getByRole('button', { name: /Start Review/i })).toBeDisabled();
+    });
+    expect(getSrsDueCards).not.toHaveBeenCalled();
+  });
 
   it('saves the selected text example and translation on a card that repeats in the session', async () => {
     getSrsDueCards.mockResolvedValue([{ ...mockCards[0], primaryExamplePhraseId: 1 }]);

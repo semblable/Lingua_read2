@@ -27,6 +27,7 @@ namespace LinguaReadApi.Models
         public string Action { get; set; } = string.Empty;
 
         public string? TagPayload { get; set; }
+        public int? DestinationDeckId { get; set; }
 
         public int RequestedCount { get; set; }
 
@@ -69,6 +70,8 @@ namespace LinguaReadApi.Models
         public int RevisionBefore { get; set; }
 
         public int RevisionAfter { get; set; }
+        public int? BeforeNamedDeckId { get; set; }
+        public int? AfterNamedDeckId { get; set; }
 
         public string? BeforeTags { get; set; }
 

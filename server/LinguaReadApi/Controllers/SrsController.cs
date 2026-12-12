@@ -180,9 +180,13 @@ namespace LinguaReadApi.Controllers
             [FromQuery] int? flag = null,
             [FromQuery] string? tags = null,
             [FromQuery] int limit = 50,
-            [FromQuery] int timezoneOffsetMinutes = 0)
+            [FromQuery] int timezoneOffsetMinutes = 0,
+            [FromQuery] int? deckId = null)
         {
             var userId = GetUserId();
+            if (deckId.HasValue && (languageId is not int scopeLanguageId ||
+                !await IsValidNamedDeckScopeAsync(userId, scopeLanguageId, deckId, HttpContext.RequestAborted)))
+                return NotFound();
             var now = UtcNow;
             limit = Math.Clamp(limit, 1, 200);
 
@@ -206,7 +210,7 @@ namespace LinguaReadApi.Controllers
             var reviewLimits = budgets.Where(b => b.Value.ReviewableReviews > 0)
                 .ToDictionary(b => b.Key, b => b.Value.RemainingReviews);
 
-            query = ApplyStatusFilter(query, status);
+            query = ApplyStatusFilter(ScopeToNamedDeck(query, deckId), status);
 
             if (flag.HasValue && flag.Value > 0)
                 query = query.Where(scr => scr.Flag == flag.Value);
@@ -229,9 +233,9 @@ namespace LinguaReadApi.Controllers
             var newPoolLimits = newLimits.ToDictionary(entry => entry.Key, entry => PoolSize(entry.Value));
             var newCardsPool = await SelectNewCardsAsync(query, userId, newCardOrder, now, limit * overFetch, newPoolLimits);
             var reviewCardsPool = new List<SrsCardReview>();
-            foreach (var (deckId, remaining) in reviewLimits)
+            foreach (var (budgetLanguageId, remaining) in reviewLimits)
                 reviewCardsPool.AddRange(await SelectReviewCardsAsync(
-                    query.Where(card => card.Word.LanguageId == deckId), PoolSize(remaining)));
+                    query.Where(card => card.Word.LanguageId == budgetLanguageId), PoolSize(remaining)));
 
             var allFetchedCards = learningCardsPool.Concat(newCardsPool).Concat(reviewCardsPool).ToList();
             if (!allFetchedCards.Any()) return new List<SrsDueCardDto>();
@@ -340,6 +344,8 @@ namespace LinguaReadApi.Controllers
                 return NotFound("Card not found.");
 
             var card = reviewCard.Card;
+            if ((dto.SchedulingRevision ?? 0) != card.SchedulingRevision)
+                return ScheduleChanged();
             if (card.IsSuspended)
                 return Conflict(new { Message = "Card is suspended.", Code = "card_suspended" });
 
@@ -351,14 +357,18 @@ namespace LinguaReadApi.Controllers
             var requestedReviewAt = dto.ReviewedAt is { } at ? SrsDay.AsUtc(at) : now;
             if (requestedReviewAt > now) requestedReviewAt = now;
             var reviewedAt = requestedReviewAt;
-            if (card.LastReviewedAt is { } lastReviewed && reviewedAt < lastReviewed) reviewedAt = lastReviewed;
+            var lastReviewedAt = card.LastReviewedAt;
+            if (lastReviewedAt == null && card.SchedulingRevision != 0)
+                lastReviewedAt = await _context.SrsReviewLogs.Where(log => log.SrsCardReviewId == card.SrsCardReviewId)
+                    .MaxAsync(log => (DateTime?)log.ReviewedAt);
+            if (lastReviewedAt is { } lastReviewed && reviewedAt < lastReviewed) reviewedAt = lastReviewed;
 
             // SM-2-era cards the backfill hasn't reached yet get their FSRS state from history first.
             await SrsMemoryStateInitializer.EnsureAsync(_context, card, scheduler.Algorithm);
             var before = card.ToSnapshot();
             var outcome = scheduler.Review(before, dto.Grade, reviewedAt);
 
-            var studyDay = SrsDay.UserDay(reviewedAt, day.Options.TimezoneOffsetMinutes, day.Options.DayStartHour);
+            var studyDay = day.Options.StudyDay(reviewedAt);
             if (settings != null)
                 AdvanceStreak(settings, studyDay);
 
@@ -525,13 +535,14 @@ namespace LinguaReadApi.Controllers
                 : !string.IsNullOrEmpty(clientEventId)
                 ? await logs.FirstOrDefaultAsync(log => log.ClientEventId == clientEventId)
                 : await logs
-                    .Where(log => log.ReviewedAt >= cutoffTime && log.Kind != (int)SrsReviewKind.Reading)
+                    .Where(log => !log.IsImported && log.ReviewedAt >= cutoffTime && log.Kind != (int)SrsReviewKind.Reading)
                     .OrderByDescending(log => log.ReviewedAt)
                     .ThenByDescending(log => log.SrsReviewLogId)
                     .FirstOrDefaultAsync();
 
             if (lastLog == null || lastLog.ReviewedAt < cutoffTime)
                 return NotFound(new { Message = "No recent review found to undo." });
+            if (lastLog.IsImported) return Conflict(new { Message = "Imported review history cannot be undone." });
 
             recordLogId(lastLog.SrsReviewLogId);
 
@@ -549,6 +560,7 @@ namespace LinguaReadApi.Controllers
                 .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == lastLog.SrsCardReviewId && scr.UserId == userId);
 
             if (card == null) return NotFound();
+            if (lastLog.SchedulingRevision != card.SchedulingRevision) return ScheduleChanged();
 
             // Restore state
             var lapsesAfterReview = card.Lapses;
@@ -606,7 +618,8 @@ namespace LinguaReadApi.Controllers
             CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
-            var result = await _analytics.GetForecastAsync(userId, languageId, days, timezoneOffsetMinutes, cancellationToken);
+            var result = await _analytics.GetForecastAsync(userId, languageId, days, timezoneOffsetMinutes, cancellationToken,
+                RequestTimeZone());
             return result.Days.Select(p => new SrsForecastDto
             {
                 Date = p.Date,
@@ -686,9 +699,20 @@ namespace LinguaReadApi.Controllers
                         card.Interval < SrsSchedulerSettings.MatureIntervalDays),
                     Mature = g.Count(card => !card.IsLearning && card.LastReviewedAt != null &&
                         card.Interval >= SrsSchedulerSettings.MatureIntervalDays),
-                    ReviewedToday = g.Count(card => card.LastReviewedAt >= day.TodayStartUtc)
                 })
                 .ToListAsync(cancellationToken);
+
+            var localReviews = _context.SrsReviewLogs.AsNoTracking().Where(log => log.UserId == userId && !log.IsImported);
+            var reviewedCardIds = localReviews.Where(log => log.StudyDay == day.Today ||
+                (log.StudyDay == null && log.ReviewedAt >= day.TodayStartUtc && log.ReviewedAt < day.TomorrowStartUtc))
+                .Select(log => log.SrsCardReviewId);
+            // Count each available card once. Use its last review instant for legacy cards
+            // without a corresponding log, while respecting the day stamped on saved reviews.
+            int reviewedToday = await cardQuery.CountAsync(card => reviewedCardIds.Contains(card.SrsCardReviewId) ||
+                (card.PortableSourceId == null && card.LastReviewedAt >= day.TodayStartUtc &&
+                    card.LastReviewedAt < day.TomorrowStartUtc &&
+                    !localReviews.Any(log => log.SrsCardReviewId == card.SrsCardReviewId && log.ReviewedAt == card.LastReviewedAt)),
+                cancellationToken);
 
             var budgetsByDeck = await LoadDeckBudgetsAsync(userId, languageId, settings, day,
                 cardQuery.Where(IsDue(now, day.TomorrowStartUtc)), cardCounts.Select(c => c.LanguageId),
@@ -722,7 +746,7 @@ namespace LinguaReadApi.Controllers
                 : 0;
 
             var supplement = await _analytics.GetStatsSupplementAsync(
-                userId, languageId, timezoneOffsetMinutes, cancellationToken, settings, now);
+                userId, languageId, timezoneOffsetMinutes, cancellationToken, settings, now, day.Options.TimeZone);
 
             return new SrsStatsDto
             {
@@ -740,7 +764,7 @@ namespace LinguaReadApi.Controllers
                 YoungCards = cardCounts.Sum(c => c.Young),
                 MatureCards = cardCounts.Sum(c => c.Mature),
                 TotalPhrases = totalPhrases,
-                ReviewedToday = cardCounts.Sum(c => c.ReviewedToday),
+                ReviewedToday = reviewedToday,
                 MaxNewCards = budgets.Sum(budget => budget.Limits.MaxNewCards),
                 MaxReviews = budgets.Sum(budget => budget.Limits.MaxReviews),
                 StudiedNewCardsToday = budgets.Sum(budget => budget.Studied.NewCards),
@@ -1061,8 +1085,6 @@ namespace LinguaReadApi.Controllers
             var settings = await _context.UserSettings.AsNoTracking()
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
             var day = DayContext(settings, timezoneOffsetMinutes, UtcNow);
-            var tz = day.Options.TimezoneOffsetMinutes;
-            var dayStart = day.Options.DayStartHour;
 
             DateOnly startDay;
             DateOnly? endDay = null;
@@ -1073,13 +1095,13 @@ namespace LinguaReadApi.Controllers
                 int clampedYear = Math.Clamp(year.Value, 1970, 2100);
                 startDay = new DateOnly(clampedYear, 1, 1);
                 endDay = new DateOnly(clampedYear, 12, 31);
-                startUtc = SrsDay.DayStartUtc(startDay, tz, dayStart);
-                endUtc = SrsDay.DayStartUtc(endDay.Value.AddDays(1), tz, dayStart);
+                startUtc = day.Options.StudyDayStartUtc(startDay);
+                endUtc = day.Options.StudyDayStartUtc(endDay.Value.AddDays(1));
             }
             else
             {
                 startDay = day.Today.AddDays(-days);
-                startUtc = SrsDay.DayStartUtc(startDay, tz, dayStart);
+                startUtc = day.Options.StudyDayStartUtc(startDay);
             }
 
             var logQuery = _context.SrsReviewLogs
@@ -1109,7 +1131,7 @@ namespace LinguaReadApi.Controllers
 
             // Keyed by user day (StudyDay when stamped, otherwise derived from ReviewedAt).
             var grouped = reviewRows
-                .Select(r => r.StudyDay ?? SrsDay.UserDay(r.ReviewedAt, tz, dayStart))
+                .Select(r => r.StudyDay ?? day.Options.StudyDay(r.ReviewedAt))
                 .Where(d => d >= startDay && (!endDay.HasValue || d <= endDay.Value))
                 .GroupBy(d => d)
                 .OrderBy(g => g.Key)
@@ -1135,7 +1157,7 @@ namespace LinguaReadApi.Controllers
             var userId = GetUserId();
             int? clampedHeatmapYear = heatmapYear is { } y ? Math.Clamp(y, 1970, 2100) : null;
             var detailed = await _analytics.GetDetailedStatsAsync(
-                userId, languageId, range, clampedHeatmapYear, timezoneOffsetMinutes, cancellationToken);
+                userId, languageId, range, clampedHeatmapYear, timezoneOffsetMinutes, cancellationToken, RequestTimeZone());
             return Ok(detailed);
         }
 
@@ -1147,7 +1169,8 @@ namespace LinguaReadApi.Controllers
             CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
-            var info = await _analytics.GetCardInfoAsync(userId, cardId: cardId, wordId: null, timezoneOffsetMinutes, cancellationToken);
+            var info = await _analytics.GetCardInfoAsync(userId, cardId: cardId, wordId: null, timezoneOffsetMinutes, cancellationToken,
+                RequestTimeZone());
             if (info == null) return NotFound();
             return Ok(info);
         }
@@ -1160,7 +1183,8 @@ namespace LinguaReadApi.Controllers
             CancellationToken cancellationToken = default)
         {
             var userId = GetUserId();
-            var info = await _analytics.GetCardInfoAsync(userId, cardId: null, wordId: wordId, timezoneOffsetMinutes, cancellationToken);
+            var info = await _analytics.GetCardInfoAsync(userId, cardId: null, wordId: wordId, timezoneOffsetMinutes, cancellationToken,
+                RequestTimeZone());
             if (info == null) return NotFound();
             return Ok(info);
         }
@@ -1182,7 +1206,7 @@ namespace LinguaReadApi.Controllers
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
                 var userId = GetUserId();
-                var result = await _analytics.SimulateWorkloadAsync(userId, request, timeoutCts.Token);
+                var result = await _analytics.SimulateWorkloadAsync(userId, request, timeoutCts.Token, RequestTimeZone());
                 return Ok(result);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -1205,7 +1229,20 @@ namespace LinguaReadApi.Controllers
         public async Task<IActionResult> ApplyReadingCredit(int wordId, [FromQuery] int timezoneOffsetMinutes = 0)
         {
             var userId = GetUserId();
-            var now = UtcNow;
+            try
+            {
+                return await RunWithPostgresUserLockAsync(userId,
+                    () => ApplyReadingCreditCoreAsync(userId, wordId, timezoneOffsetMinutes, UtcNow));
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ScheduleChanged();
+            }
+        }
+
+        private async Task<IActionResult> ApplyReadingCreditCoreAsync(Guid userId, int wordId, int timezoneOffsetMinutes,
+            DateTime now)
+        {
             var card = await _context.SrsCardReviews
                 .FirstOrDefaultAsync(scr => scr.WordId == wordId && scr.UserId == userId);
 
@@ -1237,17 +1274,19 @@ namespace LinguaReadApi.Controllers
         private sealed record SrsDayContext(SrsSchedulerOptions Options, DateOnly Today, DateTime NowUtc,
             DateTime TodayStartUtc, DateTime TomorrowStartUtc);
 
-        private static SrsDayContext DayContext(UserSettings? settings, int timezoneOffsetMinutes, DateTime now)
+        private TimeZoneInfo? RequestTimeZone() =>
+            SrsDay.ResolveTimeZone(ControllerContext.HttpContext?.Request.Query["timeZoneId"].ToString());
+
+        private SrsDayContext DayContext(UserSettings? settings, int timezoneOffsetMinutes, DateTime now)
         {
-            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes);
-            var tz = options.TimezoneOffsetMinutes;
-            var today = SrsDay.UserDay(now, tz, options.DayStartHour);
+            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes, RequestTimeZone());
+            var today = options.StudyDay(now);
             return new SrsDayContext(
                 options,
                 today,
                 now,
-                SrsDay.DayStartUtc(today, tz, options.DayStartHour),
-                SrsDay.DayStartUtc(today.AddDays(1), tz, options.DayStartHour));
+                options.StudyDayStartUtc(today),
+                options.StudyDayStartUtc(today.AddDays(1)));
         }
 
         /// <summary>
@@ -1290,7 +1329,7 @@ namespace LinguaReadApi.Controllers
             // Older reviews predate recorded study days. Use their timestamps and
             // pre-review states to carry existing usage into the deck budgets.
             var legacyUsage = _context.SrsReviewLogs.AsNoTracking()
-                .Where(log => log.UserId == userId && log.StudyDay == null
+                .Where(log => log.UserId == userId && !log.IsImported && log.StudyDay == null
                     && log.ReviewedAt >= day.TodayStartUtc && log.ReviewedAt < day.TomorrowStartUtc
                     && log.Kind != (int)SrsReviewKind.Reading && !log.OldIsLearning
                     && (log.OldLastReviewedAt == null || log.OldLastReviewedAt < day.TodayStartUtc))
@@ -1333,21 +1372,23 @@ namespace LinguaReadApi.Controllers
 
         private async Task<bool> ReviewedOnStudyDayAsync(SrsCardReview card, DateOnly studyDay, SrsSchedulerOptions options)
         {
-            if (card.LastReviewedAt is not { } lastReviewedAt) return false;
+            var lastReviewedAt = card.LastReviewedAt;
+            if (lastReviewedAt == null && card.SchedulingRevision == 0) return false;
 
-            var start = SrsDay.DayStartUtc(studyDay, options.TimezoneOffsetMinutes, options.DayStartHour);
-            var end = SrsDay.DayStartUtc(studyDay.AddDays(1), options.TimezoneOffsetMinutes, options.DayStartHour);
+            var start = options.StudyDayStartUtc(studyDay);
+            var end = options.StudyDayStartUtc(studyDay.AddDays(1));
             var recordedDays = await _context.SrsReviewLogs.AsNoTracking()
-                .Where(log => log.SrsCardReviewId == card.SrsCardReviewId &&
+                .Where(log => log.SrsCardReviewId == card.SrsCardReviewId && !log.IsImported &&
                     (log.StudyDay == studyDay || (log.ReviewedAt >= start && log.ReviewedAt < end
                         && (log.StudyDay == null || log.ReviewedAt == lastReviewedAt))))
-                .Select(log => log.StudyDay)
+                .Select(log => new { log.StudyDay, log.Kind })
                 .ToListAsync();
 
             // A legacy/imported card can have a last review timestamp without a log.
             // A stamped log wins over the timestamp when the reviewing device changes zones.
-            return recordedDays.Any(day => day == studyDay || day == null)
-                || (recordedDays.Count == 0 && lastReviewedAt >= start && lastReviewedAt < end);
+            return recordedDays.Any(log => log.Kind != (int)SrsReviewKind.Reading &&
+                    (log.StudyDay == studyDay || log.StudyDay == null))
+                || (card.PortableSourceId == null && recordedDays.Count == 0 && lastReviewedAt is { } last && last >= start && last < end);
         }
 
         private static void AdvanceStreak(UserSettings settings, DateOnly reviewDay)
@@ -1373,16 +1414,16 @@ namespace LinguaReadApi.Controllers
 
         private async Task RevertStreakAsync(UserSettings settings, SrsReviewLog log, SrsSchedulerOptions options)
         {
-            var tz = options.TimezoneOffsetMinutes;
-            var reviewDay = log.StudyDay ?? SrsDay.UserDay(log.ReviewedAt, tz, options.DayStartHour);
+            var reviewDay = log.StudyDay ?? options.StudyDay(log.ReviewedAt);
             if (StudyDay(settings) != reviewDay) return;
 
             // Revert the streak if this undo leaves no other reviews that day
-            var dayStartUtc = SrsDay.DayStartUtc(reviewDay, tz, options.DayStartHour);
-            var nextDayStartUtc = SrsDay.DayStartUtc(reviewDay.AddDays(1), tz, options.DayStartHour);
+            var dayStartUtc = options.StudyDayStartUtc(reviewDay);
+            var nextDayStartUtc = options.StudyDayStartUtc(reviewDay.AddDays(1));
             bool hasOtherReviewsThatDay = await _context.SrsReviewLogs.AnyAsync(l =>
                 l.UserId == log.UserId
                 && l.SrsReviewLogId != log.SrsReviewLogId
+                && !l.IsImported
                 && l.Kind != (int)SrsReviewKind.Reading
                 && (l.StudyDay == reviewDay ||
                     (l.StudyDay == null && l.ReviewedAt >= dayStartUtc && l.ReviewedAt < nextDayStartUtc)));
@@ -1390,7 +1431,7 @@ namespace LinguaReadApi.Controllers
 
             var previous = await _context.SrsReviewLogs
                 .AsNoTracking()
-                .Where(l => l.UserId == log.UserId && l.Kind != (int)SrsReviewKind.Reading
+                .Where(l => l.UserId == log.UserId && !l.IsImported && l.Kind != (int)SrsReviewKind.Reading
                     && (l.StudyDay < reviewDay || (l.StudyDay == null && l.ReviewedAt < dayStartUtc)))
                 .GroupBy(_ => 1)
                 .Select(g => new
@@ -1402,7 +1443,7 @@ namespace LinguaReadApi.Controllers
             var previousDay = previous?.RecordedDay;
             if (previous?.LegacyReviewedAt is { } legacyReviewedAt)
             {
-                var legacyDay = SrsDay.UserDay(legacyReviewedAt, tz, options.DayStartHour);
+                var legacyDay = options.StudyDay(legacyReviewedAt);
                 if (previousDay == null || legacyDay > previousDay) previousDay = legacyDay;
             }
 
@@ -1454,6 +1495,7 @@ namespace LinguaReadApi.Controllers
             SrsCardReviewId = card.SrsCardReviewId,
             Grade = grade,
             ReviewedAt = reviewedAt,
+            SchedulingRevision = card.SchedulingRevision,
             OldInterval = card.Interval,
             OldRepetitions = card.Repetitions,
             OldNextReviewAt = card.NextReviewAt,
@@ -1517,6 +1559,7 @@ namespace LinguaReadApi.Controllers
             return new SrsDueCardDto
             {
                 SrsCardReviewId = card.SrsCardReviewId,
+                SchedulingRevision = card.SchedulingRevision,
                 WordId = card.WordId,
                 Term = card.Word.Term,
                 Translation = card.Word.Translation?.Translation ?? "",
@@ -1588,7 +1631,7 @@ namespace LinguaReadApi.Controllers
             var thirtyDaysAgo = now.AddDays(-30);
             var settings = await _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == userId);
             var dayOptions = DayContext(settings, timezoneOffsetMinutes, now).Options;
-            string UserDate(DateTime t) => SrsDay.UserDay(t, dayOptions.TimezoneOffsetMinutes, dayOptions.DayStartHour)
+            string UserDate(DateTime t) => dayOptions.StudyDay(t)
                 .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
             // Review logs of the last 30 days, filtered and projected in the database
@@ -1761,6 +1804,7 @@ namespace LinguaReadApi.Controllers
             var targetWords = allDueCards.Select(card => new SrsStoryWordDto
             {
                 SrsCardReviewId = card.SrsCardReviewId,
+                SchedulingRevision = card.SchedulingRevision,
                 WordId = card.WordId,
                 Term = card.Word.Term,
                 Translation = card.Word.Translation?.Translation ?? "",
@@ -1827,6 +1871,7 @@ namespace LinguaReadApi.Controllers
                 microContexts.Add(new SrsMicroContextDto
                 {
                     SrsCardReviewId = tw.SrsCardReviewId,
+                    SchedulingRevision = tw.SchedulingRevision,
                     WordId = tw.WordId,
                     Term = tw.Term,
                     Translation = tw.Translation,
@@ -1919,7 +1964,8 @@ namespace LinguaReadApi.Controllers
             List<SrsCardReview> cards,
             bool emitClozeSentence,
             CancellationToken cancellationToken = default,
-            SrsUnknownWordCounter? wordCounter = null)
+            SrsUnknownWordCounter? wordCounter = null,
+            bool countUnknownWords = true)
         {
             var cardWordIds = cards.Select(c => c.WordId).Distinct().ToList();
             var phrases = await _context.SrsPhrases
@@ -1960,11 +2006,14 @@ namespace LinguaReadApi.Controllers
                     phrase => MinedSourceLanguage(phrase, languageIdForCard), emitClozeSentence, out var cloze);
                 if (primary == null) continue;
                 prompts[card.SrsCardReviewId] = (primary.SrsPhraseId, cloze);
-                examples.Add(new SrsUnknownWordCounter.Sentence(card.SrsCardReviewId, card.WordId, languageIdForCard,
-                    primary.Sentence, MinedSourceLanguage(primary, languageIdForCard)));
+                if (countUnknownWords)
+                    examples.Add(new SrsUnknownWordCounter.Sentence(card.SrsCardReviewId, card.WordId, languageIdForCard,
+                        primary.Sentence, MinedSourceLanguage(primary, languageIdForCard)));
             }
-            wordCounter ??= new SrsUnknownWordCounter(_context, userId);
-            var unknownCounts = await wordCounter.CountAsync(examples, cardLanguages, cancellationToken);
+            var unknownCounts = countUnknownWords
+                ? await (wordCounter ?? new SrsUnknownWordCounter(_context, userId))
+                    .CountAsync(examples, cardLanguages, cancellationToken)
+                : [];
 
             return new DueCardMetadata(phrasesByWordId, prompts, unknownCounts);
         }
@@ -1994,6 +2043,7 @@ namespace LinguaReadApi.Controllers
             DateTime now,
             CancellationToken cancellationToken = default)
         {
+            if (!await IsValidNamedDeckScopeAsync(userId, languageId, request.DeckId, cancellationToken)) return null;
             var settings = await _context.UserSettings.AsNoTracking()
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
             var day = DayContext(settings, timezoneOffsetMinutes, now);
@@ -2002,6 +2052,7 @@ namespace LinguaReadApi.Controllers
                 cancellationToken: cancellationToken);
             if (!budgets.TryGetValue(languageId, out var budget) || budget.ReviewableNew <= 0)
                 return null;
+            baseQuery = ScopeToNamedDeck(baseQuery, request.DeckId);
 
             var excludedIds = (request.ExcludeCardIds ?? [])
                 .Where(id => id > 0 && id != suspendedCardId)
@@ -2331,6 +2382,7 @@ namespace LinguaReadApi.Controllers
     public class SrsDueCardDto
     {
         public int SrsCardReviewId { get; set; }
+        public int SchedulingRevision { get; set; }
         public int WordId { get; set; }
         public string Term { get; set; } = string.Empty;
         public string Translation { get; set; } = string.Empty;
@@ -2382,6 +2434,9 @@ namespace LinguaReadApi.Controllers
         [Required]
         [Range(0, 3)]
         public int Grade { get; set; } // 0=Again, 1=Hard, 2=Good, 3=Easy
+
+        [Range(0, int.MaxValue)]
+        public int? SchedulingRevision { get; set; }
 
         /// <summary>Idempotency key; a replay with the same key returns the first result.</summary>
         [StringLength(64)]
@@ -2637,6 +2692,7 @@ namespace LinguaReadApi.Controllers
     public class SrsSuspendRequestDto
     {
         public bool ReplaceNew { get; set; }
+        public int? DeckId { get; set; }
 
         [StringLength(32)]
         public string? Status { get; set; }
@@ -2700,6 +2756,7 @@ namespace LinguaReadApi.Controllers
     public class SrsStoryWordDto
     {
         public int SrsCardReviewId { get; set; }
+        public int SchedulingRevision { get; set; }
         public int WordId { get; set; }
         public string Term { get; set; } = string.Empty;
         public string Translation { get; set; } = string.Empty;
@@ -2714,6 +2771,7 @@ namespace LinguaReadApi.Controllers
     public class SrsMicroContextDto
     {
         public int SrsCardReviewId { get; set; }
+        public int SchedulingRevision { get; set; }
         public int WordId { get; set; }
         public string Term { get; set; } = string.Empty;
         public string Translation { get; set; } = string.Empty;

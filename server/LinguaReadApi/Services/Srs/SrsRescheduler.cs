@@ -21,9 +21,10 @@ namespace LinguaReadApi.Services.Srs
         /// Does not save; returns the number of cards rescheduled.
         /// </summary>
         public static async Task<int> RescheduleUserAsync(
-            AppDbContext db, Guid userId, UserSettings? settings, int tzOffsetMinutes, CancellationToken cancellationToken = default)
+            AppDbContext db, Guid userId, UserSettings? settings, int tzOffsetMinutes,
+            CancellationToken cancellationToken = default, TimeZoneInfo? timeZone = null)
         {
-            var scheduler = new SrsScheduler(SrsSchedulerSettings.FromUserSettings(settings, tzOffsetMinutes));
+            var scheduler = new SrsScheduler(SrsSchedulerSettings.FromUserSettings(settings, tzOffsetMinutes, timeZone));
             var cards = await db.SrsCardReviews
                 .Where(c => c.UserId == userId && !c.IsLearning && c.LastReviewedAt != null && c.Stability != null)
                 .ToListAsync(cancellationToken);

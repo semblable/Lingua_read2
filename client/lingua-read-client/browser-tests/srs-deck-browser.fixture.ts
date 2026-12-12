@@ -1,6 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 import type { SrsDeckCardRow, SrsDeckSummary, SrsCardInfo } from '../src/utils/api/srs';
 import type { SrsCardPreview } from '../src/utils/api/srsCardContent';
+import type { SrsPracticeRequest, SrsSavedDeckSearch } from '../src/utils/api/srsDeckTools';
 import { foldForSearch } from '../src/utils/searchText';
 import { audioLesson, dashboard, goalSuggestion, languages, recommendations } from './data';
 
@@ -174,6 +175,8 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
       { wordId: 951, languageId: 22, term: 'libro', translation: 'book', wordStatus: 3 },
     ];
     const bulkOps = new Map<string, BulkOpRecord>();
+    const savedSearches = new Map<number, SrsSavedDeckSearch[]>();
+    let nextSearchId = 1;
     let nextCardId = 700;
     let nextWordId = 1000;
     const unexpectedRequests: string[] = [];
@@ -338,6 +341,37 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
         return;
       }
 
+      const namedDecksMatch = url.pathname.match(/^\/api\/srs\/decks\/(\d+)\/named$/);
+      if (method === 'GET' && namedDecksMatch) {
+        const langId = Number(namedDecksMatch[1]);
+        await route.fulfill({ json: [{ deckId: 0, name: 'Default', totalCards: cards.filter(card => card.languageId === langId).length }] });
+        return;
+      }
+
+      const searchesMatch = url.pathname.match(/^\/api\/srs\/decks\/(\d+)\/searches$/);
+      if (searchesMatch && (method === 'GET' || method === 'POST')) {
+        const langId = Number(searchesMatch[1]);
+        const searches = savedSearches.get(langId) ?? [];
+        if (method === 'POST') {
+          const search: SrsSavedDeckSearch = { ...request.postDataJSON(), searchId: nextSearchId++ };
+          searches.push(search);
+          savedSearches.set(langId, searches);
+          writeCount++;
+          await route.fulfill({ json: search });
+        } else await route.fulfill({ json: searches });
+        return;
+      }
+
+      const practiceMatch = url.pathname.match(/^\/api\/srs\/decks\/(\d+)\/practice$/);
+      if (method === 'POST' && practiceMatch) {
+        const body = request.postDataJSON() as SrsPracticeRequest;
+        const search = foldForSearch(body.filters.search ?? '');
+        const matches = cards.filter(card => card.languageId === Number(practiceMatch[1]) &&
+          !card.row.isSuspended && !card.row.isBuried && foldForSearch(card.row.term).includes(search));
+        await route.fulfill({ json: { cardType: 'translation', cards: matches.map(card => card.row) } });
+        return;
+      }
+
       const deckCardsMatch = url.pathname.match(/^\/api\/srs\/decks\/(\d+)\/cards$/);
       if (method === 'GET' && deckCardsMatch) {
         const langId = Number(deckCardsMatch[1]);
@@ -408,6 +442,8 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
           filtered = filtered.filter(r => r.exampleSentenceDisabled);
         } else if (exampleState === 'has_saved') {
           filtered = filtered.filter(r => !r.exampleSentenceDisabled && (r.savedExampleCount ?? 0) > 0);
+        } else if (exampleState === 'no_usable_cloze') {
+          filtered = filtered.filter(r => !r.exampleSentenceDisabled && !deckCards.find(c => c.row === r)?.clozeSentence);
         }
 
         filtered = [...filtered].sort((a, b) => {

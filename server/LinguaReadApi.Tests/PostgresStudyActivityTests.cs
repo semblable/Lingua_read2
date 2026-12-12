@@ -1391,6 +1391,13 @@ public class PostgresStudyActivityTests
         Assert.Equal(0, await c.SrsCardReviews.Select(card => card.MetadataRevision).SingleAsync());
         Assert.Empty(await c.SrsBulkOperations.ToListAsync());
         Assert.Empty(await c.SrsBulkOperationItems.ToListAsync());
+        Assert.Equal(0, await c.SrsCardReviews.Select(card => card.SchedulingRevision).SingleAsync());
+        Assert.Null(await c.SrsCardReviews.Select(card => card.NamedDeckId).SingleAsync());
+        Assert.Null(await c.SrsCardReviews.Select(card => card.PortableSourceId).SingleAsync());
+        Assert.Equal(0, await c.SrsReviewLogs.Select(log => log.SchedulingRevision).SingleAsync());
+        Assert.False(await c.SrsReviewLogs.Select(log => log.IsImported).SingleAsync());
+        Assert.Empty(await c.SrsNamedDecks.ToListAsync());
+        Assert.Empty(await c.SrsSavedSearches.ToListAsync());
         Assert.Equal(beforeData, await Snapshot(c));
         await migrator.MigrateAsync(before); // Empty ledger can be removed.
         Assert.Equal(beforeData, await Snapshot(c));
@@ -1908,11 +1915,13 @@ public class PostgresStudyActivityTests
         c.ChangeTracker.Clear();
         var words = await c.Words.Select(w => new { w.WordId, w.UserId, w.LanguageId, w.Term, w.Status, w.CreatedAt }).ToArrayAsync();
         var reviewLogs = await c.Database.SqlQueryRaw<string>("""
-            SELECT (to_jsonb(log) - 'WordStatusIntentAt' - 'StudyDay' - 'DurationMs')::text AS "Value"
+            SELECT (to_jsonb(log) - 'WordStatusIntentAt' - 'StudyDay' - 'DurationMs'
+                - 'SchedulingRevision' - 'IsImported')::text AS "Value"
             FROM "SrsReviewLogs" log ORDER BY "SrsReviewLogId"
             """).ToArrayAsync();
         var cards = await c.Database.SqlQueryRaw<string>("""
-            SELECT (to_jsonb(card) - 'ExampleSentenceDisabled' - 'SelectedExamplePhraseId' - 'MetadataRevision')::text AS "Value"
+            SELECT (to_jsonb(card) - 'ExampleSentenceDisabled' - 'SelectedExamplePhraseId' - 'MetadataRevision'
+                - 'SchedulingRevision' - 'NamedDeckId' - 'PortableSourceId')::text AS "Value"
             FROM "SrsCardReviews" card ORDER BY "SrsCardReviewId"
             """).ToArrayAsync();
         Array[] rows = [await c.WordTranslations.ToArrayAsync(), await c.SrsPhrases.ToArrayAsync(),

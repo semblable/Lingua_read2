@@ -10,20 +10,23 @@ import { queuedSentenceCursorTime, rememberSentenceProgress } from '../sentenceP
 import { offlineSessionRevision } from './events';
 import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 import { readOfflineAccount } from '../storage';
+import { srsTimeQuery } from '../timezone';
 
 const fetchApi = (endpoint: string, options: FetchApiOptions) =>
   request(endpoint, { ...options, suppressAuthRedirect: true });
 
 export const productionSyncHandlers: SyncHandlers = {
   srsReview: async ({ payload }) => {
-    await fetchApi(`/srs/review?timezoneOffsetMinutes=${payload.timezoneOffsetMinutes ?? 0}`, {
+    const timeParams = srsTimeQuery(new URLSearchParams(), payload.timezoneOffsetMinutes ?? 0, payload.timeZoneId ?? null);
+    await fetchApi(`/srs/review?${timeParams}`, {
       method: 'POST',
       body: JSON.stringify({
         srsCardReviewId: payload.cardId,
         grade: payload.grade,
         clientEventId: payload.clientEventId,
         reviewedAt: payload.reviewedAt,
-        ...(payload.durationMs !== undefined ? { durationMs: payload.durationMs } : {}),
+        durationMs: payload.durationMs,
+        schedulingRevision: payload.schedulingRevision,
       }),
     });
     clearLanguageVocabularyCache();

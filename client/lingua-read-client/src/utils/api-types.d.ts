@@ -3917,6 +3917,7 @@ export interface paths {
                     tags?: string;
                     limit?: number;
                     timezoneOffsetMinutes?: number;
+                    deckId?: number;
                 };
                 header?: never;
                 path?: never;
@@ -4901,6 +4902,7 @@ export interface paths {
                     page?: number;
                     pageSize?: number;
                     timezoneOffsetMinutes?: number;
+                    deckId?: number;
                 };
                 header?: never;
                 path: {
@@ -5091,6 +5093,500 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/searches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsSavedSearchDto"][];
+                        "application/json": components["schemas"]["SrsSavedSearchDto"][];
+                        "text/json": components["schemas"]["SrsSavedSearchDto"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsSaveSearchDto"];
+                    "text/json": components["schemas"]["SrsSaveSearchDto"];
+                    "application/*+json": components["schemas"]["SrsSaveSearchDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsSavedSearchDto"];
+                        "application/json": components["schemas"]["SrsSavedSearchDto"];
+                        "text/json": components["schemas"]["SrsSavedSearchDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/searches/{searchId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                    searchId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsSaveSearchDto"];
+                    "text/json": components["schemas"]["SrsSaveSearchDto"];
+                    "application/*+json": components["schemas"]["SrsSaveSearchDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsSavedSearchDto"];
+                        "application/json": components["schemas"]["SrsSavedSearchDto"];
+                        "text/json": components["schemas"]["SrsSavedSearchDto"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                    searchId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/practice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: {
+                    timezoneOffsetMinutes?: number;
+                };
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsDeckPracticeRequest"];
+                    "text/json": components["schemas"]["SrsDeckPracticeRequest"];
+                    "application/*+json": components["schemas"]["SrsDeckPracticeRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsDeckPracticeDto"];
+                        "application/json": components["schemas"]["SrsDeckPracticeDto"];
+                        "text/json": components["schemas"]["SrsDeckPracticeDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/named": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsNamedDeckDto"][];
+                        "application/json": components["schemas"]["SrsNamedDeckDto"][];
+                        "text/json": components["schemas"]["SrsNamedDeckDto"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsNamedDeckNameDto"];
+                    "text/json": components["schemas"]["SrsNamedDeckNameDto"];
+                    "application/*+json": components["schemas"]["SrsNamedDeckNameDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsNamedDeckDto"];
+                        "application/json": components["schemas"]["SrsNamedDeckDto"];
+                        "text/json": components["schemas"]["SrsNamedDeckDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/named/{deckId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                    deckId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsNamedDeckNameDto"];
+                    "text/json": components["schemas"]["SrsNamedDeckNameDto"];
+                    "application/*+json": components["schemas"]["SrsNamedDeckNameDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsNamedDeckDto"];
+                        "application/json": components["schemas"]["SrsNamedDeckDto"];
+                        "text/json": components["schemas"]["SrsNamedDeckDto"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                    deckId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    deckId?: number;
+                    includeProgress?: boolean;
+                };
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsPortableDeckDto"];
+                        "application/json": components["schemas"]["SrsPortableDeckDto"];
+                        "text/json": components["schemas"]["SrsPortableDeckDto"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsPortableImportDto"];
+                    "text/json": components["schemas"]["SrsPortableImportDto"];
+                    "application/*+json": components["schemas"]["SrsPortableImportDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsPortableImportResultDto"];
+                        "application/json": components["schemas"]["SrsPortableImportResultDto"];
+                        "text/json": components["schemas"]["SrsPortableImportResultDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/decks/{languageId}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    languageId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsPortableImportDto"];
+                    "text/json": components["schemas"]["SrsPortableImportDto"];
+                    "application/*+json": components["schemas"]["SrsPortableImportDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsPortableImportResultDto"];
+                        "application/json": components["schemas"]["SrsPortableImportResultDto"];
+                        "text/json": components["schemas"]["SrsPortableImportResultDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/Srs/cards/{cardId}/schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: {
+                    timezoneOffsetMinutes?: number;
+                };
+                header?: never;
+                path: {
+                    cardId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SrsScheduleRepairDto"];
+                    "text/json": components["schemas"]["SrsScheduleRepairDto"];
+                    "application/*+json": components["schemas"]["SrsScheduleRepairDto"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": components["schemas"]["SrsCardInfoDto"];
+                        "application/json": components["schemas"]["SrsCardInfoDto"];
+                        "text/json": components["schemas"]["SrsCardInfoDto"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -8426,6 +8922,8 @@ export interface components {
             action: string;
             cardIds: number[];
             tags?: string[] | null;
+            /** Format: int32 */
+            destinationDeckId?: number | null;
         };
         SrsBulkCardActionResultDto: {
             operationId?: string | null;
@@ -8553,6 +9051,10 @@ export interface components {
             /** Format: int32 */
             srsCardReviewId?: number;
             /** Format: int32 */
+            schedulingRevision?: number;
+            /** Format: int32 */
+            latestReviewLogId?: number | null;
+            /** Format: int32 */
             wordId?: number;
             term?: string | null;
             translation?: string | null;
@@ -8675,6 +9177,8 @@ export interface components {
         SrsCreateDeckCardDto: {
             /** Format: int32 */
             wordId?: number | null;
+            /** Format: int32 */
+            deckId?: number | null;
             term?: string | null;
             translation?: string | null;
             /** Format: int32 */
@@ -8691,6 +9195,8 @@ export interface components {
         SrsDeckCardRowDto: {
             /** Format: int32 */
             srsCardReviewId?: number;
+            /** Format: int32 */
+            deckId?: number;
             /** Format: int32 */
             wordId?: number;
             term?: string | null;
@@ -8740,6 +9246,15 @@ export interface components {
             availableTags?: string[] | null;
             items?: components["schemas"]["SrsDeckCardRowDto"][] | null;
         };
+        SrsDeckPracticeDto: {
+            cardType?: string | null;
+            cards?: components["schemas"]["SrsDueCardDto"][] | null;
+        };
+        SrsDeckPracticeRequest: {
+            /** Format: int32 */
+            deckId?: number | null;
+            filters: components["schemas"]["SrsDeckSearchFilters"];
+        };
         SrsDeckSavedTermDto: {
             /** Format: int32 */
             wordId?: number;
@@ -8763,6 +9278,17 @@ export interface components {
             /** Format: int32 */
             totalPages?: number;
             items?: components["schemas"]["SrsDeckSavedTermDto"][] | null;
+        };
+        SrsDeckSearchFilters: {
+            search?: string | null;
+            stage?: string | null;
+            availability?: string | null;
+            tags?: string | null;
+            flag?: string | null;
+            leech?: boolean;
+            missingTranslation?: boolean;
+            exampleState?: string | null;
+            sortBy?: string | null;
         };
         SrsDeckSettingsDto: {
             /** Format: date */
@@ -8852,6 +9378,8 @@ export interface components {
         SrsDueCardDto: {
             /** Format: int32 */
             srsCardReviewId?: number;
+            /** Format: int32 */
+            schedulingRevision?: number;
             /** Format: int32 */
             wordId?: number;
             term?: string | null;
@@ -9001,6 +9529,8 @@ export interface components {
             /** Format: int32 */
             srsCardReviewId?: number;
             /** Format: int32 */
+            schedulingRevision?: number;
+            /** Format: int32 */
             wordId?: number;
             term?: string | null;
             translation?: string | null;
@@ -9017,6 +9547,16 @@ export interface components {
             textId?: number | null;
             textTitle?: string | null;
         };
+        SrsNamedDeckDto: {
+            /** Format: int32 */
+            deckId?: number;
+            name?: string | null;
+            /** Format: int32 */
+            totalCards?: number;
+        };
+        SrsNamedDeckNameDto: {
+            name: string;
+        };
         SrsPhraseDto: {
             /** Format: int32 */
             srsPhraseId?: number;
@@ -9024,6 +9564,100 @@ export interface components {
             textTitle?: string | null;
             /** Format: date-time */
             createdAt?: string;
+        };
+        SrsPortableCardDto: {
+            sourceId: string;
+            term: string;
+            translation?: string | null;
+            /** Format: int32 */
+            flag?: number;
+            tags: string[];
+            examplesDisabled?: boolean;
+            examples: components["schemas"]["SrsPortableExampleDto"][];
+            progress?: components["schemas"]["SrsPortableProgressDto"];
+        };
+        SrsPortableDeckDto: {
+            /** Format: int32 */
+            version?: number;
+            name?: string | null;
+            languageCode: string;
+            cards: components["schemas"]["SrsPortableCardDto"][];
+        };
+        SrsPortableExampleDto: {
+            sentence?: string | null;
+            sourceTitle?: string | null;
+            /** Format: date-time */
+            createdAt?: string;
+            selected?: boolean;
+        };
+        SrsPortableImportDto: {
+            package: components["schemas"]["SrsPortableDeckDto"];
+            /** Format: int32 */
+            deckId?: number | null;
+            restoreProgress?: boolean;
+        };
+        SrsPortableImportItemDto: {
+            term?: string | null;
+            outcome?: string | null;
+            restoresProgress?: boolean;
+        };
+        SrsPortableImportResultDto: {
+            /** Format: int32 */
+            additions?: number;
+            /** Format: int32 */
+            skipped?: number;
+            items?: components["schemas"]["SrsPortableImportItemDto"][] | null;
+        };
+        SrsPortableProgressDto: {
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            dueAt?: string;
+            /** Format: date-time */
+            lastReviewedAt?: string | null;
+            /** Format: int32 */
+            interval?: number;
+            /** Format: int32 */
+            repetitions?: number;
+            /** Format: int32 */
+            lapses?: number;
+            /** Format: double */
+            stability?: number | null;
+            /** Format: double */
+            difficulty?: number | null;
+            isLearning?: boolean;
+            /** Format: int32 */
+            learningStep?: number;
+            hasGraduated?: boolean;
+            history: components["schemas"]["SrsPortableReviewDto"][];
+        };
+        SrsPortableReviewDto: {
+            /** Format: date-time */
+            reviewedAt?: string;
+            /** Format: int32 */
+            grade?: number;
+            /** Format: int32 */
+            kind?: number;
+            /** Format: int32 */
+            durationMs?: number | null;
+            /** Format: date */
+            studyDay?: string | null;
+            /** Format: int32 */
+            newInterval?: number | null;
+            /** Format: int32 */
+            oldInterval?: number;
+            wasLearning?: boolean;
+            hadGraduated?: boolean;
+            /** Format: date-time */
+            previousReviewAt?: string | null;
+            /** Format: double */
+            oldStability?: number | null;
+            /** Format: double */
+            oldDifficulty?: number | null;
+            /** Format: int32 */
+            wordStatusBefore?: number | null;
+            /** Format: int32 */
+            wordStatusAfter?: number | null;
         };
         SrsRetentionTradeoffPointDto: {
             /** Format: double */
@@ -9103,6 +9737,8 @@ export interface components {
             srsCardReviewId: number;
             /** Format: int32 */
             grade: number;
+            /** Format: int32 */
+            schedulingRevision?: number | null;
             clientEventId?: string | null;
             /** Format: date-time */
             reviewedAt?: string | null;
@@ -9154,6 +9790,35 @@ export interface components {
             /** Format: double */
             avgMsPerTimedReview?: number | null;
             buckets?: components["schemas"]["SrsReviewsHistoryBucketDto"][] | null;
+        };
+        SrsSaveSearchDto: {
+            name: string;
+            /** Format: int32 */
+            deckId?: number | null;
+            filters: components["schemas"]["SrsDeckSearchFilters"];
+        };
+        SrsSavedSearchDto: {
+            /** Format: int32 */
+            searchId?: number;
+            name?: string | null;
+            /** Format: int32 */
+            deckId?: number | null;
+            filters?: components["schemas"]["SrsDeckSearchFilters"];
+        };
+        SrsScheduleRepairDto: {
+            action: string;
+            /** Format: date */
+            dueDate?: string | null;
+            /** Format: int32 */
+            dueTimezoneOffsetMinutes?: number | null;
+            /** Format: int32 */
+            expectedSchedulingRevision?: number;
+            /** Format: int32 */
+            expectedLatestReviewLogId?: number | null;
+            /** Format: date-time */
+            expectedNextReviewAt?: string;
+            /** Format: date-time */
+            expectedLastReviewedAt?: string | null;
         };
         SrsSimulationDayDto: {
             /** Format: int32 */
@@ -9299,6 +9964,8 @@ export interface components {
         };
         SrsSuspendRequestDto: {
             replaceNew?: boolean;
+            /** Format: int32 */
+            deckId?: number | null;
             status?: string | null;
             onlyOneTarget?: boolean;
             excludeCardIds?: number[] | null;

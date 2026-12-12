@@ -1,5 +1,5 @@
 import { foldForSearch } from './searchText';
-import { tzOffsetMinutes } from './timezone';
+import type { SrsDeckSearchFilters, SrsSavedDeckSearch } from './api/srsDeckTools';
 
 const LEARN_AHEAD_MS = 20 * 60 * 1000;
 const MIN_TZ_OFFSET_MINUTES = -14 * 60;
@@ -19,7 +19,7 @@ export function computeCardIsDue(
   isBuried: boolean,
   nowMs: number,
   dayStartHour: number = 4,
-  timezoneOffsetMinutes: number = tzOffsetMinutes()
+  timezoneOffsetMinutes?: number
 ): boolean {
   if (isSuspended || isBuried) return false;
   const nextReviewMs = parseUtcMs(nextReviewAt);
@@ -30,10 +30,20 @@ export function computeCardIsDue(
     return nextReviewMs <= nowMs + LEARN_AHEAD_MS;
   }
 
+  const startHour = Number.isInteger(dayStartHour) && dayStartHour >= 0 && dayStartHour <= 23 ? dayStartHour : 4;
+  if (timezoneOffsetMinutes === undefined) {
+    const now = new Date(nowMs);
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const date = now.getDate();
+    const todayRollover = new Date(year, month, date, startHour).getTime();
+    const nextRollover = nowMs < todayRollover ? todayRollover : new Date(year, month, date + 1, startHour).getTime();
+    return nextReviewMs < nextRollover;
+  }
+
   const rawTz = Number.isFinite(timezoneOffsetMinutes) ? Math.trunc(timezoneOffsetMinutes) : 0;
   const clampedTz = Math.max(MIN_TZ_OFFSET_MINUTES, Math.min(MAX_TZ_OFFSET_MINUTES, rawTz));
   const tzMs = clampedTz * 60_000;
-  const startHour = Number.isInteger(dayStartHour) && dayStartHour >= 0 && dayStartHour <= 23 ? dayStartHour : 4;
   const shifted = new Date(nowMs + tzMs - startHour * 3_600_000);
   const userDayStartMs = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
   const tomorrowStartUtcMs = userDayStartMs + 86_400_000 + startHour * 3_600_000 - tzMs;
@@ -44,7 +54,7 @@ export const DECK_STAGES = ['new', 'learning', 'relearning', 'review'] as const;
 export type DeckStage = (typeof DECK_STAGES)[number];
 
 export type DeckAvailability = '' | 'due' | 'buried' | 'suspended';
-export type DeckExampleState = '' | 'none' | 'disabled' | 'has_saved';
+export type DeckExampleState = '' | 'none' | 'disabled' | 'has_saved' | 'no_usable_cloze';
 export type DeckSortBy =
   | 'next_review_asc'
   | 'next_review_desc'
@@ -54,6 +64,7 @@ export type DeckSortBy =
   | 'created_asc';
 
 export type DeckBrowserState = {
+  deckId: number | null;
   search: string;
   stage: DeckStage[];
   availability: DeckAvailability;
@@ -69,7 +80,7 @@ export type DeckBrowserState = {
 
 const VALID_STAGES = new Set<string>(DECK_STAGES);
 const VALID_AVAILABILITY = new Set<string>(['due', 'buried', 'suspended']);
-const VALID_EXAMPLE_STATES = new Set<string>(['none', 'disabled', 'has_saved']);
+const VALID_EXAMPLE_STATES = new Set<string>(['none', 'disabled', 'has_saved', 'no_usable_cloze']);
 const VALID_FLAGS = new Set<string>(['any', 'none', '1', '2', '3', '4']);
 const VALID_SORTS = new Set<string>([
   'next_review_asc',
@@ -81,6 +92,12 @@ const VALID_SORTS = new Set<string>([
 ]);
 
 export const DEFAULT_DECK_SORT: DeckSortBy = 'next_review_asc';
+
+export function parseDeckId(raw: string | null): number | null {
+  if (raw == null || !/^\d+$/.test(raw)) return null;
+  const id = Number(raw);
+  return id <= 2147483647 ? id : null;
+}
 
 export function splitCardTags(tags: string | null | undefined): string[] {
   if (!tags) return [];
@@ -140,6 +157,7 @@ export function parseDeckBrowserParams(searchParams: URLSearchParams): DeckBrows
   const cardId = Number.isSafeInteger(parsedCardId) && parsedCardId > 0 ? parsedCardId : null;
 
   return {
+    deckId: parseDeckId(searchParams.get('deckId')),
     search,
     stage,
     availability,
@@ -156,6 +174,7 @@ export function parseDeckBrowserParams(searchParams: URLSearchParams): DeckBrows
 
 export function buildDeckBrowserParams(state: DeckBrowserState): URLSearchParams {
   const params = new URLSearchParams();
+  if (state.deckId != null) params.set('deckId', String(state.deckId));
   const trimmedSearch = state.search.trim();
   if (trimmedSearch) params.set('q', trimmedSearch);
   if (state.stage.length > 0) params.set('stage', state.stage.join(','));
@@ -169,6 +188,26 @@ export function buildDeckBrowserParams(state: DeckBrowserState): URLSearchParams
   if (state.page > 1) params.set('page', String(state.page));
   if (state.cardId != null) params.set('cardId', String(state.cardId));
   return params;
+}
+
+export function savedDeckFilters(state: DeckBrowserState): SrsDeckSearchFilters {
+  return {
+    search: state.search.trim(), stage: state.stage.join(','), availability: state.availability,
+    tags: state.tags.join(','), flag: state.flag, leech: state.leech, missingTranslation: state.missingTranslation,
+    exampleState: state.exampleState, sortBy: state.sortBy,
+  };
+}
+
+export function restoreSavedDeckSearch(search: SrsSavedDeckSearch): DeckBrowserState {
+  const filters = search.filters;
+  const params = new URLSearchParams({
+    q: filters?.search ?? '', stage: filters?.stage ?? '', availability: filters?.availability ?? '',
+    tags: filters?.tags ?? '', flag: filters?.flag ?? '', example: filters?.exampleState ?? '', sort: filters?.sortBy ?? '',
+  });
+  if (filters?.leech) params.set('leech', 'true');
+  if (filters?.missingTranslation) params.set('missingTranslation', 'true');
+  if (search.deckId != null) params.set('deckId', String(search.deckId));
+  return parseDeckBrowserParams(params);
 }
 
 export function hasActiveDeckFilters(state: DeckBrowserState): boolean {

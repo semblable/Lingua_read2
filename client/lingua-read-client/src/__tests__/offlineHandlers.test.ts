@@ -80,11 +80,12 @@ describe('productionSyncHandlers.srsReview', () => {
   test('replays the stored event id, review time and time zone verbatim', async () => {
     await productionSyncHandlers.srsReview({
       type: 'srsReview',
-      payload: { cardId: 7, grade: 2, clientEventId: 'evt-1', reviewedAt: '2026-09-19T08:00:00.000Z', timezoneOffsetMinutes: 120 },
+      payload: { cardId: 7, grade: 2, clientEventId: 'evt-1', reviewedAt: '2026-09-19T08:00:00.000Z',
+        timezoneOffsetMinutes: 120, timeZoneId: 'Europe/Warsaw' },
     });
 
     const [url, options] = vi.mocked(fetchApi).mock.calls[0];
-    expect(url).toBe('/srs/review?timezoneOffsetMinutes=120');
+    expect(url).toBe('/srs/review?timezoneOffsetMinutes=120&timeZoneId=Europe%2FWarsaw');
     expect(options?.method).toBe('POST');
     expect(JSON.parse(String(options?.body))).toEqual({
       srsCardReviewId: 7,

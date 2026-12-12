@@ -14,6 +14,9 @@ namespace LinguaReadApi.Utilities
 
         public static int ClampDayStartHour(int hour) => Math.Clamp(hour, 0, 23);
 
+        public static TimeZoneInfo? ResolveTimeZone(string? id) =>
+            id is { Length: > 0 and <= 128 } && TimeZoneInfo.TryFindSystemTimeZoneById(id, out var zone) ? zone : null;
+
         /// <summary>The user day an instant belongs to.</summary>
         public static DateOnly UserDay(DateTime utc, int tzOffsetMinutes, int dayStartHour)
         {
@@ -30,6 +33,26 @@ namespace LinguaReadApi.Utilities
             return DateTime.SpecifyKind(
                 localStart.AddMinutes(-TimezoneOffset.Clamp(tzOffsetMinutes)),
                 DateTimeKind.Utc);
+        }
+
+        public static DateOnly UserDay(DateTime utc, TimeZoneInfo timeZone, int dayStartHour)
+        {
+            utc = AsUtc(utc);
+            var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc, timeZone));
+            return utc < DayStartUtc(date, timeZone, dayStartHour) ? date.AddDays(-1) : date;
+        }
+
+        public static DateTime DayStartUtc(DateOnly day, TimeZoneInfo timeZone, int dayStartHour)
+        {
+            var localStart = day.ToDateTime(new TimeOnly(ClampDayStartHour(dayStartHour), 0));
+            var offsetTime = localStart;
+            // Match a browser's local date: shift a skipped time forward by the gap,
+            // and take the earlier occurrence of a repeated time.
+            while (timeZone.IsInvalidTime(offsetTime)) offsetTime = offsetTime.AddMinutes(-1);
+            var offset = timeZone.IsAmbiguousTime(offsetTime)
+                ? timeZone.GetAmbiguousTimeOffsets(offsetTime).Max()
+                : timeZone.GetUtcOffset(offsetTime);
+            return DateTime.SpecifyKind(localStart - offset, DateTimeKind.Utc);
         }
 
         /// <summary>Whole user days from <paramref name="fromUtc"/> to <paramref name="toUtc"/> (negative if earlier).</summary>

@@ -93,8 +93,17 @@ namespace LinguaReadApi.Services.Srs
 
         public FsrsParameters Parameters { get; init; } = FsrsParameters.Default;
         public int TimezoneOffsetMinutes { get; init; }
+        public TimeZoneInfo? TimeZone { get; init; }
         public int DayStartHour { get; init; } = SrsDay.DefaultDayStartHour;
         public bool EnableFuzz { get; init; } = true;
+
+        public DateOnly StudyDay(DateTime utc) => TimeZone is { } zone
+            ? SrsDay.UserDay(utc, zone, DayStartHour)
+            : SrsDay.UserDay(utc, TimezoneOffsetMinutes, DayStartHour);
+
+        public DateTime StudyDayStartUtc(DateOnly day) => TimeZone is { } zone
+            ? SrsDay.DayStartUtc(day, zone, DayStartHour)
+            : SrsDay.DayStartUtc(day, TimezoneOffsetMinutes, DayStartHour);
 
         /// <summary>
         /// Parses "1, 10"-style minute lists. Non-numeric and non-positive entries are
@@ -163,11 +172,11 @@ namespace LinguaReadApi.Services.Srs
             var days = _fsrs.ScheduleIntervalDays(stability, _desiredRetention, _options.MaximumIntervalDays,
                 _options.EnableFuzz ? random ?? Random.Shared : null);
 
-            var lastDay = SrsDay.UserDay(last, _options.TimezoneOffsetMinutes, _options.DayStartHour);
+            var lastDay = _options.StudyDay(last);
             return card with
             {
                 IntervalDays = days,
-                DueUtc = SrsDay.DayStartUtc(lastDay.AddDays(days), _options.TimezoneOffsetMinutes, _options.DayStartHour),
+                DueUtc = _options.StudyDayStartUtc(lastDay.AddDays(days)),
             };
         }
 
@@ -296,18 +305,18 @@ namespace LinguaReadApi.Services.Srs
             var days = _fsrs.ScheduleIntervalDays(next.Stability!.Value, _desiredRetention, _options.MaximumIntervalDays,
                 fuzz, fromLapse ? _options.LapseMinimumIntervalDays : 1);
 
-            var today = SrsDay.UserDay(nowUtc, _options.TimezoneOffsetMinutes, _options.DayStartHour);
+            var today = _options.StudyDay(nowUtc);
             var card = next with
             {
                 State = SrsCardState.Review,
                 Step = 0,
                 IntervalDays = days,
-                DueUtc = SrsDay.DayStartUtc(today.AddDays(days), _options.TimezoneOffsetMinutes, _options.DayStartHour),
+                DueUtc = _options.StudyDayStartUtc(today.AddDays(days)),
             };
             return new SrsReviewOutcome(card, kind, isLapse, null);
         }
 
         private int ElapsedDays(DateTime lastUtc, DateTime nowUtc) =>
-            Math.Max(0, SrsDay.DaysBetween(lastUtc, nowUtc, _options.TimezoneOffsetMinutes, _options.DayStartHour));
+            Math.Max(0, _options.StudyDay(nowUtc).DayNumber - _options.StudyDay(lastUtc).DayNumber);
     }
 }

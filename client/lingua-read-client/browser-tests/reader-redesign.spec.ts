@@ -184,27 +184,48 @@ test('the desktop divider reports the applied split and responds to keyboard and
   const split = page.locator('.resizable-container');
   const displayedWidth = () => divider.getAttribute('aria-valuenow').then(Number);
   const appliedWidth = async () => Math.round((await pane.boundingBox())!.width / (await split.boundingBox())!.width * 100);
+
+  async function dragDivider(fromWidth: number, toWidth: number) {
+    const grip = { x: 10, y: 27 };
+    await divider.hover({ position: grip });
+    const bounds = (await divider.boundingBox())!;
+    const splitWidth = (await split.boundingBox())!.width;
+    const distance = splitWidth * (toWidth - fromWidth) / 100;
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + grip.x + distance, bounds.y + grip.y, { steps: 4 });
+  }
+
   await expect(divider).toBeVisible();
   await expect.poll(displayedWidth).toBe(await appliedWidth());
   const initialWidth = await displayedWidth();
   expect(initialWidth).toBeLessThan(85);
 
+  const keyboardWidth = initialWidth - 1;
   await divider.press('ArrowLeft');
-  await expect.poll(displayedWidth).toBe(initialWidth - 1);
-  const bounds = (await divider.boundingBox())!;
-  const x = bounds.x + bounds.width / 2;
-  await page.mouse.move(x, bounds.y + 27);
-  await page.mouse.down();
-  await page.mouse.move(x - 100, bounds.y + 27, { steps: 4 });
-  const draggedWidth = await displayedWidth();
-  expect(draggedWidth).toBeLessThan(initialWidth - 1);
-  expect(draggedWidth).toBe(await appliedWidth());
+  await expect(divider).toHaveAttribute('aria-valuenow', `${keyboardWidth}`);
+  await expect.poll(appliedWidth).toBe(keyboardWidth);
+
+  const draggedWidth = keyboardWidth - 8;
+  await dragDivider(keyboardWidth, draggedWidth);
+  await expect(divider).toHaveAttribute('aria-valuenow', `${draggedWidth}`);
   await expect(pane).toHaveCSS('flex-basis', `${draggedWidth}%`);
+  await expect.poll(appliedWidth).toBe(draggedWidth);
 
   await page.mouse.up();
   await expect(pane).toHaveCSS('flex-basis', 'auto');
-  expect(draggedWidth).toBe(await appliedWidth());
+  await expect(divider).toHaveAttribute('aria-valuenow', `${draggedWidth}`);
+  await expect.poll(appliedWidth).toBe(draggedWidth);
   await expect.poll(() => appearanceWrites.some(patch => patch.leftPanelWidth === draggedWidth)).toBe(true);
+
+  const cancelledWidth = draggedWidth - 6;
+  await dragDivider(draggedWidth, cancelledWidth);
+  await expect(pane).toHaveCSS('flex-basis', `${cancelledWidth}%`);
+  await page.keyboard.press('Escape');
+  await expect(pane).toHaveCSS('flex-basis', 'auto');
+  await page.mouse.up();
+  await expect(divider).toBeFocused();
+  await expect(divider).toHaveAttribute('aria-valuenow', `${draggedWidth}`);
+  await expect.poll(appliedWidth).toBe(draggedWidth);
 
   await openTools(page);
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
@@ -221,6 +242,7 @@ test('the desktop divider reports the applied split and responds to keyboard and
   await expect(pane).toHaveClass(/left-panel-modern/);
   await expect.poll(displayedWidth).toBe(initialWidth);
   await expect.poll(() => appearanceWrites.some(patch => patch.readerContentWidth === 740 && patch.leftPanelWidth === 85)).toBe(true);
+  expect(appearanceWrites.some(patch => patch.leftPanelWidth === cancelledWidth)).toBe(false);
 
   await page.setViewportSize({ width: 2560, height: 1440 });
   await expect.poll(displayedWidth).toBe(85);

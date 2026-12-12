@@ -574,6 +574,9 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("DestinationDeckId")
+                        .HasColumnType("integer");
+
                     b.Property<int>("LanguageId")
                         .HasColumnType("integer");
 
@@ -629,6 +632,9 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<bool>("AfterIsSuspended")
                         .HasColumnType("boolean");
 
+                    b.Property<int?>("AfterNamedDeckId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("AfterSuspendReason")
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
@@ -638,6 +644,9 @@ namespace LinguaReadApi.Data.Migrations
 
                     b.Property<bool>("BeforeIsSuspended")
                         .HasColumnType("boolean");
+
+                    b.Property<int?>("BeforeNamedDeckId")
+                        .HasColumnType("integer");
 
                     b.Property<string>("BeforeSuspendReason")
                         .HasMaxLength(16)
@@ -721,10 +730,21 @@ namespace LinguaReadApi.Data.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(0);
 
+                    b.Property<int?>("NamedDeckId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("NextReviewAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("PortableSourceId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<int>("Repetitions")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SchedulingRevision")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<int?>("SelectedExamplePhraseId")
@@ -750,11 +770,17 @@ namespace LinguaReadApi.Data.Migrations
 
                     b.HasKey("SrsCardReviewId");
 
+                    b.HasIndex("NamedDeckId");
+
                     b.HasIndex("SelectedExamplePhraseId");
 
                     b.HasIndex("WordId");
 
                     b.HasIndex("UserId", "NextReviewAt");
+
+                    b.HasIndex("UserId", "PortableSourceId")
+                        .IsUnique()
+                        .HasFilter("\"PortableSourceId\" IS NOT NULL");
 
                     b.HasIndex("UserId", "WordId")
                         .IsUnique();
@@ -836,6 +862,40 @@ namespace LinguaReadApi.Data.Migrations
                     b.ToTable("SrsDeckStudyEntries");
                 });
 
+            modelBuilder.Entity("LinguaReadApi.Models.SrsNamedDeck", b =>
+                {
+                    b.Property<int>("SrsNamedDeckId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("SrsNamedDeckId"));
+
+                    b.Property<int>("LanguageId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SrsNamedDeckId");
+
+                    b.HasIndex("LanguageId");
+
+                    b.HasIndex("UserId", "LanguageId", "NormalizedName")
+                        .IsUnique();
+
+                    b.ToTable("SrsNamedDecks");
+                });
+
             modelBuilder.Entity("LinguaReadApi.Models.SrsPhrase", b =>
                 {
                     b.Property<int>("SrsPhraseId")
@@ -893,6 +953,9 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<int>("Grade")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("IsImported")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("Kind")
                         .HasColumnType("integer");
 
@@ -932,6 +995,9 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<DateTime>("ReviewedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("SchedulingRevision")
+                        .HasColumnType("integer");
+
                     b.Property<int>("SrsCardReviewId")
                         .HasColumnType("integer");
 
@@ -962,6 +1028,41 @@ namespace LinguaReadApi.Data.Migrations
                     b.HasIndex("UserId", "ReviewedAt");
 
                     b.ToTable("SrsReviewLogs");
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.SrsSavedSearch", b =>
+                {
+                    b.Property<int>("SrsSavedSearchId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("SrsSavedSearchId"));
+
+                    b.Property<int?>("DeckId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("FiltersJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("LanguageId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SrsSavedSearchId");
+
+                    b.HasIndex("LanguageId");
+
+                    b.HasIndex("UserId", "LanguageId");
+
+                    b.ToTable("SrsSavedSearches");
                 });
 
             modelBuilder.Entity("LinguaReadApi.Models.Tag", b =>
@@ -2114,6 +2215,11 @@ namespace LinguaReadApi.Data.Migrations
 
             modelBuilder.Entity("LinguaReadApi.Models.SrsCardReview", b =>
                 {
+                    b.HasOne("LinguaReadApi.Models.SrsNamedDeck", null)
+                        .WithMany()
+                        .HasForeignKey("NamedDeckId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("LinguaReadApi.Models.SrsPhrase", "SelectedExamplePhrase")
                         .WithMany()
                         .HasForeignKey("SelectedExamplePhraseId")
@@ -2175,6 +2281,21 @@ namespace LinguaReadApi.Data.Migrations
                     b.Navigation("ReviewLog");
                 });
 
+            modelBuilder.Entity("LinguaReadApi.Models.SrsNamedDeck", b =>
+                {
+                    b.HasOne("LinguaReadApi.Models.Language", null)
+                        .WithMany()
+                        .HasForeignKey("LanguageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("LinguaReadApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("LinguaReadApi.Models.SrsPhrase", b =>
                 {
                     b.HasOne("LinguaReadApi.Models.Text", "Text")
@@ -2218,6 +2339,21 @@ namespace LinguaReadApi.Data.Migrations
                     b.Navigation("SrsCardReview");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.SrsSavedSearch", b =>
+                {
+                    b.HasOne("LinguaReadApi.Models.Language", null)
+                        .WithMany()
+                        .HasForeignKey("LanguageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("LinguaReadApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("LinguaReadApi.Models.Text", b =>

@@ -154,6 +154,8 @@ public partial class SrsController
         int timezoneOffsetMinutes,
         CancellationToken cancellationToken)
     {
+        if (!await IsValidNamedDeckScopeAsync(userId, language.LanguageId, dto.DeckId, cancellationToken))
+            return NotFound(new { Message = "The destination deck was not found in this language." });
         var now = UtcNow;
         var editTime = now.AddTicks(-(now.Ticks % 10));
         var settings = await _context.UserSettings
@@ -202,6 +204,7 @@ public partial class SrsController
             var createdCard = await SrsCardLifecycle.EnsureMinedCardAsync(_context, word, settings, now);
             if (createdCard == null)
                 return BadRequest(new { Message = "Could not create a flashcard for this term." });
+            createdCard.NamedDeckId = dto.DeckId is > 0 ? dto.DeckId : null;
 
             if (normalizedTags.Count > 0)
                 createdCard.Tags = SrsTagHelpers.Format(normalizedTags);
@@ -325,6 +328,7 @@ public partial class SrsController
         var card = await SrsCardLifecycle.EnsureMinedCardAsync(_context, matchedWord, settings, now);
         if (card == null)
             return BadRequest(new { Message = "Could not create a flashcard for this term." });
+        card.NamedDeckId = dto.DeckId is > 0 ? dto.DeckId : null;
 
         if (normalizedTags.Count > 0)
             card.Tags = SrsTagHelpers.Format(normalizedTags);
@@ -358,7 +362,7 @@ public partial class SrsController
             phraseCount, settings, timezoneOffsetMinutes, now));
     }
 
-    private static SrsCreateDeckCardResultDto BuildCreateDeckCardResult(
+    private SrsCreateDeckCardResultDto BuildCreateDeckCardResult(
         SrsCardReview card,
         Word word,
         bool created,
@@ -392,7 +396,8 @@ public partial class SrsController
             savedExampleCount,
             now,
             learnAheadUntil,
-            day.TomorrowStartUtc);
+            day.TomorrowStartUtc,
+            card.NamedDeckId);
 
         return new SrsCreateDeckCardResultDto
         {
@@ -417,8 +422,11 @@ public partial class SrsController
             return BadRequest(new { Message = "OperationId must be between 1 and 64 characters." });
 
         var action = request.Action?.Trim().ToLowerInvariant() ?? string.Empty;
-        if (action is not ("add_tags" or "remove_tags" or "suspend" or "resume"))
-            return BadRequest(new { Message = "Action must be one of: add_tags, remove_tags, suspend, resume." });
+        if (action is not ("add_tags" or "remove_tags" or "suspend" or "resume" or "move"))
+            return BadRequest(new { Message = "Action must be one of: add_tags, remove_tags, suspend, resume, move." });
+        if (action == "move" && request.DestinationDeckId is null or < 0)
+            return BadRequest(new { Message = "Choose a destination deck." });
+        int? destinationDeckId = action == "move" ? request.DestinationDeckId : null;
 
         if (request.CardIds == null || request.CardIds.Count == 0)
             return BadRequest(new { Message = "Select at least one card." });
@@ -457,7 +465,8 @@ public partial class SrsController
                 return await RunWithPostgresUserLockAsync(
                     userId,
                     () => BulkUpdateDeckCardsCoreAsync(
-                        userId, languageId, operationId, action, distinctIds, normalizedTags, requestedTagPayload, cancellationToken));
+                        userId, languageId, operationId, action, distinctIds, normalizedTags, requestedTagPayload,
+                        destinationDeckId, cancellationToken));
             }
             catch (DbUpdateConcurrencyException) when (attempt < ReviewSaveAttempts)
             {
@@ -477,7 +486,7 @@ public partial class SrsController
                     .FirstOrDefaultAsync(o => o.UserId == userId && o.OperationId == operationId, cancellationToken);
                 if (existing != null)
                 {
-                    if (!IsMatchingBulkOperationReplay(existing, languageId, action, requestedTagPayload, distinctIds))
+                    if (!IsMatchingBulkOperationReplay(existing, languageId, action, requestedTagPayload, destinationDeckId, distinctIds))
                         return Conflict(new { Message = "Operation ID was already used for a different bulk action." });
                     return Ok(ToBulkActionResultDto(existing, replayed: true));
                 }
@@ -491,11 +500,13 @@ public partial class SrsController
         int languageId,
         string action,
         string? requestedTagPayload,
+        int? destinationDeckId,
         IReadOnlyCollection<int> distinctIds)
     {
         if (existing.LanguageId != languageId ||
             !string.Equals(existing.Action, action, StringComparison.Ordinal) ||
             !string.Equals(existing.TagPayload, requestedTagPayload, StringComparison.Ordinal) ||
+            existing.DestinationDeckId != destinationDeckId ||
             existing.RequestedCount != distinctIds.Count)
         {
             return false;
@@ -525,6 +536,7 @@ public partial class SrsController
         List<int> distinctIds,
         List<string> normalizedTags,
         string? requestedTagPayload,
+        int? destinationDeckId,
         CancellationToken cancellationToken)
     {
         var existingOp = await _context.SrsBulkOperations
@@ -533,10 +545,14 @@ public partial class SrsController
             .FirstOrDefaultAsync(o => o.UserId == userId && o.OperationId == operationId, cancellationToken);
         if (existingOp != null)
         {
-            if (!IsMatchingBulkOperationReplay(existingOp, languageId, action, requestedTagPayload, distinctIds))
+            if (!IsMatchingBulkOperationReplay(existingOp, languageId, action, requestedTagPayload, destinationDeckId, distinctIds))
                 return Conflict(new { Message = "Operation ID was already used for a different bulk action." });
             return Ok(ToBulkActionResultDto(existingOp, replayed: true));
         }
+
+        if (!await IsValidNamedDeckScopeAsync(userId, languageId, destinationDeckId, cancellationToken))
+            return NotFound(new { Message = "The destination deck was not found in this language." });
+        var targetNamedDeckId = destinationDeckId == 0 ? null : destinationDeckId;
 
         var cards = await _context.SrsCardReviews
             .Include(c => c.Word)
@@ -573,6 +589,28 @@ public partial class SrsController
 
             switch (action)
             {
+                case "move":
+                {
+                    var originalDeckId = card.NamedDeckId;
+                    if (originalDeckId == targetNamedDeckId)
+                    {
+                        skipped.Add(new SrsBulkSkippedCardDto
+                        {
+                            SrsCardReviewId = cardId, Term = card.Word.Term, Reason = "already_in_deck",
+                        });
+                        continue;
+                    }
+                    var revision = card.MetadataRevision;
+                    card.NamedDeckId = targetNamedDeckId;
+                    card.MetadataRevision++;
+                    items.Add(new SrsBulkOperationItem
+                    {
+                        SrsCardReviewId = cardId, Term = card.Word.Term,
+                        RevisionBefore = revision, RevisionAfter = card.MetadataRevision,
+                        BeforeNamedDeckId = originalDeckId, AfterNamedDeckId = targetNamedDeckId,
+                    });
+                    break;
+                }
                 case "add_tags":
                 case "remove_tags":
                 {
@@ -722,6 +760,7 @@ public partial class SrsController
             OperationId = operationId,
             Action = action,
             TagPayload = normalizedTags.Count > 0 ? SrsTagHelpers.Format(normalizedTags) : null,
+            DestinationDeckId = destinationDeckId,
             RequestedCount = distinctIds.Count,
             AffectedCount = items.Count,
             SkippedCount = skipped.Count,
@@ -818,6 +857,12 @@ public partial class SrsController
         var undoneCardIds = new List<int>();
         var conflicts = new List<SrsBulkUndoConflictDto>();
         bool isTagAction = operation.Action is "add_tags" or "remove_tags";
+        bool isMove = operation.Action == "move";
+        var originalDeckIds = operation.Items.Where(item => item.BeforeNamedDeckId.HasValue)
+            .Select(item => item.BeforeNamedDeckId!.Value).Distinct().ToArray();
+        var existingDeckIds = !isMove || originalDeckIds.Length == 0 ? [] : await _context.SrsNamedDecks.AsNoTracking()
+            .Where(deck => deck.UserId == userId && deck.LanguageId == languageId && originalDeckIds.Contains(deck.SrsNamedDeckId))
+            .Select(deck => deck.SrsNamedDeckId).ToListAsync(cancellationToken);
 
         foreach (var item in operation.Items.OrderBy(i => i.SrsBulkOperationItemId))
         {
@@ -845,10 +890,13 @@ public partial class SrsController
                 continue;
             }
 
-            bool postImageMismatch = isTagAction
-                ? !string.Equals(card.Tags, item.AfterTags, StringComparison.Ordinal)
-                : (card.IsSuspended != item.AfterIsSuspended ||
-                   !string.Equals(card.SuspendReason, item.AfterSuspendReason, StringComparison.Ordinal));
+            bool postImageMismatch = operation.Action switch
+            {
+                "move" => card.NamedDeckId != item.AfterNamedDeckId,
+                "add_tags" or "remove_tags" => !string.Equals(card.Tags, item.AfterTags, StringComparison.Ordinal),
+                _ => card.IsSuspended != item.AfterIsSuspended ||
+                    !string.Equals(card.SuspendReason, item.AfterSuspendReason, StringComparison.Ordinal),
+            };
             if (postImageMismatch)
             {
                 conflicts.Add(new SrsBulkUndoConflictDto
@@ -861,7 +909,17 @@ public partial class SrsController
                 continue;
             }
 
-            if (!isTagAction && !item.BeforeIsSuspended && item.AfterIsSuspended)
+            if (isMove && item.BeforeNamedDeckId is int originalDeckId && !existingDeckIds.Contains(originalDeckId))
+            {
+                conflicts.Add(new SrsBulkUndoConflictDto
+                {
+                    SrsCardReviewId = item.SrsCardReviewId, Term = item.Term, Reason = "deck_removed",
+                    Message = "The card's original deck was removed.",
+                });
+                continue;
+            }
+
+            if (!isMove && !isTagAction && !item.BeforeIsSuspended && item.AfterIsSuspended)
             {
                 if (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown && item.AfterSuspendReason == SrsSuspendReasons.Known)
                 {
@@ -888,7 +946,7 @@ public partial class SrsController
                 }
             }
 
-            if (!isTagAction && item.BeforeIsSuspended && !item.AfterIsSuspended &&
+            if (!isMove && !isTagAction && item.BeforeIsSuspended && !item.AfterIsSuspended &&
                 ((item.BeforeSuspendReason == SrsSuspendReasons.Known && card.Word.Status != SrsCardLifecycle.StatusKnown) ||
                  (item.BeforeSuspendReason == SrsSuspendReasons.Ignored && card.Word.Status != SrsCardLifecycle.StatusIgnored)))
             {
@@ -902,7 +960,11 @@ public partial class SrsController
                 continue;
             }
 
-            if (isTagAction)
+            if (isMove)
+            {
+                card.NamedDeckId = item.BeforeNamedDeckId;
+            }
+            else if (isTagAction)
             {
                 card.Tags = item.BeforeTags;
             }
@@ -988,6 +1050,7 @@ public class SrsCreateDeckCardDto
 {
     [Range(1, int.MaxValue)]
     public int? WordId { get; set; }
+    public int? DeckId { get; set; }
 
     [StringLength(100)]
     public string? Term { get; set; }
@@ -1028,6 +1091,7 @@ public class SrsBulkCardActionRequestDto
     public List<int> CardIds { get; set; } = new();
 
     public List<string>? Tags { get; set; }
+    public int? DestinationDeckId { get; set; }
 }
 
 public class SrsBulkSkippedCardDto

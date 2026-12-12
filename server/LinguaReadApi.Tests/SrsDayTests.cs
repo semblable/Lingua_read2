@@ -48,6 +48,22 @@ public class SrsDayTests
             SrsDay.DayStartUtc(new DateOnly(2026, 3, 10), 120, 4));
     }
 
+    [Theory]
+    [InlineData("2027-03-28", 4, "2027-03-28T02:00:00Z")]
+    [InlineData("2027-10-31", 4, "2027-10-31T03:00:00Z")]
+    [InlineData("2027-03-28", 2, "2027-03-28T01:00:00Z")]
+    [InlineData("2027-10-31", 2, "2027-10-31T00:00:00Z")]
+    public void ZonedStudyDay_UsesTheOffsetAtTheRollover(string date, int startHour, string expectedUtc)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Warsaw");
+        var day = DateOnly.Parse(date);
+        var rollover = SrsDay.DayStartUtc(day, zone, startHour);
+
+        Assert.Equal(DateTimeOffset.Parse(expectedUtc).UtcDateTime, rollover);
+        Assert.Equal(day.AddDays(-1), SrsDay.UserDay(rollover.AddTicks(-1), zone, startHour));
+        Assert.Equal(day, SrsDay.UserDay(rollover, zone, startHour));
+    }
+
     [Fact]
     public void DaysBetween_CountsDayBoundariesNot24hSpans()
     {

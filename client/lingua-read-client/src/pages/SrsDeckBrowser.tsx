@@ -5,6 +5,10 @@ import SrsAddDeckCardModal from '../components/srs/SrsAddDeckCardModal';
 import SrsBulkActionBar from '../components/srs/SrsBulkActionBar';
 import SrsDeckCardDetail, { type CardMutationSummary } from '../components/srs/SrsDeckCardDetail';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
+import SrsDeckPracticeModal from '../components/srs/SrsDeckPracticeModal';
+import SrsDeckTransferModal from '../components/srs/SrsDeckTransferModal';
+import SrsNamedDeckControl from '../components/srs/SrsNamedDeckControl';
+import SrsSavedSearchControl from '../components/srs/SrsSavedSearchControl';
 import UnsavedChangesModal from '../components/srs/UnsavedChangesModal';
 import UnsavedNavigationBlocker from '../components/srs/UnsavedNavigationBlocker';
 import { SettingsContext } from '../contexts/SettingsContext';
@@ -19,6 +23,7 @@ import {
   type SrsDeckCardRow,
   type SrsDeckCardsPage,
 } from '../utils/api/srs';
+import { getSrsNamedDecks, type SrsNamedDeck, type SrsPracticeRequest, type SrsSavedDeckSearch } from '../utils/api/srsDeckTools';
 import { newClientEventId } from '../utils/offline/clientEventId';
 import {
   buildDeckBrowserParams,
@@ -26,6 +31,8 @@ import {
   explainCardFilterExclusion,
   hasActiveDeckFilters,
   parseDeckBrowserParams,
+  restoreSavedDeckSearch,
+  savedDeckFilters,
   splitCardTags,
   type DeckAvailability,
   type DeckBrowserState,
@@ -61,6 +68,7 @@ const isNotFound = (err: unknown): boolean =>
 
 type ListFetchState = {
   key: string;
+  deckId: number | null;
   data: SrsDeckCardsPage | null;
   notFound: boolean;
   error: string | null;
@@ -83,6 +91,7 @@ const BULK_ACTION_LABELS: Record<string, string> = {
   remove_tags: 'Removed tags from',
   suspend: 'Suspended',
   resume: 'Resumed',
+  move: 'Moved',
 };
 
 function formatBulkActionSummary(
@@ -126,6 +135,11 @@ export default function SrsDeckBrowser() {
   const [refreshToken, setRefreshToken] = useState(0);
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
   const [showAddCardModal, setShowAddCardModal] = useState(false);
+  const [practiceRequest, setPracticeRequest] = useState<SrsPracticeRequest | null>(null);
+  const [transfer, setTransfer] = useState<'import' | 'export' | null>(null);
+  const [namedDeckResult, setNamedDeckResult] = useState<{ languageId: number; decks: SrsNamedDeck[]; error?: string }>();
+  const [savedSearchRevision, setSavedSearchRevision] = useState(0);
+  const namedDecks = namedDeckResult?.languageId === languageId ? namedDeckResult.decks : [];
 
   // Bulk selection & undo state (persists across page changes; resets on deck change)
   const [selectedBulkIds, setSelectedBulkIds] = useState<Set<number>>(() => new Set());
@@ -134,6 +148,11 @@ export default function SrsDeckBrowser() {
   const [bulkUndo, setBulkUndo] = useState<BulkUndoState | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
   const [prevDeckLanguageId, setPrevDeckLanguageId] = useState(languageId);
+  const [prevScope, setPrevScope] = useState(urlState.deckId);
+  if (prevScope !== urlState.deckId) {
+    setPrevScope(urlState.deckId);
+    setSelectedBulkIds(new Set());
+  }
   if (prevDeckLanguageId !== languageId) {
     setPrevDeckLanguageId(languageId);
     setSelectedBulkIds(new Set());
@@ -143,6 +162,8 @@ export default function SrsDeckBrowser() {
     setBulkError(null);
     setStatusBanner(null);
     setShowAddCardModal(false);
+    setPracticeRequest(null);
+    setTransfer(null);
   }
   const mountedRef = useRef(true);
   const activeLanguageIdRef = useRef(languageId);
@@ -227,6 +248,19 @@ export default function SrsDeckBrowser() {
     [languages, languageId]
   );
 
+  useEffect(() => {
+    if (!validLanguageParam) return;
+    const controller = new AbortController();
+    getSrsNamedDecks(languageId, controller.signal).then(decks => {
+      if (!controller.signal.aborted) setNamedDeckResult({ languageId, decks });
+    }).catch(problem => {
+      if (!controller.signal.aborted) setNamedDeckResult({ languageId, decks: [],
+        error: problem instanceof Error ? problem.message : 'Could not load named decks.',
+      });
+    });
+    return () => controller.abort();
+  }, [languageId, validLanguageParam, refreshToken]);
+
   const applyUrlState = useCallback((
     updater: (prev: DeckBrowserState) => DeckBrowserState,
     options?: { replace?: boolean }
@@ -301,6 +335,7 @@ export default function SrsDeckBrowser() {
   const listQueryKey = validLanguageParam
     ? JSON.stringify({
         languageId,
+        deckId: urlState.deckId,
         search: urlState.search,
         stage: urlState.stage,
         availability: urlState.availability,
@@ -323,6 +358,7 @@ export default function SrsDeckBrowser() {
     getSrsDeckCards(
       languageId,
       {
+        ...(urlState.deckId != null ? { deckId: urlState.deckId } : {}),
         search: urlState.search,
         stage: urlState.stage,
         availability: urlState.availability || undefined,
@@ -341,6 +377,7 @@ export default function SrsDeckBrowser() {
         if (controller.signal.aborted) return;
         setListFetchState({
           key: listQueryKey,
+          deckId: urlState.deckId,
           data,
           notFound: false,
           error: null,
@@ -351,6 +388,7 @@ export default function SrsDeckBrowser() {
         const missing = isNotFound(err);
         setListFetchState({
           key: listQueryKey,
+          deckId: urlState.deckId,
           data: null,
           notFound: missing,
           error: missing ? null : (err instanceof Error ? err.message : 'Failed to load deck cards.'),
@@ -362,6 +400,7 @@ export default function SrsDeckBrowser() {
     validLanguageParam,
     listQueryKey,
     languageId,
+    urlState.deckId,
     urlState.search,
     urlState.stage,
     urlState.availability,
@@ -550,9 +589,10 @@ export default function SrsDeckBrowser() {
   };
 
   const executeBulkAction = (
-    action: 'add_tags' | 'remove_tags' | 'suspend' | 'resume',
+    action: 'add_tags' | 'remove_tags' | 'suspend' | 'resume' | 'move',
     tags?: string[],
-    onApplied?: () => void
+    onApplied?: () => void,
+    destinationDeckId?: number,
   ) => {
     if (selectedBulkIds.size === 0 || bulkInFlightTokenRef.current !== null || bulkBusy || undoBusy) return;
     requestGuardedAction(() => {
@@ -573,6 +613,7 @@ export default function SrsDeckBrowser() {
             action,
             cardIds,
             ...(tags && tags.length > 0 ? { tags } : {}),
+            ...(destinationDeckId != null ? { destinationDeckId } : {}),
           });
           if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId || bulkInFlightTokenRef.current !== requestToken) return;
           onApplied?.();
@@ -708,7 +749,8 @@ export default function SrsDeckBrowser() {
   const error = isCurrentList ? listFetchState.error : null;
   const pageData = isCurrentList
     ? listFetchState.data
-    : (listFetchState?.data?.languageId === languageId ? listFetchState.data : null);
+    : (listFetchState?.data?.languageId === languageId && listFetchState.deckId === urlState.deckId
+      ? listFetchState.data : null);
   const rows = pageData?.items ?? [];
   const totalCount = pageData?.totalCount ?? 0;
   const totalPages = pageData?.totalPages ?? 0;
@@ -719,6 +761,18 @@ export default function SrsDeckBrowser() {
   const selectedCardId = urlState.cardId;
   const isEditingSelected = editingCardId != null && editingCardId === selectedCardId;
   const activeFilters = hasActiveDeckFilters(urlState);
+  const appliedNamedDeck = namedDecks.find(deck => deck.deckId === urlState.deckId);
+  const changeDeckScope = (deckId: number | null) => {
+    if (deckId !== urlState.deckId) applyUrlState(prev => ({ ...prev, deckId, page: 1, cardId: null }));
+  };
+  const runSavedSearch = (search: SrsSavedDeckSearch) => requestGuardedAction(() => {
+    const next = restoreSavedDeckSearch(search);
+    setFiltersOpen(hasActiveDeckFilters(next));
+    const nextParams = buildDeckBrowserParams(next).toString();
+    const currentQuery = buildDeckBrowserParams({ ...urlState, cardId: null }).toString();
+    if (currentQuery === nextParams) setRefreshToken(token => token + 1);
+    if (searchParams.toString() !== nextParams) applyUrlState(() => next);
+  });
   const selectedRow = selectedCardId != null ? rows.find(r => r.srsCardReviewId === selectedCardId) : undefined;
   const isPendingPageClamp =
     !hasUnsavedDraft &&
@@ -779,7 +833,9 @@ export default function SrsDeckBrowser() {
           </Link>
         </div>
         <Alert variant="warning">
-          This language deck could not be found. Choose a deck from <Link to="/srs/decks">Flashcard decks</Link>.
+          {urlState.deckId == null
+            ? <>This language deck could not be found. Choose a deck from <Link to="/srs/decks">Flashcard decks</Link>.</>
+            : <>This deck could not be found. <Link to={`/srs/decks/${languageId}`}>Browse all decks in this language</Link>.</>}
         </Alert>
       </main>
     );
@@ -802,7 +858,7 @@ export default function SrsDeckBrowser() {
                 ← Flashcard decks
               </Link>
             </div>
-            <h1 className="h3 mb-1" dir="auto">{languageName} deck</h1>
+            <h1 className="h3 mb-1" dir="auto">{appliedNamedDeck ? `${appliedNamedDeck.name} · ${languageName}` : `${languageName} deck`}</h1>
             <div className="d-flex flex-wrap gap-3 small text-muted">
               <span><strong>{deckTotalCards.toLocaleString()}</strong> total</span>
               <span><strong>{dueCount.toLocaleString()}</strong> due</span>
@@ -827,11 +883,39 @@ export default function SrsDeckBrowser() {
               }}
             />
             <Link
-              to={`/srs?languageId=${languageId}`}
+              to={`/srs?languageId=${languageId}${urlState.deckId == null ? '' : `&deckId=${urlState.deckId}`}`}
               className="btn btn-primary btn-sm"
             >
               Study
             </Link>
+          </div>
+        </div>
+
+        <div className="d-flex flex-column gap-2 mb-3">
+          <SrsNamedDeckControl key={`named-${languageId}`} languageId={languageId} deckId={urlState.deckId} decks={namedDecks}
+            disabled={bulkBusy || undoBusy} guard={requestGuardedAction}
+            onSelect={deckId => requestGuardedAction(() => changeDeckScope(deckId))}
+            onChanged={deckId => {
+              if (!mountedRef.current || activeLanguageIdRef.current !== languageId) return;
+              setRefreshToken(token => token + 1);
+              setSavedSearchRevision(token => token + 1);
+              changeDeckScope(deckId);
+            }} />
+          {namedDeckResult?.languageId === languageId && namedDeckResult.error && (
+            <span className="small text-danger" role="status">{namedDeckResult.error}</span>
+          )}
+          <SrsSavedSearchControl key={`searches-${languageId}`} languageId={languageId} revision={savedSearchRevision} state={urlState}
+            onLoad={runSavedSearch} />
+          <div className="d-flex flex-wrap gap-2">
+            <Button size="sm" variant="outline-primary" disabled={loading || totalCount === 0}
+              onClick={() => requestGuardedAction(() => setPracticeRequest({ deckId: urlState.deckId, filters: savedDeckFilters(urlState) }))}>
+              Practice these cards
+            </Button>
+            <Button size="sm" variant="outline-secondary" onClick={() => requestGuardedAction(() => setTransfer('import'))}>
+              Import deck
+            </Button>
+            <Button size="sm" variant="outline-secondary" disabled={loading || deckTotalCards === 0}
+              onClick={() => requestGuardedAction(() => setTransfer('export'))}>Export deck</Button>
           </div>
         </div>
 
@@ -973,6 +1057,7 @@ export default function SrsDeckBrowser() {
                         <option value="none">No saved example</option>
                         <option value="disabled">Examples turned off</option>
                         <option value="has_saved">Has saved example</option>
+                        <option value="no_usable_cloze">No usable cloze example</option>
                       </Form.Select>
                     </Form.Group>
                   </Col>
@@ -1083,11 +1168,13 @@ export default function SrsDeckBrowser() {
               selectedCount={selectedBulkIds.size}
               selectedOnPageCount={selectedOnPageCount}
               availableTags={pageData?.availableTags ?? []}
+              destinations={namedDecks.filter(deck => deck.deckId !== urlState.deckId)}
               busy={bulkBusy || undoBusy}
               onAddTags={(tags, onApplied) => executeBulkAction('add_tags', tags, onApplied)}
               onRemoveTags={(tags, onApplied) => executeBulkAction('remove_tags', tags, onApplied)}
               onSuspend={() => executeBulkAction('suspend')}
               onResume={() => executeBulkAction('resume')}
+              onMove={deckId => executeBulkAction('move', undefined, undefined, deckId)}
               onClearSelection={() => setSelectedBulkIds(new Set())}
             />
           </div>
@@ -1390,6 +1477,7 @@ export default function SrsDeckBrowser() {
       <SrsAddDeckCardModal
         show={showAddCardModal}
         languageId={languageId}
+        deckId={urlState.deckId}
         languageName={languageName}
         availableTags={pageData?.availableTags ?? []}
         knownCardAction={settings?.srsKnownCardAction}
@@ -1397,6 +1485,11 @@ export default function SrsDeckBrowser() {
         onCardCreatedOrOpened={handleCardCreatedOrOpened}
         onOpenExistingCard={handleOpenExistingCard}
       />
+      {practiceRequest && <SrsDeckPracticeModal languageId={languageId} language={currentLanguage}
+        exampleDisplay={settings?.srsExampleSentenceDisplay} request={practiceRequest} onHide={() => setPracticeRequest(null)} />}
+      {transfer && <SrsDeckTransferModal mode={transfer} languageId={languageId} deckId={urlState.deckId}
+        decks={namedDecks.length ? namedDecks : [{ deckId: 0, name: 'Default' }]}
+        onHide={() => setTransfer(null)} onImported={() => setRefreshToken(token => token + 1)} />}
     </main>
   );
 }

@@ -43,6 +43,8 @@ public partial class SrsController
 
         var deckLanguageIds = cardTotals.Keys
             .Concat(deckSettings.Keys)
+            .Concat(await _context.SrsNamedDecks.AsNoTracking().Where(deck => deck.UserId == userId)
+                .Select(deck => deck.LanguageId).Distinct().ToListAsync(cancellationToken))
             .Distinct()
             .ToArray();
 
@@ -106,7 +108,8 @@ public partial class SrsController
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = DefaultDeckPageSize,
         [FromQuery] int timezoneOffsetMinutes = 0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [FromQuery] int? deckId = null)
     {
         var userId = GetUserId();
         var language = await _context.Languages
@@ -114,7 +117,8 @@ public partial class SrsController
             .Where(l => l.LanguageId == languageId)
             .Select(l => new { l.LanguageId, l.Name, l.Code })
             .FirstOrDefaultAsync(cancellationToken);
-        if (language == null) return NotFound();
+        if (language == null || !await IsValidNamedDeckScopeAsync(userId, languageId, deckId, cancellationToken))
+            return NotFound();
 
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize <= 0 ? DefaultDeckPageSize : pageSize, 1, MaxDeckPageSize);
@@ -126,57 +130,10 @@ public partial class SrsController
         var day = DayContext(settings, timezoneOffsetMinutes, now);
         var learnAheadUntil = now + SrsSchedulerSettings.LearnAhead;
 
-        var baseQuery = _context.SrsCardReviews
-            .AsNoTracking()
-            .Where(scr => scr.UserId == userId
-                && scr.Word.UserId == userId
-                && scr.Word.LanguageId == languageId);
-
-        var filteredQuery = baseQuery;
-
-        if (!string.IsNullOrWhiteSpace(search))
-            filteredQuery = ApplyDeckCardSearch(filteredQuery, search);
-
-        filteredQuery = ApplyDeckStageFilter(filteredQuery, stage);
-        filteredQuery = ApplyDeckAvailabilityFilter(filteredQuery, availability, now, learnAheadUntil, day.TomorrowStartUtc);
-        filteredQuery = ApplyDeckTagFilter(filteredQuery, tags);
-        filteredQuery = ApplyDeckFlagFilter(filteredQuery, flag);
-
-        if (leech)
-        {
-            const string leechToken = "," + SrsLeeches.Tag + ",";
-            filteredQuery = filteredQuery.Where(scr =>
-                (scr.IsSuspended && scr.SuspendReason == SrsSuspendReasons.Leech) ||
-                (scr.Tags != null &&
-                 SrsTagHelpers.NormalizeForMatch(scr.Tags).Contains(leechToken)));
-        }
-
-        if (missingTranslation)
-        {
-            filteredQuery = filteredQuery.Where(scr =>
-                scr.Word.Translation == null ||
-                scr.Word.Translation.Translation.Trim() == "");
-        }
-
-        if (!string.IsNullOrWhiteSpace(exampleState))
-        {
-            switch (exampleState.Trim().ToLowerInvariant())
-            {
-                case "none":
-                    filteredQuery = filteredQuery.Where(scr =>
-                        !scr.ExampleSentenceDisabled &&
-                        !_context.SrsPhrases.Any(sp => sp.UserId == userId && sp.WordId == scr.WordId));
-                    break;
-                case "disabled":
-                    filteredQuery = filteredQuery.Where(scr => scr.ExampleSentenceDisabled);
-                    break;
-                case "has_saved":
-                    filteredQuery = filteredQuery.Where(scr =>
-                        !scr.ExampleSentenceDisabled &&
-                        _context.SrsPhrases.Any(sp => sp.UserId == userId && sp.WordId == scr.WordId));
-                    break;
-            }
-        }
+        var baseQuery = ScopeToNamedDeck(DeckCardQuery(userId, languageId), deckId);
+        var filteredQuery = await ApplyDeckFiltersAsync(baseQuery, userId,
+            new SrsDeckSearchFilters(search, stage, availability, tags, flag, leech, missingTranslation, exampleState, sortBy),
+            now, day.TomorrowStartUtc, cancellationToken);
 
         bool hasFilters = !ReferenceEquals(filteredQuery, baseQuery);
         var orderedQuery = ApplyDeckSort(filteredQuery, sortBy);
@@ -196,8 +153,19 @@ public partial class SrsController
             otherDeckIds: [languageId],
             cancellationToken: cancellationToken);
         var budget = budgets.GetValueOrDefault(languageId);
-        int dueCount = budget == null ? 0 : budget.Due.Learning + budget.Due.NewCards + budget.Due.Reviews;
-        int availableToday = budget == null ? 0 : budget.Due.Learning + budget.ReviewableReviews + budget.ReviewableNew;
+        var due = budget?.Due ?? new SrsDueCounts(0, 0, 0);
+        if (deckId.HasValue)
+        {
+            var scoped = await ScopeToNamedDeck(dueQuery, deckId).GroupBy(card => card.Word.LanguageId)
+                .Select(group => new SrsDueCounts(group.Count(card => card.IsLearning),
+                    group.Count(card => !card.IsLearning && card.LastReviewedAt == null),
+                    group.Count(card => !card.IsLearning && card.LastReviewedAt != null)))
+                .SingleOrDefaultAsync(cancellationToken);
+            due = scoped;
+        }
+        int dueCount = due.Learning + due.NewCards + due.Reviews;
+        int availableToday = due.Learning + Math.Min(due.Reviews, budget?.ReviewableReviews ?? 0)
+            + Math.Min(due.NewCards, budget?.ReviewableNew ?? 0);
 
         var rawTags = await baseQuery
             .Where(scr => scr.Tags != null && scr.Tags != "")
@@ -221,6 +189,7 @@ public partial class SrsController
                 .Select(scr => new
                 {
                     scr.SrsCardReviewId,
+                    scr.NamedDeckId,
                     scr.WordId,
                     Term = scr.Word.Term,
                     Translation = scr.Word.Translation != null ? scr.Word.Translation.Translation : "",
@@ -262,7 +231,7 @@ public partial class SrsController
             row.SavedExampleCount,
             now,
             learnAheadUntil,
-            day.TomorrowStartUtc)).ToList();
+            day.TomorrowStartUtc, row.NamedDeckId)).ToList();
 
         return new SrsDeckCardsPageDto
         {
@@ -302,7 +271,8 @@ public partial class SrsController
         int savedExampleCount,
         DateTime now,
         DateTime learnAheadUntil,
-        DateTime tomorrowStartUtc)
+        DateTime tomorrowStartUtc,
+        int? namedDeckId = null)
     {
         var stageEnum = SrsCardStates.Derive(isLearning, hasEverGraduated, lastReviewedAt);
         string stageName = stageEnum switch
@@ -324,6 +294,7 @@ public partial class SrsController
         return new SrsDeckCardRowDto
         {
             SrsCardReviewId = cardId,
+            DeckId = namedDeckId ?? 0,
             WordId = wordId,
             Term = term,
             Translation = translation,
@@ -481,6 +452,7 @@ public class SrsDeckCardsPageDto
 public class SrsDeckCardRowDto
 {
     public int SrsCardReviewId { get; set; }
+    public int DeckId { get; set; }
     public int WordId { get; set; }
     public string Term { get; set; } = string.Empty;
     public string Translation { get; set; } = string.Empty;

@@ -58,6 +58,8 @@ namespace LinguaReadApi.Data
         public DbSet<UserSentenceProgress> UserSentenceProgresses { get; set; }
         public DbSet<TextBookmark> TextBookmarks { get; set; }
         public DbSet<SrsDeckSettings> SrsDeckSettings { get; set; }
+        public DbSet<SrsNamedDeck> SrsNamedDecks { get; set; }
+        public DbSet<SrsSavedSearch> SrsSavedSearches { get; set; }
         public DbSet<SrsDeckStudyEntry> SrsDeckStudyEntries { get; set; }
         public DbSet<SrsCardReview> SrsCardReviews { get; set; }
         public DbSet<SrsBulkOperation> SrsBulkOperations { get; set; }
@@ -420,6 +422,20 @@ namespace LinguaReadApi.Data
                     .OnDelete(DeleteBehavior.SetNull);
             });
 
+            modelBuilder.Entity<SrsNamedDeck>(deck =>
+            {
+                deck.HasIndex(row => new { row.UserId, row.LanguageId, row.NormalizedName }).IsUnique();
+                deck.HasOne<User>().WithMany().HasForeignKey(row => row.UserId).OnDelete(DeleteBehavior.Cascade);
+                deck.HasOne<Language>().WithMany().HasForeignKey(row => row.LanguageId).OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<SrsSavedSearch>(search =>
+            {
+                search.HasIndex(row => new { row.UserId, row.LanguageId });
+                search.HasOne<User>().WithMany().HasForeignKey(row => row.UserId).OnDelete(DeleteBehavior.Cascade);
+                search.HasOne<Language>().WithMany().HasForeignKey(row => row.LanguageId).OnDelete(DeleteBehavior.Cascade);
+            });
+
             // Configure SrsCardReview entity
             modelBuilder.Entity<SrsCardReview>()
                 .HasIndex(scr => new { scr.UserId, scr.WordId })
@@ -427,6 +443,13 @@ namespace LinguaReadApi.Data
 
             modelBuilder.Entity<SrsCardReview>()
                 .HasIndex(scr => new { scr.UserId, scr.NextReviewAt });
+
+            modelBuilder.Entity<SrsCardReview>().HasIndex(card => new { card.UserId, card.PortableSourceId }).IsUnique()
+                .HasFilter("\"PortableSourceId\" IS NOT NULL");
+
+            modelBuilder.Entity<SrsCardReview>()
+                .HasOne<SrsNamedDeck>().WithMany().HasForeignKey(card => card.NamedDeckId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             // A card's FSRS stability changes with (nearly) every review, so it serves as the
             // card's version: an update computed from a stale read, like the FSRS backfill

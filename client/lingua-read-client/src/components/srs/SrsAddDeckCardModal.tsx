@@ -12,6 +12,7 @@ import { splitCardTags } from '../../utils/srsDeckBrowserQuery';
 type Props = {
   show: boolean;
   languageId: number;
+  deckId: number | null;
   languageName: string;
   availableTags: string[];
   knownCardAction?: string;
@@ -40,6 +41,7 @@ const TERM_STATUS_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
 
 function SrsAddDeckCardModalBody({
   languageId,
+  deckId,
   languageName,
   availableTags,
   knownCardAction,
@@ -158,7 +160,7 @@ function SrsAddDeckCardModalBody({
     setAddingWordId(wordId);
     setTermsActionError(null);
     try {
-      const result = await createSrsDeckCard(languageId, { wordId });
+      const result = await createSrsDeckCard(languageId, { wordId, ...(deckId != null ? { deckId } : {}) });
       if (!mountedRef.current) return;
       onCardCreatedOrOpened(result);
     } catch (err) {
@@ -193,6 +195,7 @@ function SrsAddDeckCardModalBody({
     try {
       const parsedTags = splitCardTags(newTagsInput);
       const result = await createSrsDeckCard(languageId, {
+        ...(deckId != null ? { deckId } : {}),
         term: trimmedTerm,
         translation: newTranslation.trim() || null,
         wordStatus: newWordStatus,
@@ -523,6 +526,7 @@ function SrsAddDeckCardModalBody({
 export default function SrsAddDeckCardModal({
   show,
   languageId,
+  deckId,
   languageName,
   availableTags,
   knownCardAction,
@@ -551,6 +555,7 @@ export default function SrsAddDeckCardModal({
       {show && (
         <SrsAddDeckCardModalBody
           languageId={languageId}
+          deckId={deckId}
           languageName={languageName}
           availableTags={availableTags}
           knownCardAction={knownCardAction}

@@ -161,7 +161,7 @@ const SrsStoryReview = () => {
     if (reviewedWords.has(mc.wordId)) return;
     setGradingWordId(mc.wordId);
     try {
-      const submitted = await submitSrsReview(mc.srsCardReviewId, grade);
+      const submitted = await submitSrsReview(mc.srsCardReviewId, grade, { schedulingRevision: mc.schedulingRevision });
       setReviewedWords(prev => new Map(prev).set(mc.wordId!, grade));
 
       // The review may have moved the word's reader status (word-status sync) or made

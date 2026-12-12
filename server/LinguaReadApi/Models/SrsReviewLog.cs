@@ -21,6 +21,9 @@ namespace LinguaReadApi.Models
 
         public DateTime ReviewedAt { get; set; } = DateTime.UtcNow;
 
+        public int SchedulingRevision { get; set; }
+        public bool IsImported { get; set; }
+
         // The SRS day at grading time, using the reviewing device's offset.
         // Null for reading credit and reviews saved before deck study entries.
         public DateOnly? StudyDay { get; set; }

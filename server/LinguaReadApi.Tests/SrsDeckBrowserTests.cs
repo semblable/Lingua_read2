@@ -66,6 +66,266 @@ public class SrsDeckBrowserTests
     }
 
     [Fact]
+    public async Task ScheduleRepair_PreservesHistoryAndBudget_AndRejectsStaleReviewsAndUndo()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "learner" });
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.UserSettings.Add(new UserSettings { UserId = userId, SrsDayStartHour = 4 });
+        context.Words.Add(new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "lago", Status = 1 });
+        var card = new SrsCardReview { SrsCardReviewId = 10, UserId = userId, WordId = 1, NextReviewAt = FixedNowUtc };
+        context.SrsCardReviews.Add(card);
+        await context.SaveChangesAsync();
+        var controller = CreateController(context, userId);
+        var initialReview = new SrsReviewSubmitDto { SrsCardReviewId = 10, Grade = 3, ClientEventId = "initial" };
+        var originalLogId = Unwrap(await controller.SubmitReview(initialReview)).SrsReviewLogId;
+        var originalToday = Unwrap(await controller.GetStats(languageId: 1));
+        Assert.Equal(1, originalToday.ReviewedToday);
+        var memory = card.Stability;
+        var originalDate = card.NextReviewAt;
+        var dueDateRepair = new SrsScheduleRepairDto
+        {
+            Action = "set_due_date",
+            DueDate = new DateOnly(2026, 11, 16),
+            DueTimezoneOffsetMinutes = 60,
+            ExpectedLatestReviewLogId = originalLogId,
+            ExpectedNextReviewAt = originalDate,
+            ExpectedLastReviewedAt = card.LastReviewedAt,
+        };
+        dueDateRepair.ExpectedLatestReviewLogId = null;
+        Assert.IsType<ConflictObjectResult>((await controller.RepairCardSchedule(10, dueDateRepair)).Result);
+        dueDateRepair.ExpectedLatestReviewLogId = originalLogId;
+        var rescheduled = Unwrap(await controller.RepairCardSchedule(10, dueDateRepair, timezoneOffsetMinutes: 120));
+        Assert.Equal(1, rescheduled.SchedulingRevision);
+        Assert.Equal(new DateTime(2026, 11, 16, 3, 0, 0, DateTimeKind.Utc), card.NextReviewAt);
+        Assert.Equal(memory, card.Stability);
+        Assert.IsType<ConflictObjectResult>((await controller.RepairCardSchedule(10, dueDateRepair)).Result);
+        Assert.Equal(originalLogId, Unwrap(await controller.SubmitReview(initialReview)).SrsReviewLogId);
+        Assert.IsType<ConflictObjectResult>(await controller.UndoLastReview(new SrsUndoDto { SrsReviewLogId = originalLogId }));
+
+        var originalWordStatus = rescheduled.WordStatus;
+        var reset = Unwrap(await controller.RepairCardSchedule(10, new SrsScheduleRepairDto
+        {
+            Action = "reset_to_new",
+            ExpectedSchedulingRevision = 1,
+            ExpectedLatestReviewLogId = originalLogId,
+            ExpectedNextReviewAt = card.NextReviewAt,
+            ExpectedLastReviewedAt = card.LastReviewedAt,
+        }));
+        Assert.Equal(2, reset.SchedulingRevision);
+        Assert.Equal("new", reset.State);
+        Assert.Equal(FixedNowUtc, reset.NextReviewAt);
+        Assert.Null(reset.Stability);
+        Assert.Equal(originalWordStatus, reset.WordStatus);
+        Assert.Single(reset.History);
+        Assert.Single(await context.SrsDeckStudyEntries.ToListAsync());
+        var resetToday = Unwrap(await controller.GetStats(languageId: 1));
+        Assert.Equal(originalToday.ReviewedToday, resetToday.ReviewedToday);
+        Assert.Equal(originalToday.StudiedNewCardsToday, resetToday.StudiedNewCardsToday);
+
+        var queuedBeforeReset = new SrsReviewSubmitDto { SrsCardReviewId = 10, Grade = 2, SchedulingRevision = 1 };
+        Assert.IsType<ConflictObjectResult>((await controller.SubmitReview(queuedBeforeReset)).Result);
+        Assert.Single(await context.SrsReviewLogs.ToListAsync());
+        queuedBeforeReset.SchedulingRevision = 2;
+        Unwrap(await controller.SubmitReview(queuedBeforeReset));
+        Assert.Equal(2, await context.SrsReviewLogs.CountAsync());
+        Assert.Single(await context.SrsDeckStudyEntries.ToListAsync());
+        Assert.Equal(1, Unwrap(await controller.GetStats(languageId: 1)).ReviewedToday);
+    }
+
+    [Fact]
+    public async Task RepairedSpringForwardDueDates_AgreeAcrossReviewDeckFiltersForecastAndSimulator()
+    {
+        await using var context = CreateContext();
+        var now = new DateTime(2027, 3, 27, 11, 0, 0, DateTimeKind.Utc);
+        var clock = new FakeTimeProvider(now);
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "learner" });
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.UserSettings.Add(new UserSettings { UserId = userId, SrsDayStartHour = 4 });
+        context.Words.AddRange(
+            new Word { WordId = 1, UserId = userId, LanguageId = 1, Term = "casa", Status = 2 },
+            new Word { WordId = 2, UserId = userId, LanguageId = 1, Term = "lago", Status = 1 });
+        var reviewed = new SrsCardReview
+        {
+            SrsCardReviewId = 1, WordId = 1, UserId = userId, NextReviewAt = now, CreatedAt = now.AddDays(-5),
+            LastReviewedAt = now.AddDays(-2), HasEverGraduated = true, Interval = 2, Stability = 2.5, Difficulty = 4,
+        };
+        var fresh = new SrsCardReview { SrsCardReviewId = 2, WordId = 2, UserId = userId, NextReviewAt = now, CreatedAt = now };
+        context.SrsCardReviews.AddRange(reviewed, fresh);
+        await context.SaveChangesAsync();
+        var controller = CreateController(context, userId, clock);
+        controller.Request.QueryString = QueryString.Create("timeZoneId", "Europe/Warsaw");
+        var rollover = new DateTime(2027, 3, 28, 2, 0, 0, DateTimeKind.Utc);
+        foreach (var card in new[] { reviewed, fresh })
+        {
+            var result = Unwrap(await controller.RepairCardSchedule(card.SrsCardReviewId, new()
+            {
+                Action = "set_due_date", DueDate = new DateOnly(2027, 3, 28),
+                ExpectedNextReviewAt = card.NextReviewAt, ExpectedLastReviewedAt = card.LastReviewedAt,
+            }, timezoneOffsetMinutes: 60));
+            Assert.Equal(rollover, result.NextReviewAt);
+        }
+
+        Assert.Empty(Unwrap(await controller.GetDueCards(languageId: 1, timezoneOffsetMinutes: 60)));
+        Assert.Equal(0, Unwrap(await controller.GetStats(languageId: 1, timezoneOffsetMinutes: 60)).DueCount);
+        Assert.Equal(0, Assert.Single(Unwrap(await controller.GetDecks(timezoneOffsetMinutes: 60))).DueCount);
+        Assert.Empty(Unwrap(await controller.GetDeckCards(1, availability: "due", timezoneOffsetMinutes: 60)).Items);
+        Assert.Empty(Unwrap(await controller.GetPracticeCards(1, new() { Filters = new(Availability: "due") }, 60)).Cards);
+        var forecast = Unwrap(await controller.GetForecast(1, days: 2, timezoneOffsetMinutes: 60));
+        Assert.Equal(new[] { 0, 1 }, forecast.Select(day => day.Count));
+        var sim = Unwrap(await controller.SimulateWorkload(new()
+        {
+            LanguageId = 1, Days = 2, NewCardsPerDay = 1, MaxReviewsPerDay = 10,
+            UnlimitedNewCards = false, TimezoneOffsetMinutes = 60,
+        }));
+        Assert.Equal(new[] { 0, 1 }, sim.DailyProjection.Select(day => day.Reviews));
+        Assert.Equal(new[] { 0, 1 }, sim.DailyProjection.Select(day => day.NewCards));
+
+        clock.SetUtcNow(rollover.AddSeconds(-1));
+        Assert.Empty(Unwrap(await controller.GetDueCards(languageId: 1, timezoneOffsetMinutes: 120)));
+        clock.SetUtcNow(rollover);
+        Assert.Equal(2, Unwrap(await controller.GetDueCards(languageId: 1, timezoneOffsetMinutes: 120)).Count);
+    }
+
+    [Fact]
+    public async Task NamedDeck_MoveAndUndoPreserveSchedule_AndReviewUsesLanguageLimits()
+    {
+        await using var context = CreateContext();
+        var userId = await SeedFollowupDeck(context);
+        var controller = CreateController(context, userId);
+        var named = Unwrap(await controller.CreateNamedDeck(1, new() { Name = "Travel" }));
+        var otherUser = Guid.NewGuid();
+        context.Users.Add(new User { Id = otherUser, UserName = "another" });
+        await context.SaveChangesAsync();
+        var foreign = Unwrap(await CreateController(context, otherUser).CreateNamedDeck(1, new() { Name = "Travel" }));
+        var card = await context.SrsCardReviews.FindAsync(1);
+        var next = card!.NextReviewAt;
+
+        var move = new SrsBulkCardActionRequestDto { Action = "move", CardIds = [1], OperationId = "move", DestinationDeckId = named.DeckId };
+        Assert.Equal(1, Unwrap(await controller.BulkUpdateDeckCards(1, move)).AffectedCount);
+        Assert.True(Unwrap(await controller.BulkUpdateDeckCards(1, move)).Replayed);
+        Assert.IsType<NotFoundObjectResult>((await controller.BulkUpdateDeckCards(1,
+            new() { Action = "move", CardIds = [1], OperationId = "foreign", DestinationDeckId = foreign.DeckId })).Result);
+        var scoped = Unwrap(await controller.GetDeckCards(1, deckId: named.DeckId));
+        Assert.Equal(1, scoped.TotalCount);
+        Assert.Equal(named.DeckId, Assert.Single(scoped.Items).DeckId);
+        Assert.Equal(1, Assert.Single(Unwrap(await controller.GetDueCards(languageId: 1, deckId: named.DeckId))).SrsCardReviewId);
+        Assert.DoesNotContain(Unwrap(await controller.GetDueCards(languageId: 1, deckId: 0)), row => row.SrsCardReviewId == 1);
+        Assert.Equal(next, card.NextReviewAt);
+
+        Assert.Equal(1, Unwrap(await controller.UndoBulkDeckCards(1, "move")).UndoneCount);
+        Assert.Null(card.NamedDeckId);
+        move.OperationId = "another-move";
+        Unwrap(await controller.BulkUpdateDeckCards(1, move));
+        var search = Unwrap(await controller.SaveDeckSearch(1, new() { Name = "Travel words", DeckId = named.DeckId }));
+        Assert.True(search.SearchId > 0);
+        Assert.IsType<NoContentResult>(await controller.DeleteNamedDeck(1, named.DeckId));
+        Assert.Null(card.NamedDeckId);
+        Assert.Empty(Unwrap(await controller.GetSavedDeckSearches(1)));
+        Assert.Equal(next, card.NextReviewAt);
+        Assert.Equal(1, await context.SrsCardReviews.CountAsync(row => row.SrsCardReviewId == 1));
+    }
+
+    [Fact]
+    public async Task SavedSearchAndExactClozeFilterUseCurrentResults_AndPracticeLeavesStudyStateAlone()
+    {
+        await using var context = CreateContext();
+        var userId = await SeedFollowupDeck(context);
+        var controller = CreateController(context, userId);
+        var filters = new SrsDeckSearchFilters(ExampleState: "no_usable_cloze", SortBy: "term_asc");
+        var saved = Unwrap(await controller.SaveDeckSearch(1, new() { Name = "Needs a cloze", Filters = filters }));
+        Assert.Equal(filters, Assert.Single(Unwrap(await controller.GetSavedDeckSearches(1))).Filters);
+        var firstPage = Unwrap(await controller.GetDeckCards(1, exampleState: saved.Filters.ExampleState, sortBy: "term_asc", pageSize: 1));
+        Assert.Equal(2, firstPage.TotalCount);
+        Assert.Equal("lago", Assert.Single(firstPage.Items).Term);
+        var secondPage = Unwrap(await controller.GetDeckCards(1, exampleState: filters.ExampleState, sortBy: "term_asc", pageSize: 1, page: 2));
+        Assert.Equal("sol", Assert.Single(secondPage.Items).Term);
+
+        var futureCard = await context.SrsCardReviews.FindAsync(2);
+        var due = futureCard!.NextReviewAt;
+        var practice = Unwrap(await controller.GetPracticeCards(1, new() { Filters = filters }));
+        Assert.Equal(2, Assert.Single(practice.Cards).SrsCardReviewId);
+        Assert.Equal(due, futureCard.NextReviewAt);
+        Assert.Null(futureCard.Stability);
+        Assert.Empty(await context.SrsReviewLogs.ToListAsync());
+        Assert.Empty(await context.SrsDeckStudyEntries.ToListAsync());
+
+        context.SrsPhrases.Add(new SrsPhrase { UserId = userId, WordId = 2, Sentence = "El lago es enorme." });
+        await context.SaveChangesAsync();
+        Assert.Empty(Unwrap(await controller.GetPracticeCards(1, new() { Filters = saved.Filters })).Cards);
+    }
+
+    [Fact]
+    public async Task PortableDeck_RoundTripsExamplesAndOptionalProgress_WithoutReplacingOrDoubleImporting()
+    {
+        await using var context = CreateContext();
+        var source = await SeedFollowupDeck(context);
+        var receiver = Guid.NewGuid();
+        var newCardsOnly = Guid.NewGuid();
+        context.Users.AddRange(new User { Id = receiver, UserName = "receives" }, new User { Id = newCardsOnly, UserName = "new" });
+        await context.SaveChangesAsync();
+        var origin = CreateController(context, source);
+        Unwrap(await origin.SubmitReview(new() { SrsCardReviewId = 1, Grade = 3 }));
+        var sourceCard = (await context.SrsCardReviews.FindAsync(1))!;
+        var package = Unwrap(await origin.ExportDeck(1, includeProgress: true));
+        Assert.Equal(1, package.Version);
+        Assert.All(Unwrap(await origin.ExportDeck(1)).Cards, card => Assert.Null(card.Progress));
+        var target = CreateController(context, receiver);
+        var named = Unwrap(await target.CreateNamedDeck(1, new() { Name = "Imported" }));
+        var payload = new SrsPortableImportDto { Package = package, DeckId = named.DeckId, RestoreProgress = true };
+        var supportedProgress = package.Cards[0].Progress;
+        package.Cards[0].Progress = new SrsPortableProgressDto
+        {
+            CreatedAt = FixedNowUtc, DueAt = FixedNowUtc, IsLearning = true, HasGraduated = true,
+        };
+        Assert.IsType<BadRequestObjectResult>((await target.PreviewDeckImport(1, payload)).Result);
+        package.Cards[0].Progress = supportedProgress;
+        Assert.Equal(4, Unwrap(await target.PreviewDeckImport(1, payload)).Additions);
+        Assert.Empty(await context.SrsCardReviews.Where(card => card.UserId == receiver).ToListAsync());
+        Assert.Equal(4, Unwrap(await target.ImportDeck(1, payload)).Additions);
+        Assert.Equal(0, Unwrap(await target.ImportDeck(1, payload)).Additions);
+        var movedCard = await context.SrsCardReviews.Include(card => card.Word)
+            .SingleAsync(card => card.UserId == receiver && card.Word.Term == "casa");
+        Assert.Equal(named.DeckId, movedCard.NamedDeckId);
+        Assert.Equal(sourceCard.NextReviewAt, movedCard.NextReviewAt);
+        Assert.Equal(sourceCard.Stability, movedCard.Stability);
+        Assert.True((await context.SrsReviewLogs.SingleAsync(log => log.UserId == receiver)).IsImported);
+        Assert.Empty(await context.SrsDeckStudyEntries.Where(entry => entry.UserId == receiver).ToListAsync());
+        Assert.Contains(await context.SrsPhrases.Where(phrase => phrase.UserId == receiver).ToListAsync(), phrase => phrase.Sentence.Contains("casa"));
+
+        var noProgress = Unwrap(await CreateController(context, newCardsOnly).ImportDeck(1, new() { Package = package }));
+        Assert.Equal(4, noProgress.Additions);
+        Assert.All(await context.SrsCardReviews.Where(card => card.UserId == newCardsOnly).ToListAsync(),
+            card => Assert.Null(card.LastReviewedAt));
+        Assert.Empty(await context.SrsReviewLogs.Where(log => log.UserId == newCardsOnly).ToListAsync());
+    }
+
+    private static async Task<Guid> SeedFollowupDeck(AppDbContext context)
+    {
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, UserName = "learner" });
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.UserSettings.Add(new UserSettings { UserId = userId, SrsMaxNewCards = 1, SrsCardType = "cloze" });
+        string[] terms = ["casa", "lago", "sol", "árbol"];
+        for (int i = 0; i < terms.Length; i++)
+        {
+            context.Words.Add(new Word { WordId = i + 1, UserId = userId, LanguageId = 1, Term = terms[i], Status = 1 });
+            context.SrsCardReviews.Add(new SrsCardReview
+            {
+                SrsCardReviewId = i + 1, UserId = userId, WordId = i + 1,
+                CreatedAt = FixedNowUtc.AddDays(-1), NextReviewAt = i == 1 ? FixedNowUtc.AddDays(10) : FixedNowUtc,
+                IsSuspended = i == 2, ExampleSentenceDisabled = i == 3,
+            });
+        }
+        context.SrsPhrases.AddRange(new SrsPhrase { UserId = userId, WordId = 1, Sentence = "La casa es bonita." },
+            new SrsPhrase { UserId = userId, WordId = 2, Sentence = "Ella camina." });
+        await context.SaveChangesAsync();
+        return userId;
+    }
+
+    [Fact]
     public async Task GetDecks_IsolatesUser_IncludesDeckSettingsWithoutCards_AndSeparatesCounts()
     {
         await using var context = CreateContext();

@@ -8,6 +8,26 @@ untracked (status 0) rows; use checked status filters to limit the export to
 the vocabulary you want to study. Only the signed-in user's words,
 mined sentences, and owned live source metadata are included.
 
+## LinguaRead deck packages
+
+In **Flashcard decks**, open a language, choose **All decks** or a named deck,
+and select **Export deck**. A version 1 `.linguaread.json` package contains terms,
+definitions, examples, tags, and flags. Saved examples retain their text and
+source titles. They open as standalone examples in the destination collection.
+
+Select **Import deck** in the matching language and choose a destination. Preview
+shows which terms will get cards and which will be skipped. Existing definitions
+and cards are kept, and a repeated import skips previously imported cards. Cards
+start new by default. Choose **Include review history and scheduling** on export
+and **Restore available review history and scheduling** on import to transfer due
+instants, FSRS memory, and review history for newly added cards.
+
+Transferred history keeps its original UTC timestamps and recorded study-day
+labels. It appears in card history and review statistics. The destination keeps
+its own daily study allowances and active streak, and imported history is unavailable
+for review Undo. Deck transfers support up to 2,000 cards, 20,000 reviews, and
+16 MB per package. Use smaller named decks for larger collections.
+
 ## Simple CSV: existing import/export
 
 The default remains `Term,Translation,Status,Language` at

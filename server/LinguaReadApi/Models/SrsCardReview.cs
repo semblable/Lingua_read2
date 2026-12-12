@@ -17,6 +17,12 @@ namespace LinguaReadApi.Models
         [ForeignKey("User")]
         public Guid UserId { get; set; }
 
+        // A null membership is the language's default deck, including cards
+        // created before custom decks and newly mined cards.
+        public int? NamedDeckId { get; set; }
+        [StringLength(64)]
+        public string? PortableSourceId { get; set; }
+
         public int Interval { get; set; } = 0;        // Scheduled interval in days (0 while on a learning step)
         public int Repetitions { get; set; } = 0;     // Total reviews (under SM-2: consecutive successes)
 
@@ -57,6 +63,11 @@ namespace LinguaReadApi.Models
 
         [ConcurrencyCheck]
         public int MetadataRevision { get; set; } = 0;
+
+        // Changes only when the schedule is repaired manually. A loaded session can
+        // submit multiple grades in one revision, including offline learning steps.
+        [ConcurrencyCheck]
+        public int SchedulingRevision { get; set; }
 
         // Navigation properties
         public virtual SrsPhrase? SelectedExamplePhrase { get; set; }

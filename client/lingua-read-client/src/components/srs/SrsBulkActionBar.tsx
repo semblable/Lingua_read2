@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { Badge, Button, Card, Form } from 'react-bootstrap';
 import { splitCardTags } from '../../utils/srsDeckBrowserQuery';
+import type { SrsNamedDeck } from '../../utils/api/srsDeckTools';
 
 const MAX_BULK_CARD_IDS = 500;
 
@@ -8,11 +9,13 @@ type Props = {
   selectedCount: number;
   selectedOnPageCount: number;
   availableTags: string[];
+  destinations: SrsNamedDeck[];
   busy: boolean;
   onAddTags: (tags: string[], onApplied: () => void) => void;
   onRemoveTags: (tags: string[], onApplied: () => void) => void;
   onSuspend: () => void;
   onResume: () => void;
+  onMove: (deckId: number) => void;
   onClearSelection: () => void;
 };
 
@@ -20,14 +23,17 @@ export default function SrsBulkActionBar({
   selectedCount,
   selectedOnPageCount,
   availableTags,
+  destinations,
   busy,
   onAddTags,
   onRemoveTags,
   onSuspend,
   onResume,
+  onMove,
   onClearSelection,
 }: Props) {
   const [tagInput, setTagInput] = useState('');
+  const [destination, setDestination] = useState('');
   const tagListId = useId();
   const parsedTags = splitCardTags(tagInput);
   const exceedsLimit = selectedCount > MAX_BULK_CARD_IDS;
@@ -140,6 +146,19 @@ export default function SrsBulkActionBar({
               Resume
             </Button>
           </div>
+          {destinations.length > 0 && <Form className="d-flex flex-wrap align-items-center gap-1"
+            onSubmit={event => {
+              event.preventDefault();
+              if (!actionsDisabled && destination !== '') onMove(Number(destination));
+            }}>
+            <Form.Select size="sm" className="w-auto mw-100" aria-label="Move destination" value={destination}
+              disabled={actionsDisabled} onChange={event => setDestination(event.target.value)}>
+              <option value="">Choose a deck</option>
+              {destinations.map(deck => <option key={deck.deckId} value={deck.deckId}>{deck.name}</option>)}
+            </Form.Select>
+            <Button size="sm" variant="outline-secondary" type="submit" disabled={actionsDisabled || destination === '' ||
+              !destinations.some(deck => deck.deckId === Number(destination))}>Move selected</Button>
+          </Form>}
         </div>
       </Card.Body>
     </Card>

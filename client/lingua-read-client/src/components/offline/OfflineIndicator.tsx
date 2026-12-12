@@ -47,6 +47,8 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   const [retryAt, setRetryAt] = useState(0);
   const [wordConflicts, setWordConflicts] = useState<WordConflict[]>([]);
   const [showWordConflicts, setShowWordConflicts] = useState(false);
+  const [skippedReviews, setSkippedReviews] = useState(0);
+  const [showSkippedReviews, setShowSkippedReviews] = useState(false);
   const [resolvingConflict, setResolvingConflict] = useState(false);
   const [conflictError, setConflictError] = useState('');
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -120,6 +122,8 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         }
       }
       const result = await drain(handlers);
+      const skipped = result.scheduleChanged ?? 0;
+      if (skipped > 0) setSkippedReviews(total => total + skipped);
       if (result?.succeeded && result.succeeded > 0) {
         clearLanguageVocabularyCache();
       }
@@ -242,7 +246,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   };
 
   const showSync = !online || pendingCount > 0 || authRequired;
-  if (!showSync && wordConflicts.length === 0) return null;
+  if (!showSync && wordConflicts.length === 0 && skippedReviews === 0) return null;
 
   const label = !online
     ? `Offline${pendingCount > 0 ? ` · ${pendingCount} queued` : ''}`
@@ -255,6 +259,16 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         Review offline edits ({wordConflicts.length})
       </Button>
     )}
+    {skippedReviews > 0 && (
+      <Button variant="outline-warning" size="sm" className="ms-2" onClick={() => setShowSkippedReviews(true)}>
+        Skipped offline reviews ({skippedReviews})
+      </Button>
+    )}
+    <Modal show={showSkippedReviews} onHide={() => setShowSkippedReviews(false)}>
+      <Modal.Header closeButton><Modal.Title>Skipped offline reviews</Modal.Title></Modal.Header>
+      <Modal.Body>{skippedReviews} queued {skippedReviews === 1 ? 'review was' : 'reviews were'} skipped because the card schedules changed before sync. Open the deck browser to review those cards again.</Modal.Body>
+      <Modal.Footer><Button onClick={() => { setSkippedReviews(0); setShowSkippedReviews(false); }}>Dismiss</Button></Modal.Footer>
+    </Modal>
     {showSync && <button
       type="button"
       onClick={() => authRequired ? setShowLogin(true) : void handleDrainNow()}

@@ -36,15 +36,16 @@ namespace LinguaReadApi.Services.Srs
             string range = "1m",
             int? heatmapYear = null,
             int timezoneOffsetMinutes = 0,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            TimeZoneInfo? timeZone = null)
         {
             var settings = await _context.UserSettings
                 .AsNoTracking()
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
 
             var now = UtcNow;
-            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes);
-            var today = SrsDay.UserDay(now, options.TimezoneOffsetMinutes, options.DayStartHour);
+            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes, timeZone);
+            var today = options.StudyDay(now);
             var normalizedRange = SrsStatsCalculator.NormalizeRange(range);
             int leechThreshold = SrsLeeches.Threshold(settings);
             bool usingCustomWeights = !string.IsNullOrWhiteSpace(settings?.SrsFsrsWeights);
@@ -193,7 +194,8 @@ namespace LinguaReadApi.Services.Srs
             int? languageId = null,
             int days = 14,
             int timezoneOffsetMinutes = 0,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            TimeZoneInfo? timeZone = null)
         {
             days = Math.Clamp(days, 1, 366);
             var settings = await _context.UserSettings
@@ -201,9 +203,9 @@ namespace LinguaReadApi.Services.Srs
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
 
             var now = UtcNow;
-            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes);
-            var today = SrsDay.UserDay(now, options.TimezoneOffsetMinutes, options.DayStartHour);
-            var endUtc = SrsDay.DayStartUtc(today.AddDays(days), options.TimezoneOffsetMinutes, options.DayStartHour);
+            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes, timeZone);
+            var today = options.StudyDay(now);
+            var endUtc = options.StudyDayStartUtc(today.AddDays(days));
 
             var query = _context.SrsCardReviews
                 .AsNoTracking()
@@ -228,7 +230,8 @@ namespace LinguaReadApi.Services.Srs
                 days,
                 now,
                 options.TimezoneOffsetMinutes,
-                options.DayStartHour);
+                options.DayStartHour,
+                options.TimeZone);
         }
 
         public async Task<SrsCardInfoDto?> GetCardInfoAsync(
@@ -236,7 +239,8 @@ namespace LinguaReadApi.Services.Srs
             int? cardId = null,
             int? wordId = null,
             int timezoneOffsetMinutes = 0,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            TimeZoneInfo? timeZone = null)
         {
             if (!cardId.HasValue && !wordId.HasValue)
                 return null;
@@ -254,6 +258,7 @@ namespace LinguaReadApi.Services.Srs
                 .Select(scr => new
                 {
                     scr.SrsCardReviewId,
+                    scr.SchedulingRevision,
                     scr.WordId,
                     Term = scr.Word.Term,
                     Translation = scr.Word.Translation != null ? scr.Word.Translation.Translation : "",
@@ -286,7 +291,7 @@ namespace LinguaReadApi.Services.Srs
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
 
             var now = UtcNow;
-            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes);
+            var options = SrsSchedulerSettings.FromUserSettings(settings, timezoneOffsetMinutes, timeZone);
             var fsrs = new FsrsAlgorithm(options.Parameters);
 
             var state = SrsCardStates.Derive(card.IsLearning, card.HasEverGraduated, card.LastReviewedAt);
@@ -309,7 +314,7 @@ namespace LinguaReadApi.Services.Srs
             if (effStability is { } s && double.IsFinite(s) && card.LastReviewedAt is { } lastReviewedAt)
             {
                 double clampedStability = Math.Max(s, FsrsAlgorithm.StabilityMin);
-                int elapsed = Math.Max(0, SrsDay.DaysBetween(lastReviewedAt, now, options.TimezoneOffsetMinutes, options.DayStartHour));
+                int elapsed = Math.Max(0, options.StudyDay(now).DayNumber - options.StudyDay(lastReviewedAt).DayNumber);
                 double r = fsrs.Retrievability(elapsed, clampedStability);
                 if (double.IsFinite(r))
                     retrievability = Math.Round(r, 4);
@@ -327,6 +332,7 @@ namespace LinguaReadApi.Services.Srs
                 {
                     TotalCount = g.Count(),
                     FirstReviewedAt = g.Min(l => l.Kind != (int)SrsReviewKind.Reading ? (DateTime?)l.ReviewedAt : null),
+                    LatestReviewLogId = g.Max(l => l.SrsReviewLogId),
                     TotalDurationMs = g.Sum(l => l.Kind != (int)SrsReviewKind.Reading ? (long)(l.DurationMs ?? 0) : 0L),
                     TimedCount = g.Count(l => l.Kind != (int)SrsReviewKind.Reading && l.DurationMs != null),
                 })
@@ -361,6 +367,8 @@ namespace LinguaReadApi.Services.Srs
             return new SrsCardInfoDto
             {
                 SrsCardReviewId = card.SrsCardReviewId,
+                SchedulingRevision = card.SchedulingRevision,
+                LatestReviewLogId = logAgg?.LatestReviewLogId,
                 WordId = card.WordId,
                 Term = card.Term,
                 Translation = card.Translation,
@@ -398,19 +406,18 @@ namespace LinguaReadApi.Services.Srs
             int timezoneOffsetMinutes = 0,
             CancellationToken cancellationToken = default,
             UserSettings? settings = null,
-            DateTime? nowUtc = null)
+            DateTime? nowUtc = null,
+            TimeZoneInfo? timeZone = null)
         {
             var resolvedSettings = settings ?? await _context.UserSettings
                 .AsNoTracking()
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
 
             var now = nowUtc is { } n ? SrsDay.AsUtc(n) : UtcNow;
-            var options = SrsSchedulerSettings.FromUserSettings(resolvedSettings, timezoneOffsetMinutes);
-            var tz = options.TimezoneOffsetMinutes;
-            var dayStartHour = options.DayStartHour;
-            var today = SrsDay.UserDay(now, tz, dayStartHour);
-            var todayStartUtc = SrsDay.DayStartUtc(today, tz, dayStartHour);
-            var tomorrowStartUtc = SrsDay.DayStartUtc(today.AddDays(1), tz, dayStartHour);
+            var options = SrsSchedulerSettings.FromUserSettings(resolvedSettings, timezoneOffsetMinutes, timeZone);
+            var today = options.StudyDay(now);
+            var todayStartUtc = options.StudyDayStartUtc(today);
+            var tomorrowStartUtc = options.StudyDayStartUtc(today.AddDays(1));
 
             var cardQuery = _context.SrsCardReviews
                 .AsNoTracking()
@@ -448,7 +455,7 @@ namespace LinguaReadApi.Services.Srs
                 logQuery = logQuery.Where(l => l.SrsCardReview.Word.LanguageId == languageId.Value);
 
             var windowStart30d = today.AddDays(-29);
-            var windowStart30dUtc = SrsDay.DayStartUtc(windowStart30d, tz, dayStartHour);
+            var windowStart30dUtc = options.StudyDayStartUtc(windowStart30d);
 
             // Single 30-day scan with conditional aggregation for both today's metrics and 30d duration average.
             var logAgg = await logQuery
@@ -498,7 +505,8 @@ namespace LinguaReadApi.Services.Srs
         public async Task<SrsSimulationResultDto> SimulateWorkloadAsync(
             Guid userId,
             SrsSimulationRequestDto request,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            TimeZoneInfo? timeZone = null)
         {
             ArgumentNullException.ThrowIfNull(request);
 
@@ -507,10 +515,8 @@ namespace LinguaReadApi.Services.Srs
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
 
             var now = UtcNow;
-            var options = SrsSchedulerSettings.FromUserSettings(settings, request.TimezoneOffsetMinutes);
-            var tz = options.TimezoneOffsetMinutes;
-            var dayStartHour = options.DayStartHour;
-            var today = SrsDay.UserDay(now, tz, dayStartHour);
+            var options = SrsSchedulerSettings.FromUserSettings(settings, request.TimezoneOffsetMinutes, timeZone);
+            var today = options.StudyDay(now);
 
             var baseCardQuery = _context.SrsCardReviews
                 .AsNoTracking()
@@ -588,8 +594,8 @@ namespace LinguaReadApi.Services.Srs
             }
 
             var recentStart = today.AddDays(-89);
-            var recentStartUtc = SrsDay.DayStartUtc(recentStart, tz, dayStartHour);
-            var tomorrowStartUtc = SrsDay.DayStartUtc(today.AddDays(1), tz, dayStartHour);
+            var recentStartUtc = options.StudyDayStartUtc(recentStart);
+            var tomorrowStartUtc = options.StudyDayStartUtc(today.AddDays(1));
             var logQuery = _context.SrsReviewLogs
                 .AsNoTracking()
                 .Where(l => l.UserId == userId
@@ -661,26 +667,54 @@ namespace LinguaReadApi.Services.Srs
                 options.Parameters,
                 options.MaximumIntervalDays,
                 options.LapseMinimumIntervalDays,
-                dayStartHour,
+                options.DayStartHour,
                 now,
                 avgDurationMs,
                 cancellationToken,
                 untouchedNewCountOverride: 0,
                 totalStartedCountOverride: totalStartedCount,
-                newCardsAvailableByDay: newCardsAvailableByDay);
+                newCardsAvailableByDay: newCardsAvailableByDay,
+                timeZone: timeZone);
         }
 
         private static async Task<int[]> LoadNewCardAvailabilityAsync(IQueryable<SrsCardReview> cards,
             DateOnly today, int days, SrsSchedulerOptions options, CancellationToken cancellationToken)
         {
             var availability = new int[Math.Clamp(days, 1, 365)];
-            int offset = options.TimezoneOffsetMinutes - 60 * options.DayStartHour;
-            var todayStart = SrsDay.DayStartUtc(today, options.TimezoneOffsetMinutes, options.DayStartHour);
-            var horizonEnd = SrsDay.DayStartUtc(today.AddDays(availability.Length), options.TimezoneOffsetMinutes, options.DayStartHour);
+            var todayStart = options.StudyDayStartUtc(today);
+            var horizonEnd = options.StudyDayStartUtc(today.AddDays(availability.Length));
             var todayKey = today.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-            var counts = await cards.Where(c => !c.IsLearning && c.LastReviewedAt == null)
+            var newCards = cards.Where(c => !c.IsLearning && c.LastReviewedAt == null && c.NextReviewAt < horizonEnd &&
+                (c.BuriedUntil == null || c.BuriedUntil < horizonEnd));
+
+            // A single SQL grouping works while the rollovers are exactly 24 hours apart.
+            // On a transition, classify UTC instants with the same calendar as the simulator.
+            if (options.TimeZone != null && Enumerable.Range(1, availability.Length).Any(day =>
+                options.StudyDayStartUtc(today.AddDays(day)) != todayStart.AddDays(day)))
+            {
+                var afterId = 0;
+                while (true)
+                {
+                    var batch = await newCards.Where(card => card.SrsCardReviewId > afterId)
+                        .OrderBy(card => card.SrsCardReviewId).Take(KeysetBatchSize)
+                        .Select(card => new
+                        {
+                            card.SrsCardReviewId,
+                            AvailableAt = card.BuriedUntil > card.NextReviewAt ? card.BuriedUntil!.Value : card.NextReviewAt,
+                        }).ToListAsync(cancellationToken);
+                    foreach (var card in batch)
+                    {
+                        var index = Math.Max(0, options.StudyDay(card.AvailableAt).DayNumber - today.DayNumber);
+                        availability[index]++;
+                    }
+                    if (batch.Count < KeysetBatchSize) return availability;
+                    afterId = batch[^1].SrsCardReviewId;
+                }
+            }
+
+            int offset = (int)(todayKey - todayStart).TotalMinutes;
+            var counts = await newCards
                 .Select(c => c.BuriedUntil > c.NextReviewAt ? c.BuriedUntil!.Value : c.NextReviewAt)
-                .Where(availableAt => availableAt < horizonEnd)
                 .GroupBy(availableAt => availableAt < todayStart ? todayKey : availableAt.AddMinutes(offset).Date)
                 .Select(g => new { Day = g.Key, Count = g.Count() })
                 .ToListAsync(cancellationToken);

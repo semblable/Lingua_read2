@@ -45,6 +45,11 @@ vi.mock('../utils/api/languages', () => ({
   getAllLanguages: vi.fn(),
 }));
 
+vi.mock('../utils/api/srsDeckTools', () => ({
+  getSrsNamedDecks: async () => [{ deckId: 0, name: 'Default', totalCards: 0 }],
+  getSrsSavedSearches: async () => [],
+}));
+
 vi.mock('../utils/api/srs', () => ({
   getSrsDecks: vi.fn(),
   getSrsDeckCards: vi.fn(),
@@ -1437,6 +1442,8 @@ describe('SrsDeckBrowser & SrsDecks', () => {
   it('disables SrsBulkActionBar actions and warns when more than 500 cards are selected', () => {
     render(
       <SrsBulkActionBar
+        destinations={[]}
+        onMove={vi.fn()}
         selectedCount={501}
         selectedOnPageCount={50}
         availableTags={['verb']}

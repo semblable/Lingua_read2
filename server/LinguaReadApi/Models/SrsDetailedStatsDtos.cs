@@ -270,6 +270,8 @@ namespace LinguaReadApi.Models
     public class SrsCardInfoDto
     {
         public int SrsCardReviewId { get; set; }
+        public int SchedulingRevision { get; set; }
+        public int? LatestReviewLogId { get; set; }
         public int WordId { get; set; }
         public string Term { get; set; } = string.Empty;
         public string Translation { get; set; } = string.Empty;

@@ -623,4 +623,14 @@ describe('syncQueue', () => {
     expect(handlers.srsReview).toHaveBeenCalledTimes(2);
     expect(await pending()).toBe(0);
   });
+
+  test('drain reports an offline review skipped because its schedule was repaired', async () => {
+    await clearAll();
+    await enqueue({ type: 'srsReview', payload: { cardId: 101, grade: 2, schedulingRevision: 1 } });
+    const handlers = fullHandlers({
+      srsReview: vi.fn().mockRejectedValue(new ApiError('Schedule changed.', 409, { code: 'card_schedule_changed' })),
+    });
+    expect(await drain(handlers)).toEqual({ attempted: 1, succeeded: 0, failed: 1, scheduleChanged: 1 });
+    expect(await pending()).toBe(0);
+  });
 });

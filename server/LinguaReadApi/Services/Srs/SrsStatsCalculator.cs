@@ -78,10 +78,12 @@ namespace LinguaReadApi.Services.Srs
             int horizonDays,
             DateTime nowUtc,
             int tzOffsetMinutes,
-            int dayStartHour)
+            int dayStartHour,
+            TimeZoneInfo? timeZone = null)
         {
             var clampedHorizon = Math.Clamp(horizonDays, 1, 366);
             var normalizedNow = SrsDay.AsUtc(nowUtc);
+            var options = new SrsSchedulerOptions { TimezoneOffsetMinutes = tzOffsetMinutes, DayStartHour = dayStartHour, TimeZone = timeZone };
             var acc = new ForecastAccumulator();
 
             foreach (var card in cards)
@@ -93,8 +95,7 @@ namespace LinguaReadApi.Services.Srs
                     card.BuriedUntil,
                     today,
                     normalizedNow,
-                    tzOffsetMinutes,
-                    dayStartHour);
+                    options);
             }
 
             return acc.Build(today, clampedHorizon);
@@ -139,8 +140,7 @@ namespace LinguaReadApi.Services.Srs
             DateTime? buriedUntil,
             DateOnly today,
             DateTime normalizedNowUtc,
-            int tzOffsetMinutes,
-            int dayStartHour)
+            SrsSchedulerOptions options)
         {
             var effectiveDueUtc = buriedUntil is { } buried
                 && SrsDay.AsUtc(buried) > normalizedNowUtc
@@ -148,7 +148,7 @@ namespace LinguaReadApi.Services.Srs
                 ? buried
                 : nextReviewAt;
 
-            var effectiveDueDay = SrsDay.UserDay(effectiveDueUtc, tzOffsetMinutes, dayStartHour);
+            var effectiveDueDay = options.StudyDay(effectiveDueUtc);
             bool isOverdue = effectiveDueDay < today;
             int offset = isOverdue ? 0 : effectiveDueDay.DayNumber - today.DayNumber;
 
@@ -255,7 +255,6 @@ namespace LinguaReadApi.Services.Srs
         private readonly int? _heatmapYear;
         private readonly SrsSchedulerOptions _options;
         private readonly FsrsAlgorithm _fsrs;
-        private readonly int _tz;
         private readonly int _dayStartHour;
         private readonly int _leechThreshold;
         private readonly bool _usingCustomWeights;
@@ -338,7 +337,6 @@ namespace LinguaReadApi.Services.Srs
             _heatmapYear = heatmapYear is { } y ? Math.Clamp(y, 1970, 2100) : null;
             _options = options;
             _fsrs = new FsrsAlgorithm(options.Parameters);
-            _tz = options.TimezoneOffsetMinutes;
             _dayStartHour = options.DayStartHour;
             _leechThreshold = leechThreshold;
             _usingCustomWeights = usingCustomWeights;
@@ -355,7 +353,7 @@ namespace LinguaReadApi.Services.Srs
         public void AddCard(SrsStatsCardInput card)
         {
             // 1. Created day tracking (all cards)
-            var createdDay = SrsDay.UserDay(card.CreatedAt, _tz, _dayStartHour);
+            var createdDay = _options.StudyDay(card.CreatedAt);
             _addedByDay[createdDay] = _addedByDay.GetValueOrDefault(createdDay) + 1;
             if (_earliestCardCreatedDay == null || createdDay < _earliestCardCreatedDay.Value)
                 _earliestCardCreatedDay = createdDay;
@@ -421,8 +419,7 @@ namespace LinguaReadApi.Services.Srs
                     card.BuriedUntil,
                     _today,
                     _nowUtc,
-                    _tz,
-                    _dayStartHour);
+                    _options);
             }
 
             // 4. Review Intervals & Steady-State Burden (non-suspended graduated cards, including buried)
@@ -470,7 +467,7 @@ namespace LinguaReadApi.Services.Srs
                 if (effStability is { } s && double.IsFinite(s) && card.LastReviewedAt is { } lastReviewedAt)
                 {
                     double clampedS = Math.Max(s, FsrsAlgorithm.StabilityMin);
-                    int elapsed = Math.Max(0, SrsDay.DaysBetween(lastReviewedAt, _nowUtc, _tz, _dayStartHour));
+                    int elapsed = Math.Max(0, _options.StudyDay(_nowUtc).DayNumber - _options.StudyDay(lastReviewedAt).DayNumber);
                     double r = _fsrs.Retrievability(elapsed, clampedS);
                     if (double.IsFinite(r))
                     {
@@ -495,7 +492,7 @@ namespace LinguaReadApi.Services.Srs
         /// <summary>Adds a review log in ascending review timestamp and log ID order.</summary>
         public void AddLog(SrsStatsLogInput log)
         {
-            var logDay = log.StudyDay ?? SrsDay.UserDay(log.ReviewedAt, _tz, _dayStartHour);
+            var logDay = log.StudyDay ?? _options.StudyDay(log.ReviewedAt);
 
             // Reading credit NEVER mixes into flashcard stats, streaks, heatmap, today, retention, or duration.
             if (log.Kind == (int)SrsReviewKind.Reading)
@@ -628,7 +625,9 @@ namespace LinguaReadApi.Services.Srs
                         break;
                 }
 
-                int localHour = SrsDay.AsUtc(log.ReviewedAt).AddMinutes(_tz).Hour;
+                var reviewedUtc = SrsDay.AsUtc(log.ReviewedAt);
+                int localHour = (_options.TimeZone is { } zone ? TimeZoneInfo.ConvertTimeFromUtc(reviewedUtc, zone) :
+                    reviewedUtc.AddMinutes(_options.TimezoneOffsetMinutes)).Hour;
                 _hourlyAll[localHour]++;
                 if (log.Kind == (int)SrsReviewKind.Review)
                 {

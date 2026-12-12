@@ -171,7 +171,8 @@ namespace LinguaReadApi.Services.Srs
             CancellationToken cancellationToken = default,
             int? untouchedNewCountOverride = null,
             int? totalStartedCountOverride = null,
-            IReadOnlyList<int>? newCardsAvailableByDay = null)
+            IReadOnlyList<int>? newCardsAvailableByDay = null,
+            TimeZoneInfo? timeZone = null)
         {
             ArgumentNullException.ThrowIfNull(cards);
             ArgumentNullException.ThrowIfNull(gradeProfile);
@@ -191,8 +192,10 @@ namespace LinguaReadApi.Services.Srs
             int maxReviewsPerDay = Math.Clamp(request.MaxReviewsPerDay, 1, 2000);
             int clampedMaxInterval = Math.Max(1, maxIntervalDays);
             int clampedLapseMin = Math.Clamp(lapseMinIntervalDays, 1, clampedMaxInterval);
-            int tzOffset = TimezoneOffset.Clamp(request.TimezoneOffsetMinutes);
-            int clampedDayStart = SrsDay.ClampDayStartHour(dayStartHour);
+            var calendar = new SrsSchedulerOptions
+            {
+                TimezoneOffsetMinutes = request.TimezoneOffsetMinutes, DayStartHour = dayStartHour, TimeZone = timeZone,
+            };
             DateTime effectiveNowUtc = SrsDay.AsUtc(nowUtc ?? DateTime.UtcNow);
             double? sanitizedAvgDurationMs = avgReviewDurationMs is { } ms && double.IsFinite(ms) && ms >= 0
                 ? ms
@@ -221,8 +224,7 @@ namespace LinguaReadApi.Services.Srs
                 request.UnlimitedNewCards,
                 clampedMaxInterval,
                 clampedLapseMin,
-                tzOffset,
-                clampedDayStart,
+                calendar,
                 effectiveNowUtc,
                 sanitizedAvgDurationMs,
                 computeDailyProjection: true,
@@ -244,8 +246,7 @@ namespace LinguaReadApi.Services.Srs
                     request.UnlimitedNewCards,
                     clampedMaxInterval,
                     clampedLapseMin,
-                    tzOffset,
-                    clampedDayStart,
+                    calendar,
                     effectiveNowUtc,
                     sanitizedAvgDurationMs,
                     primaryRetention: desiredRetention,
@@ -272,7 +273,8 @@ namespace LinguaReadApi.Services.Srs
             double? avgReviewDurationMs = null,
             CancellationToken cancellationToken = default,
             int? untouchedNewCountOverride = null,
-            int? totalStartedCountOverride = null)
+            int? totalStartedCountOverride = null,
+            TimeZoneInfo? timeZone = null)
         {
             ArgumentNullException.ThrowIfNull(cards);
             ArgumentNullException.ThrowIfNull(gradeProfile);
@@ -288,8 +290,10 @@ namespace LinguaReadApi.Services.Srs
             int maxReviewsPerDay = Math.Clamp(request.MaxReviewsPerDay, 1, 2000);
             int clampedMaxInterval = Math.Max(1, maxIntervalDays);
             int clampedLapseMin = Math.Clamp(lapseMinIntervalDays, 1, clampedMaxInterval);
-            int tzOffset = TimezoneOffset.Clamp(request.TimezoneOffsetMinutes);
-            int clampedDayStart = SrsDay.ClampDayStartHour(dayStartHour);
+            var calendar = new SrsSchedulerOptions
+            {
+                TimezoneOffsetMinutes = request.TimezoneOffsetMinutes, DayStartHour = dayStartHour, TimeZone = timeZone,
+            };
             DateTime effectiveNowUtc = SrsDay.AsUtc(nowUtc ?? DateTime.UtcNow);
             double? sanitizedAvgDurationMs = avgReviewDurationMs is { } ms && double.IsFinite(ms) && ms >= 0
                 ? ms
@@ -317,8 +321,7 @@ namespace LinguaReadApi.Services.Srs
                 request.UnlimitedNewCards,
                 clampedMaxInterval,
                 clampedLapseMin,
-                tzOffset,
-                clampedDayStart,
+                calendar,
                 effectiveNowUtc,
                 sanitizedAvgDurationMs,
                 primaryRetention: null,
@@ -340,8 +343,7 @@ namespace LinguaReadApi.Services.Srs
             bool unlimitedNewCards,
             int maxIntervalDays,
             int lapseMinIntervalDays,
-            int tzOffsetMinutes,
-            int dayStartHour,
+            SrsSchedulerOptions calendar,
             DateTime effectiveNowUtc,
             double? avgReviewDurationMs,
             double? primaryRetention,
@@ -375,8 +377,7 @@ namespace LinguaReadApi.Services.Srs
                         unlimitedNewCards,
                         maxIntervalDays,
                         lapseMinIntervalDays,
-                        tzOffsetMinutes,
-                        dayStartHour,
+                        calendar,
                         effectiveNowUtc,
                         avgReviewDurationMs,
                         computeDailyProjection: false,
@@ -513,14 +514,13 @@ namespace LinguaReadApi.Services.Srs
             bool unlimitedNewCards,
             int maxIntervalDays,
             int lapseMinIntervalDays,
-            int tzOffsetMinutes,
-            int dayStartHour,
+            SrsSchedulerOptions calendar,
             DateTime effectiveNowUtc,
             double? avgReviewDurationMs,
             bool computeDailyProjection,
             CancellationToken cancellationToken)
         {
-            DateOnly startDay = SrsDay.UserDay(effectiveNowUtc, tzOffsetMinutes, dayStartHour);
+            DateOnly startDay = calendar.StudyDay(effectiveNowUtc);
 
             var dueByDay = new List<int>?[days];
             var overdueQueue = new Queue<int>();
@@ -556,7 +556,7 @@ namespace LinguaReadApi.Services.Srs
                 }
 
                 int lastReviewDay = input.LastReviewedAt is { } lastUtc
-                    ? SrsDay.UserDay(lastUtc, tzOffsetMinutes, dayStartHour).DayNumber - startDay.DayNumber
+                    ? calendar.StudyDay(lastUtc).DayNumber - startDay.DayNumber
                     : -Math.Max(0, input.Interval);
 
                 DateTime effectiveDueUtc = input.BuriedUntil is { } buried
@@ -565,7 +565,7 @@ namespace LinguaReadApi.Services.Srs
                     ? buried
                     : input.NextReviewAt;
 
-                int dueDay = SrsDay.UserDay(effectiveDueUtc, tzOffsetMinutes, dayStartHour).DayNumber - startDay.DayNumber;
+                int dueDay = calendar.StudyDay(effectiveDueUtc).DayNumber - startDay.DayNumber;
                 int cardIdx = activeCount++;
                 simCards[cardIdx] = new SimCard
                 {

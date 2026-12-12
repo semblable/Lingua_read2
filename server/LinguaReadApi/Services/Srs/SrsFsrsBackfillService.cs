@@ -105,7 +105,8 @@ namespace LinguaReadApi.Services.Srs
                         var scheduler = new SrsScheduler(options);
 
                         SrsMemoryStateInitializer.Ensure(card, logsByCard[card.SrsCardReviewId], scheduler.Algorithm);
-                        card.Apply(scheduler.Reschedule(card.ToSnapshot()));
+                        if (card.SchedulingRevision == 0 && card.PortableSourceId == null)
+                            card.Apply(scheduler.Reschedule(card.ToSnapshot()));
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {

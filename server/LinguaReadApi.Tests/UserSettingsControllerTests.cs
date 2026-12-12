@@ -947,25 +947,26 @@ public class UserSettingsControllerTests
         Assert.Equal(LinguaReadApi.Utilities.SrsDay.DayStartUtc(lastDay.AddDays(card.Interval), 0, 4), card.NextReviewAt);
     }
 
-    [Fact]
-    public async Task ChangingDesiredRetention_ReschedulesOnTheUsersLocalDays()
+    [Theory]
+    [InlineData("2026-03-10T17:00:00Z", -300, null, "2026-03-11T09:00:00Z")]
+    [InlineData("2027-10-30T10:00:00Z", 120, "Europe/Warsaw", "2027-10-31T03:00:00Z")]
+    public async Task ChangingDesiredRetention_ReschedulesOnTheUsersLocalDays(
+        string reviewedAt, int offset, string? timeZoneId, string dueAt)
     {
         var (context, userId, cardId) = await SeedGraduatedCard();
         await using var _ctx = context;
-        // Reviewed at noon on March 10 for a user at UTC-5; stability 1 gives a 1-day interval (never fuzzed).
         var card = await context.SrsCardReviews.SingleAsync(c => c.SrsCardReviewId == cardId);
-        card.Stability = 1;
-        card.LastReviewedAt = new DateTime(2026, 3, 10, 17, 0, 0, DateTimeKind.Utc);
+        card.Stability = 1; // One-day interval, so fuzzing cannot affect the date.
+        card.LastReviewedAt = DateTimeOffset.Parse(reviewedAt).UtcDateTime;
         await context.SaveChangesAsync();
 
-        await CreateController(context, userId).UpdateUserSettings(
-            new UpdateUserSettingsDto { SrsDesiredRetention = 0.95 }, timezoneOffsetMinutes: -300);
+        var controller = CreateController(context, userId);
+        if (timeZoneId != null) controller.Request.QueryString = QueryString.Create("timeZoneId", timeZoneId);
+        await controller.UpdateUserSettings(new UpdateUserSettingsDto { SrsDesiredRetention = 0.95 }, timezoneOffsetMinutes: offset);
 
-        // Due at 04:00 local on March 11. On UTC days it would be 04:00 UTC, i.e. 23:00 local
-        // on March 10: due again the evening it was reviewed.
         var rescheduled = await context.SrsCardReviews.AsNoTracking().SingleAsync(c => c.SrsCardReviewId == cardId);
         Assert.Equal(1, rescheduled.Interval);
-        Assert.Equal(new DateTime(2026, 3, 11, 9, 0, 0, DateTimeKind.Utc), rescheduled.NextReviewAt);
+        Assert.Equal(DateTimeOffset.Parse(dueAt).UtcDateTime, rescheduled.NextReviewAt);
     }
 
     [Fact]

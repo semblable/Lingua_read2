@@ -57,19 +57,22 @@ namespace LinguaReadApi.Services.Srs
                 graduated |= before is SrsCardState.Review or SrsCardState.Relearning;
                 var rating = FsrsAlgorithm.RatingFromGrade(Math.Clamp(log.Grade, 0, 3));
 
-                if (log.Kind != (int)SrsReviewKind.Reading)
+                if (!log.IsImported)
                 {
-                    log.Kind = (int)(before switch
+                    if (log.Kind != (int)SrsReviewKind.Reading)
                     {
-                        SrsCardState.Review => SrsReviewKind.Review,
-                        SrsCardState.Relearning => SrsReviewKind.Relearn,
-                        _ => SrsReviewKind.Learn,
-                    });
+                        log.Kind = (int)(before switch
+                        {
+                            SrsCardState.Review => SrsReviewKind.Review,
+                            SrsCardState.Relearning => SrsReviewKind.Relearn,
+                            _ => SrsReviewKind.Learn,
+                        });
+                    }
+                    log.OldStability = stability;
+                    log.OldDifficulty = difficulty;
+                    log.OldLapses = lapses;
+                    log.NewInterval = i + 1 < ordered.Count ? ordered[i + 1].OldInterval : currentInterval;
                 }
-                log.OldStability = stability;
-                log.OldDifficulty = difficulty;
-                log.OldLapses = lapses;
-                log.NewInterval = i + 1 < ordered.Count ? ordered[i + 1].OldInterval : currentInterval;
 
                 if (stability is not { } s || difficulty is not { } d)
                 {

@@ -37,6 +37,54 @@ public class PostgresSrsDeckBrowserTests
         };
 
     [PostgresStudyFact]
+    public async Task NamedDeckClozeSearchAndPortableTransfer_WorkThroughPostgres()
+    {
+        await using var db = await Database.Create();
+        var recipient = Guid.NewGuid();
+        await using var context = db.Context();
+        context.Users.AddRange(new User { Id = UserId }, new User { Id = recipient });
+        var language = new Language { Name = "Spanish", Code = "es" };
+        context.Languages.Add(language);
+        await context.SaveChangesAsync();
+
+        var source = CreateController(context);
+        var deck = Assert.IsType<SrsNamedDeckDto>(Assert.IsType<OkObjectResult>(
+            (await source.CreateNamedDeck(language.LanguageId, new() { Name = "Travel" })).Result).Value);
+        var first = Assert.IsType<SrsCreateDeckCardResultDto>(Assert.IsType<ObjectResult>(
+            (await source.CreateDeckCard(language.LanguageId, new() { Term = "casa", ExampleSentence = "Es mi casa." })).Result).Value);
+        var second = Assert.IsType<SrsCreateDeckCardResultDto>(Assert.IsType<ObjectResult>(
+            (await source.CreateDeckCard(language.LanguageId, new() { Term = "lago", DeckId = deck.DeckId })).Result).Value);
+        var move = Assert.IsType<SrsBulkCardActionResultDto>(Assert.IsType<OkObjectResult>((await source.BulkUpdateDeckCards(
+            language.LanguageId, new() { OperationId = "move", Action = "move", CardIds = [first.Card.SrsCardReviewId],
+                DestinationDeckId = deck.DeckId })).Result).Value);
+        Assert.Equal(1, move.AffectedCount);
+
+        var page = (await source.GetDeckCards(language.LanguageId, exampleState: "no_usable_cloze", pageSize: 1, deckId: deck.DeckId)).Value!;
+        Assert.Equal(1, page.TotalCount);
+        Assert.Equal(second.Card.SrsCardReviewId, Assert.Single(page.Items).SrsCardReviewId);
+        Assert.Equal(2, page.DeckTotalCards);
+        Assert.Equal(2, (await source.GetDueCards(languageId: language.LanguageId, deckId: deck.DeckId)).Value!.Count);
+
+        var package = (await source.ExportDeck(language.LanguageId, deck.DeckId)).Value!;
+        var destination = CreateController(context, recipient);
+        var request = new SrsPortableImportDto { Package = package };
+        var received = Assert.IsType<SrsPortableImportResultDto>(Assert.IsType<OkObjectResult>(
+            (await destination.ImportDeck(language.LanguageId, request)).Result).Value);
+        Assert.Equal(2, received.Additions);
+        context.ChangeTracker.Clear();
+        var repeated = Assert.IsType<SrsPortableImportResultDto>(Assert.IsType<OkObjectResult>(
+            (await destination.ImportDeck(language.LanguageId, request)).Result).Value);
+        Assert.Equal(0, repeated.Additions);
+        Assert.Equal(2, await context.SrsCardReviews.CountAsync(card => card.UserId == recipient));
+
+        var undone = Assert.IsType<SrsBulkUndoResultDto>(Assert.IsType<OkObjectResult>(
+            (await source.UndoBulkDeckCards(language.LanguageId, "move")).Result).Value);
+        Assert.Equal(1, undone.UndoneCount);
+        Assert.IsType<NoContentResult>(await source.DeleteNamedDeck(language.LanguageId, deck.DeckId));
+        Assert.Equal(2, await context.SrsCardReviews.CountAsync(card => card.UserId == UserId && card.NamedDeckId == null));
+    }
+
+    [PostgresStudyFact]
     public async Task DeckBrowserQueries_ExecuteInPostgresSql_WithAccentedSearch_DueRollover_Examples_Tags_AndPagination()
     {
         await using var db = await Database.Create();

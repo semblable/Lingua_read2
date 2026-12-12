@@ -63,9 +63,9 @@ describe('SrsStoryReview (micro-contexts)', () => {
     textId: 99,
     languageCode: 'es',
     microContexts: [
-      { wordId: 10, srsCardReviewId: 101, term: 'gato', usedForm: 'gato', translation: 'cat', wordStatus: 3,
+      { wordId: 10, srsCardReviewId: 101, schedulingRevision: 7, term: 'gato', usedForm: 'gato', translation: 'cat', wordStatus: 3,
         context: 'El gato duerme en el sofá. Está muy tranquilo.' },
-      { wordId: 11, srsCardReviewId: 102, term: 'rápido', usedForm: 'rápido', translation: 'fast', wordStatus: 2,
+      { wordId: 11, srsCardReviewId: 102, schedulingRevision: 0, term: 'rápido', usedForm: 'rápido', translation: 'fast', wordStatus: 2,
         context: 'El coche es muy rápido en la autopista.' }
     ]
   };
@@ -163,7 +163,7 @@ describe('SrsStoryReview (micro-contexts)', () => {
     fireEvent.click(within(cards[0]).getByTestId('srs-microcontext-reveal'));
     fireEvent.click(within(cards[0]).getByRole('button', { name: /^Good$/ }));
     await waitFor(() => {
-      expect(submitSrsReview).toHaveBeenCalledWith(101, 2);
+      expect(submitSrsReview).toHaveBeenCalledWith(101, 2, { schedulingRevision: 7 });
     });
 
     // First card collapses to a reviewed strip
@@ -177,7 +177,7 @@ describe('SrsStoryReview (micro-contexts)', () => {
     fireEvent.click(within(remainingCards[0]).getByTestId('srs-microcontext-reveal'));
     fireEvent.click(within(remainingCards[0]).getByRole('button', { name: /^Easy$/ }));
     await waitFor(() => {
-      expect(submitSrsReview).toHaveBeenCalledWith(102, 3);
+      expect(submitSrsReview).toHaveBeenCalledWith(102, 3, { schedulingRevision: 0 });
     });
 
     // All graded — Finish Review appears
@@ -416,7 +416,7 @@ describe('SrsStoryReview (micro-contexts)', () => {
       textId: 99,
       languageCode: 'es',
       microContexts: [
-        { wordId: 10, srsCardReviewId: 101, term: 'gato', usedForm: 'gato', translation: 'cat', wordStatus: 3,
+        { wordId: 10, srsCardReviewId: 101, schedulingRevision: 7, term: 'gato', usedForm: 'gato', translation: 'cat', wordStatus: 3,
           context: 'El gato duerme.' }
       ]
     });
@@ -431,7 +431,7 @@ describe('SrsStoryReview (micro-contexts)', () => {
     fireEvent.click(within(cards[0]).getByTestId('srs-microcontext-reveal'));
     fireEvent.click(within(cards[0]).getByRole('button', { name: /^Good$/ }));
     await waitFor(() => {
-      expect(submitSrsReview).toHaveBeenCalledWith(101, 2);
+      expect(submitSrsReview).toHaveBeenCalledWith(101, 2, { schedulingRevision: 7 });
     });
 
     await waitFor(() => {

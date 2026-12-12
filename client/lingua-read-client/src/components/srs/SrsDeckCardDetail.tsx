@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Alert, Badge, Button, Card, Form, Spinner } from 'react-bootstrap';
+import { Alert, Badge, Button, Card, Form, Modal, Spinner } from 'react-bootstrap';
 import { Link } from 'react-router-dom';
 import type { Language } from '../../utils/api/languages';
 import { ApiError } from '../../utils/api/client';
 import {
-  getSrsCardInfo, suspendSrsCard, unsuspendSrsCard, updateSrsCard,
+  getSrsCardInfo, repairSrsCardSchedule, suspendSrsCard, unsuspendSrsCard, updateSrsCard,
   type SrsCardInfo, type SrsDeckCardRow,
 } from '../../utils/api/srs';
 import {
@@ -14,6 +14,7 @@ import {
 } from '../../utils/api/srsCardContent';
 import { WORD_STATUS_LABELS, WORD_STATUS_VARIANTS, type WordStatus } from '../../types/wordStatus';
 import { computeCardIsDue, parseUtcMs, splitCardTags } from '../../utils/srsDeckBrowserQuery';
+import { studyDateOffsetMinutes } from '../../utils/timezone';
 import SrsCardEditor from './SrsCardEditor';
 import SrsCardInfoModal from './SrsCardInfoModal';
 import SrsCardPreview from './SrsCardPreview';
@@ -114,6 +115,8 @@ export default function SrsDeckCardDetail({
   const [actionBusy, setActionBusy] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [showCardInfoModal, setShowCardInfoModal] = useState(false);
+  const [scheduleAction, setScheduleAction] = useState<'set_due_date' | 'reset_to_new' | null>(null);
+  const [dueDate, setDueDate] = useState('');
   const editButtonRef = useRef<HTMLButtonElement | null>(null);
   const prevEditingRef = useRef(editing);
   const mountedRef = useRef(true);
@@ -241,6 +244,39 @@ export default function SrsDeckCardDetail({
       savedExampleCount: (preview?.exampleSentenceDisabled ? info?.phraseCount : preview?.phrases?.length) ?? info?.phraseCount ?? 0,
       ...overrides,
     };
+  };
+
+  const handleScheduleRepair = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!info?.nextReviewAt || !scheduleAction || actionBusy || (scheduleAction === 'set_due_date' && !dueDate)) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const updated = await repairSrsCardSchedule(cardId, {
+        action: scheduleAction,
+        dueDate: scheduleAction === 'set_due_date' ? dueDate : undefined,
+        dueTimezoneOffsetMinutes: scheduleAction === 'set_due_date' ? studyDateOffsetMinutes(dueDate, dayStartHour) : undefined,
+        expectedSchedulingRevision: info.schedulingRevision ?? 0,
+        expectedLatestReviewLogId: info.latestReviewLogId,
+        expectedNextReviewAt: info.nextReviewAt,
+        expectedLastReviewedAt: info.lastReviewedAt ?? undefined,
+      });
+      if (!mountedRef.current) return;
+      patchLocalInfo(() => updated);
+      setScheduleAction(null);
+      const stage = updated.state ?? 'new';
+      const now = Date.now();
+      const isSuspended = Boolean(updated.isSuspended);
+      const isBuried = !isSuspended && parseUtcMs(updated.buriedUntil) > now;
+      onCardMutated(buildSummary({ stage, isSuspended, isBuried,
+        isDue: computeCardIsDue(stage, updated.nextReviewAt, isSuspended, isBuried, now, dayStartHour),
+      }), scheduleAction === 'set_due_date' ? `Updated the due date for "${info.term}".` : `Reset "${info.term}" to new.`);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setActionError(err instanceof Error ? err.message : 'Could not change the card schedule.');
+    } finally {
+      if (mountedRef.current) setActionBusy(false);
+    }
   };
 
   const handleFlagChange = async (nextFlag: number) => {
@@ -640,6 +676,17 @@ export default function SrsDeckCardDetail({
                   </>
                 )}
               </dl>
+              <div className="d-flex flex-wrap gap-2 mt-2">
+                <Button size="sm" variant="outline-secondary" disabled={actionBusy} onClick={() => {
+                  setActionError(null);
+                  setDueDate('');
+                  setScheduleAction('set_due_date');
+                }}>Set due date</Button>
+                <Button size="sm" variant="outline-secondary" disabled={actionBusy} onClick={() => {
+                  setActionError(null);
+                  setScheduleAction('reset_to_new');
+                }}>Reset to new</Button>
+              </div>
             </div>
 
             <div className="border rounded p-2">
@@ -713,6 +760,39 @@ export default function SrsDeckCardDetail({
         show={showCardInfoModal}
         onHide={() => setShowCardInfoModal(false)}
       />
+      <Modal show={scheduleAction !== null} animation={false} aria-labelledby={`schedule-title-${cardId}`} onHide={() => {
+        if (!actionBusy) setScheduleAction(null);
+      }}>
+        <Form onSubmit={handleScheduleRepair}>
+          <Modal.Header closeButton={!actionBusy}>
+            <Modal.Title id={`schedule-title-${cardId}`}>{scheduleAction === 'set_due_date' ? 'Set due date' : 'Reset to new'}</Modal.Title>
+          </Modal.Header>
+          <Modal.Body>
+            {scheduleAction === 'set_due_date' ? (
+              <>
+                <p>The card becomes due at the start of the selected study day. Its learning state, review history, and daily counts are preserved.</p>
+                <Form.Group controlId={`schedule-date-${cardId}`}>
+                  <Form.Label>Due date</Form.Label>
+                  <Form.Control type="date" min="1900-01-01" max="9998-12-31" required value={dueDate}
+                    onChange={event => setDueDate(event.target.value)} disabled={actionBusy} />
+                </Form.Group>
+              </>
+            ) : (
+              <p>This clears the card’s learning state and FSRS memory and makes it eligible as a new card. Review history, daily counts, word status, and suspension are preserved.</p>
+            )}
+            {actionError && <Alert variant="danger" className="mt-3 mb-0">
+              {actionError}{' '}
+              <Button size="sm" variant="outline-danger" onClick={() => setLocalReloadToken(token => token + 1)}>Reload card</Button>
+            </Alert>}
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="secondary" disabled={actionBusy} onClick={() => setScheduleAction(null)}>Cancel</Button>
+            <Button type="submit" variant={scheduleAction === 'reset_to_new' ? 'danger' : 'primary'} disabled={actionBusy}>
+              {scheduleAction === 'set_due_date' ? 'Save due date' : 'Reset card'}
+            </Button>
+          </Modal.Footer>
+        </Form>
+      </Modal>
     </Card>
   );
 }

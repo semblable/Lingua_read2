@@ -3,7 +3,7 @@ import type { ResponseOf, RequestBodyOf } from '../fetchApi';
 import { enqueueIfOffline } from '../offline/enqueueIfOffline';
 import { newClientEventId } from '../offline/clientEventId';
 import { removePending } from '../offline/syncQueue';
-import { tzOffsetMinutes as tzOffset } from '../timezone';
+import { deviceTimeZoneId, srsTimeQuery, tzOffsetMinutes as tzOffset } from '../timezone';
 import type { SrsExampleSentenceDisplay } from './settings';
 import { clearLanguageVocabularyCache, invalidateLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 
@@ -29,6 +29,7 @@ export type SrsDeckSettingsUpdate = Omit<
 };
 export type SrsDetailedStats = ResponseOf<'/api/Srs/stats/detailed', 'get'>;
 export type SrsCardInfo = ResponseOf<'/api/Srs/cards/{cardId}/info', 'get'>;
+export type SrsScheduleRepair = RequestBodyOf<'/api/Srs/cards/{cardId}/schedule', 'post'>;
 export type SrsDeckSummary = ResponseOf<'/api/Srs/decks', 'get'>[number];
 export type SrsDeckCardsPage = ResponseOf<'/api/Srs/decks/{languageId}/cards', 'get'>;
 export type SrsDeckCardRow = NonNullable<SrsDeckCardsPage['items']>[number];
@@ -43,14 +44,12 @@ export type SrsBulkUndoResult = ResponseOf<'/api/Srs/decks/{languageId}/cards/bu
 export type SrsSimulationRequest = RequestBodyOf<'/api/Srs/stats/simulate', 'post'>;
 export type SrsSimulationResult = ResponseOf<'/api/Srs/stats/simulate', 'post'>;
 
-// The server counts SRS days (due dates, daily limits, streaks, heatmap) in the
-// user's local day, so every SRS call says which time zone the user is in.
-const srsUrl = (path: string, params: URLSearchParams = new URLSearchParams()): string => {
-  params.set('timezoneOffsetMinutes', String(tzOffset()));
-  return `/srs/${path}?${params.toString()}`;
-};
+// The zone identifies the offset at each study-day boundary. The current
+// offset remains available to servers and clients that only support offsets.
+const srsUrl = (path: string, params?: URLSearchParams): string => `/srs/${path}?${srsTimeQuery(params)}`;
 
 export type SrsDueFilters = {
+  deckId?: number;
   status?: Array<number | string>;
   onlyOneTarget?: boolean;
   limit?: number;
@@ -58,10 +57,11 @@ export type SrsDueFilters = {
 
 export const getSrsDueCards = async (
   languageId: number | string | null = null,
-  { status, onlyOneTarget = false, limit = 50 }: SrsDueFilters = {}
+  { status, onlyOneTarget = false, limit = 50, deckId }: SrsDueFilters = {}
 ): Promise<SrsDueCards> => {
   const params = new URLSearchParams();
   if (languageId) params.append('languageId', String(languageId));
+  if (deckId != null) params.set('deckId', String(deckId));
   if (status && status.length > 0) params.append('status', status.join(','));
   if (onlyOneTarget) params.append('onlyOneTarget', 'true');
   params.append('limit', String(limit));
@@ -75,6 +75,7 @@ export type SrsSubmitResult =
 
 export type SubmitSrsReviewOptions = {
   durationMs?: number;
+  schedulingRevision?: number;
 };
 
 export const submitSrsReview = async (
@@ -89,15 +90,21 @@ export const submitSrsReview = async (
   const clientEventId = newClientEventId();
   const reviewedAt = new Date().toISOString();
   const timezoneOffsetMinutes = tzOffset();
-  const durationPart = options?.durationMs !== undefined ? { durationMs: options.durationMs } : {};
+  const timeZoneId = deviceTimeZoneId();
+  const timeParams = srsTimeQuery(new URLSearchParams(), timezoneOffsetMinutes, timeZoneId ?? null);
+  const review = {
+    grade: gradeNum, clientEventId, reviewedAt,
+    durationMs: options?.durationMs,
+    schedulingRevision: options?.schedulingRevision,
+  };
   // Wrapped for offline replay: a network failure enqueues the grade for
   // later submission, lets the UI advance to the next card, and the queue
   // drains on reconnect. Application errors (4xx/5xx) still throw.
   const response = await enqueueIfOffline<SrsReviewResult>(
-    { type: 'srsReview', payload: { cardId, grade: gradeNum, clientEventId, reviewedAt, timezoneOffsetMinutes, ...durationPart } },
-    () => fetchApi<SrsReviewResult>(`/srs/review?timezoneOffsetMinutes=${timezoneOffsetMinutes}`, {
+    { type: 'srsReview', payload: { cardId, ...review, timezoneOffsetMinutes, timeZoneId } },
+    () => fetchApi<SrsReviewResult>(`/srs/review?${timeParams}`, {
       method: 'POST',
-      body: JSON.stringify({ srsCardReviewId: cardId, grade: gradeNum, clientEventId, reviewedAt, ...durationPart })
+      body: JSON.stringify({ srsCardReviewId: cardId, ...review })
     })
   );
   if (response && typeof response === 'object' && 'offline' in response) {
@@ -106,6 +113,9 @@ export const submitSrsReview = async (
   clearLanguageVocabularyCache();
   return { queued: false, clientEventId, result: response as SrsReviewResult };
 };
+
+export const repairSrsCardSchedule = (cardId: number, payload: SrsScheduleRepair): Promise<SrsCardInfo> =>
+  fetchApi<SrsCardInfo>(srsUrl(`cards/${cardId}/schedule`), { method: 'POST', body: JSON.stringify(payload) });
 
 export const mineSentence = async (
   wordId: number | string,
@@ -138,6 +148,7 @@ export const getSrsStats = async (
 };
 
 export type SrsDeckCardFilters = {
+  deckId?: number;
   search?: string;
   stage?: string[];
   availability?: string;
@@ -161,6 +172,7 @@ export const getSrsDeckCards = async (
   signal?: AbortSignal
 ): Promise<SrsDeckCardsPage> => {
   const params = new URLSearchParams();
+  if (filters.deckId != null) params.set('deckId', String(filters.deckId));
   if (filters.search?.trim()) params.set('search', filters.search.trim());
   if (filters.stage && filters.stage.length > 0) params.set('stage', filters.stage.join(','));
   if (filters.availability) params.set('availability', filters.availability);
@@ -279,6 +291,7 @@ export const getSrsForecast = async (
 };
 
 export type SuspendSrsCardOptions = {
+  deckId?: number;
   replaceNew?: boolean;
   status?: Array<number | string>;
   onlyOneTarget?: boolean;
@@ -296,6 +309,7 @@ export const suspendSrsCard = async (
     method: 'POST',
     body: JSON.stringify({
       replaceNew: true,
+      deckId: options.deckId,
       status: options.status?.length ? options.status.join(',') : undefined,
       onlyOneTarget: options.onlyOneTarget ?? false,
       excludeCardIds: options.excludeCardIds ?? [],

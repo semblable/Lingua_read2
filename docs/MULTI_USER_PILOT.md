@@ -15,15 +15,24 @@ A separate backup and staged restore preserved both local profiles after
 restart. Online enrollment and concurrent redemption tests used simulated mail.
 
 1. Check the [Staging workflow](https://github.com/semblable/Lingua_read2/actions/workflows/staging.yml)
-   for the commit on `dev`. Verify both Docker smoke runs. The local browser
-   test bypassed nginx. Start with the [smoke instructions](../client/lingua-read-client/app-smoke/README.md)
-   to reproduce any failure.
+   for the latest commit on `dev`. The initial staging deploy failure (caused by
+   the reverted April migration row `20260428103043_AddLibraryUnknownIndicatorSetting`),
+   nightly `backup/refresh-from-prod.sh` marker reconciliation, and the first
+   security/bug hardening pass across auth boundaries, imports, tags, sessions,
+   and nginx headers have been applied. Verify the PostgreSQL test run and both
+   Docker smoke runs (`legacy` and `shared-local`) in Staging CI. Start with the
+   [smoke instructions](../client/lingua-read-client/app-smoke/README.md) to
+   reproduce any failure.
 2. Exercise an upgrade from a legacy browser with pending work. Verify the
    old worker and private caches retire, the work survives, and no new profile
    receives it. Test interrupted conversion and full rollback with matching
-   database, media and keys in isolation.
+   database, media and keys in isolation. Verify Drive disaster recovery when
+   `api_dp_keys` (`installation.json`) is absent or recovered separately.
 3. Repeat the two-reader flow on a restricted HTTPS site with real email,
-   including recovery and next-day review. Record the results against the
+   including recovery and next-day review. Before broad rollout, evaluate
+   decoupling PBKDF2 password hashing from the global `AccountLock` transaction
+   and resolving legacy tag case/whitespace collisions in `AddAccountModes` if
+   observed on target databases. Record the results against the
    [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)
    before changing defaults or opening invitations.
 
@@ -168,13 +177,14 @@ the previous credentials and requires a fresh proof by email.
    checkpoint and release together. A rollback loses later edits. Changing
    the mode variable alone cannot reverse conversion.
 
-Host backup creates a PostgreSQL archive only. Host restore replaces database
-contents after checking a staged copy. Use only a trusted archive from the
-same installation and mode. The PostgreSQL role needs permission to create
-a temporary database. Ensure space for both databases and a second dump.
-Restore matching keys and media separately. Restore revokes credentials and
-pauses online accounts. Verify the operator and reissue pending links before
-allowing learners back in. Keep archives outside web roots.
+Host backup creates a PostgreSQL archive only. Both `host restore` and
+legacy in-app restore replace database contents after checking a staged copy.
+Use only a trusted archive from the same installation and mode. The PostgreSQL
+role needs permission to create a temporary database. Ensure space for both
+databases and a second dump. Restore matching keys (including `installation.json`
+in `api_dp_keys`) and media separately. Restore revokes credentials and pauses
+online accounts. Verify the operator and reissue pending links before allowing
+learners back in. Keep archives outside web roots.
 
 ## Verification and release limits
 

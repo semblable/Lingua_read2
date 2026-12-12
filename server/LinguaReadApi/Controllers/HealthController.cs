@@ -42,7 +42,7 @@ namespace LinguaReadApi.Controllers
 
                 if (accounts.IsNewMode)
                 {
-                    var ready = await db.AccountInstallations.AnyAsync(x => x.Id == accounts.InstallationId && x.Ready);
+                    var ready = await db.AccountInstallations.AnyAsync(x => x.Id == accounts.InstallationId && x.Mode == accounts.Mode && x.Ready);
                     return ready ? Ok(new { status = "ready", database = true })
                         : StatusCode(503, new { status = "not_ready" });
                 }
@@ -52,6 +52,12 @@ namespace LinguaReadApi.Controllers
                 {
                     _logger.LogWarning("Readiness check failed: default user {UserId} is missing", DefaultUserId);
                     return StatusCode(503, new { status = "not_ready", reason = "default_user_missing" });
+                }
+
+                if (await db.AccountInstallations.AnyAsync(x => x.Mode != AccountMode.Legacy))
+                {
+                    _logger.LogWarning("Readiness check failed: installation mode does not match legacy mode");
+                    return StatusCode(503, new { status = "not_ready", reason = "mode_mismatch" });
                 }
 
                 return Ok(new { status = "ready", database = true, defaultUser = true });

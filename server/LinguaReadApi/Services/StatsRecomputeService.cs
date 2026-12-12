@@ -171,8 +171,8 @@ namespace LinguaReadApi.Services
 
             var textRows = await ctx.TextWords
                 .AsNoTracking()
-                .Where(tw => owner == null || (tw.Text.UserId == owner && tw.Word.UserId == owner &&
-                    tw.Text.LanguageId == tw.Word.LanguageId))
+                .Where(tw => tw.Text.UserId == tw.Word.UserId && tw.Text.LanguageId == tw.Word.LanguageId &&
+                    (owner == null || tw.Text.UserId == owner))
                 .GroupBy(tw => new { tw.TextId, tw.Word.Status })
                 .Select(g => new { g.Key.TextId, g.Key.Status, Count = g.Sum(x => x.OccurrenceCount) })
                 .ToListAsync(ct);
@@ -211,8 +211,8 @@ namespace LinguaReadApi.Services
 
             var bookRows = await ctx.TextWords
                 .AsNoTracking()
-                .Where(tw => owner == null || (tw.Text.UserId == owner && tw.Word.UserId == owner &&
-                    tw.Text.LanguageId == tw.Word.LanguageId))
+                .Where(tw => tw.Text.UserId == tw.Word.UserId && tw.Text.LanguageId == tw.Word.LanguageId &&
+                    (owner == null || tw.Text.UserId == owner))
                 .Where(tw => tw.Text.BookId != null)
                 .GroupBy(tw => new { BookId = tw.Text.BookId!.Value, tw.Word.Status })
                 .Select(g => new { g.Key.BookId, g.Key.Status, Count = g.Sum(x => x.OccurrenceCount) })

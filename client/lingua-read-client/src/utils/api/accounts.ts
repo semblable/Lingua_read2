@@ -11,7 +11,7 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
   });
   const result = await response.json().catch(() => null);
   if (!response.ok) {
-    if (result?.code === 'stale_context' || (response.status === 401 && accountSession()?.isAuthenticated)) invalidateAccount();
+    if (result?.code === 'stale_context' || (response.status === 401 && result?.code !== 'invalid_credentials' && accountSession()?.isAuthenticated)) invalidateAccount();
     throw new Error(result?.message || (response.status === 429 ? 'Too many attempts. Try again later.' :
       'Unable to complete that action. Check your details and try again.'));
   }
@@ -21,7 +21,7 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
 export async function signOutAccount(retry = false) {
   const context = retry ? localStorage.getItem(lockedContext) : accountSession()?.sessionContext;
   if (!context) return;
-  localStorage.setItem(lockedContext, context);
+  try { localStorage.setItem(lockedContext, context); } catch { /* continue logout */ }
   invalidateAccount();
   announceChange();
   try {
@@ -32,7 +32,7 @@ export async function signOutAccount(retry = false) {
     if (response.ok || response.status === 401 || response.status === 409) {
       if (localStorage.getItem(lockedContext) === context) localStorage.removeItem(lockedContext);
     }
-  } finally {
+  } catch { /* keep lockedContext for retry after reload */ } finally {
     window.location.replace('/');
   }
 }

@@ -21,11 +21,17 @@ public sealed partial class OnlineAccounts
     internal async Task<List<LearnerInvitation>> InvitationsAsync(HttpContext context)
     {
         await RequireOperatorAsync(context);
+        var ct = context.RequestAborted;
+        var generation = (await accounts.InstallationAsync(ct)).Generation;
         var now = clock.GetUtcNow();
         return await db.AccountEnrollments.AsNoTracking().Where(x => x.Role == AccountAccess.Learner)
             .OrderByDescending(x => x.ExpiresAt).Select(x => new LearnerInvitation(x.Id, x.Address, x.ExpiresAt,
-                x.Activated ? "activated" : x.ClosedAt != null ? "canceled" : x.ExpiresAt <= now ? "expired" : "pending"))
-            .ToListAsync(context.RequestAborted);
+                x.Activated ? "activated"
+                : x.ClosedAt != null ? "canceled"
+                : x.ExpiresAt <= now ? "expired"
+                : db.AccountGrants.Any(g => g.TargetId == x.Id && g.ClosedAt == null && g.Generation == generation)
+                    ? "pending" : "revoked"))
+            .ToListAsync(ct);
     }
 
     internal async Task<LearnerInvitation> InviteAsync(HttpContext context, string? email, Guid? reissue)

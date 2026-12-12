@@ -33,4 +33,50 @@ describe('connected study', () => {
     invalidateAccount();
     expect(lock).toHaveBeenCalledTimes(1);
   });
+
+  it('invalidates authenticated session on 401 session_required and 409 stale_context, but not 401 invalid_credentials', async () => {
+    vi.resetModules();
+    const { bindAccount } = await import('../utils/accountSession');
+    const { accountRequest } = await import('../utils/api/accounts');
+    const lock = vi.fn();
+    window.addEventListener('linguaread:locked', lock);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      bindAccount({ accountMode: 'online', isAuthenticated: true, sessionContext: 'ctx-1', userId: 'user-1' });
+
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ code: 'invalid_credentials', message: 'Current password is incorrect.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      }));
+      await expect(accountRequest('/auth/change-password', { currentPassword: 'wrong' })).rejects.toThrow('Current password is incorrect.');
+      expect(lock).not.toHaveBeenCalled();
+
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ code: 'session_required', message: 'Sign in required.' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      }));
+      await expect(accountRequest('/auth/change-password', { currentPassword: 'wrong' })).rejects.toThrow('Sign in required.');
+      expect(lock).toHaveBeenCalledTimes(1);
+
+      vi.resetModules();
+      const session2 = await import('../utils/accountSession');
+      const accounts2 = await import('../utils/api/accounts');
+      const lock2 = vi.fn();
+      window.addEventListener('linguaread:locked', lock2);
+      session2.bindAccount({ accountMode: 'online', isAuthenticated: true, sessionContext: 'ctx-2', userId: 'user-1' });
+
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ code: 'stale_context', message: 'Session changed.' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' }
+      }));
+      await expect(accounts2.accountRequest('/auth/change-password', { currentPassword: 'any' })).rejects.toThrow('Session changed.');
+      expect(lock2).toHaveBeenCalledTimes(1);
+      window.removeEventListener('linguaread:locked', lock2);
+    } finally {
+      window.removeEventListener('linguaread:locked', lock);
+      vi.unstubAllGlobals();
+    }
+  });
 });

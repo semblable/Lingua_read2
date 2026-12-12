@@ -3,6 +3,19 @@ import { readLegacyQueue } from './offline/syncQueue';
 import { clearAllDownloadedLessons } from './offline/audioLessons';
 import { OFFLINE_ACCOUNT_KEY } from './storage';
 
+const PUBLIC_DICTIONARY_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1']);
+
+function hasPendingLegacyBookmarks(raw: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return true;
+    return Object.values(parsed as Record<string, unknown>).some(v => !Array.isArray(v) || v.length > 0);
+  } catch {
+    return true;
+  }
+}
+
 // No general ownership metadata exists on the original IndexedDB queue. Leave
 // ambiguous work untouched and keep this browser out of shared use until the
 // owner has recovered it. In particular do not call clearOfflineState here.
@@ -27,15 +40,16 @@ export async function prepareAccountBrowser(account: AccountStatus) {
   }
   const pending = await readLegacyQueue();
   const bookmarks = localStorage.getItem('linguaReadBookmarks');
-  if (pending.length || (bookmarks && bookmarks !== '{}' && localStorage.getItem('linguaReadBookmarksImported') !== '1')
+  if (pending.length || (hasPendingLegacyBookmarks(bookmarks) && localStorage.getItem('linguaReadBookmarksImported') !== '1')
       || Object.keys(localStorage).some(key => key.startsWith('audioPos:pending:'))) {
     throw new Error('This browser contains unsynced work from the previous installation. Keep its storage intact for owner recovery. Use another browser profile for now.');
   }
   await clearAllDownloadedLessons();
   if ('caches' in window) {
+    const isRetiredCache = (name: string) => name.startsWith('lr-') && !PUBLIC_DICTIONARY_CACHES.has(name);
     const names = await caches.keys();
-    await Promise.all(names.filter(name => name.startsWith('lr-')).map(name => caches.delete(name)));
-    if ((await caches.keys()).some(name => name.startsWith('lr-'))) throw new Error('Unable to retire old reader caches.');
+    await Promise.all(names.filter(isRetiredCache).map(name => caches.delete(name)));
+    if ((await caches.keys()).some(isRetiredCache)) throw new Error('Unable to retire old reader caches.');
   }
   bindAccount(account);
 }

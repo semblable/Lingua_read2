@@ -7,6 +7,7 @@ using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
@@ -196,6 +197,150 @@ public class AccountModeEndpointTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(independentBrowser, HttpMethod.Get, "/api/usersettings", session: renewed)).StatusCode);
     }
 
+    [Fact]
+    public async Task Online_MailFailure_RollsBackGrantsSoRetriesSucceed()
+    {
+        using var fixture = new Fixture(AccountMode.Online);
+        using var browser = fixture.Client();
+
+        var bootstrap = fixture.Bootstrap();
+        fixture.Mail.FailSends = true;
+        var failedBootstrap = await Send(browser, HttpMethod.Post, "/api/auth/online/bootstrap",
+            new { token = bootstrap, email = "operator@example.test" });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failedBootstrap.StatusCode);
+        Assert.Equal("mail_unavailable", (await failedBootstrap.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+
+        fixture.Mail.FailSends = false;
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/bootstrap",
+            new { token = bootstrap, email = "operator@example.test" })).StatusCode);
+
+        var operatorVerify = await fixture.Mail.TokenAsync("operator@example.test", "verify");
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = operatorVerify, password = Password })).StatusCode);
+        var @operator = await Login(browser, "operator@example.test", Password);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Put, "/api/accounts/controls",
+            new AccountControls(true, true, true), @operator)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Post, "/api/accounts/invites",
+            new { email = "learner@example.test" }, @operator)).StatusCode);
+        var invite = await fixture.Mail.TokenAsync("learner@example.test", "enroll");
+
+        fixture.Mail.FailSends = true;
+        var failedEnroll = await Send(browser, HttpMethod.Post, "/api/auth/online/enroll", new { token = invite });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failedEnroll.StatusCode);
+        Assert.Equal("mail_unavailable", (await failedEnroll.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+
+        fixture.Mail.FailSends = false;
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/enroll",
+            new { token = invite })).StatusCode);
+        var verifyToken = await fixture.Mail.TokenAsync("learner@example.test", "verify");
+
+        fixture.Mail.FailSends = true;
+        var failedResend = await Send(browser, HttpMethod.Post, "/api/auth/online/resend", new { token = verifyToken });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failedResend.StatusCode);
+        Assert.Equal("mail_unavailable", (await failedResend.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+
+        fixture.Mail.FailSends = false;
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/resend",
+            new { token = verifyToken })).StatusCode);
+        var replacementVerify = await fixture.Mail.TokenAsync("learner@example.test", "verify");
+        Assert.NotEqual(verifyToken, replacementVerify);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = replacementVerify, password = Password })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Online_Invitations_ReportRevokedAfterLearnerAccessPaused()
+    {
+        using var fixture = new Fixture(AccountMode.Online);
+        using var browser = fixture.Client();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/bootstrap",
+            new { token = fixture.Bootstrap(), email = "operator@example.test" })).StatusCode);
+        var operatorVerify = await fixture.Mail.TokenAsync("operator@example.test", "verify");
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = operatorVerify, password = Password })).StatusCode);
+        var @operator = await Login(browser, "operator@example.test", Password);
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Put, "/api/accounts/controls",
+            new AccountControls(true, true, true), @operator)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Post, "/api/accounts/invites",
+            new { email = "learner@example.test" }, @operator)).StatusCode);
+
+        var pending = await (await Send(browser, HttpMethod.Get, "/api/accounts/invites", session: @operator))
+            .Content.ReadFromJsonAsync<LearnerInvitation[]>();
+        Assert.Equal("pending", Assert.Single(pending!).State);
+
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Put, "/api/accounts/controls",
+            new AccountControls(true, true, false), @operator)).StatusCode);
+
+        var revoked = await (await Send(browser, HttpMethod.Get, "/api/accounts/invites", session: @operator))
+            .Content.ReadFromJsonAsync<LearnerInvitation[]>();
+        Assert.Equal("revoked", Assert.Single(revoked!).State);
+    }
+
+    [Fact]
+    public void AccountThrottles_CanonicalizesIpv6PrefixAndMappedIpv4()
+    {
+        using var throttles = new AccountThrottles();
+
+        var v6First = new DefaultHttpContext();
+        v6First.Connection.RemoteIpAddress = IPAddress.Parse("2001:db8:abcd:1::1");
+        var v6Rotated = new DefaultHttpContext();
+        v6Rotated.Connection.RemoteIpAddress = IPAddress.Parse("2001:db8:abcd:1::9999");
+        var v6OtherSubnet = new DefaultHttpContext();
+        v6OtherSubnet.Connection.RemoteIpAddress = IPAddress.Parse("2001:db8:abcd:2::1");
+
+        Assert.True(throttles.Admit(v6First, "sign-in", null, perSource: 1, perTarget: 10));
+        Assert.False(throttles.Admit(v6Rotated, "sign-in", null, perSource: 1, perTarget: 10));
+        Assert.True(throttles.Admit(v6OtherSubnet, "sign-in", null, perSource: 1, perTarget: 10));
+
+        var mappedV4 = new DefaultHttpContext();
+        mappedV4.Connection.RemoteIpAddress = IPAddress.Parse("::ffff:203.0.113.5");
+        var plainV4 = new DefaultHttpContext();
+        plainV4.Connection.RemoteIpAddress = IPAddress.Parse("203.0.113.5");
+
+        Assert.True(throttles.Admit(mappedV4, "sign-in", null, perSource: 1, perTarget: 10));
+        Assert.False(throttles.Admit(plainV4, "sign-in", null, perSource: 1, perTarget: 10));
+    }
+
+    [Fact]
+    public async Task TrustedProxyBoundary_RejectsMalformedForwardedForEvenWithSpoofedOriginalHeaders()
+    {
+        using var fixture = new Fixture(AccountMode.Online, useTrustedProxy: true);
+        using var client = fixture.Client();
+
+        var valid = await Send(client, HttpMethod.Get, "/api/auth/status", configure: request =>
+        {
+            request.Headers.Add("X-Forwarded-For", "203.0.113.10");
+            request.Headers.Add("X-Forwarded-Proto", "https");
+        });
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+
+        var malformed = await Send(client, HttpMethod.Get, "/api/auth/status", configure: request =>
+        {
+            request.Headers.Add("X-Forwarded-For", "not-an-ip");
+            request.Headers.Add("X-Forwarded-Proto", "https");
+            request.Headers.Add("X-Original-For", "127.0.0.1");
+            request.Headers.Add("X-Original-Proto", "https");
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, malformed.StatusCode);
+    }
+
+    [Fact]
+    public async Task SharedLocal_RejectsNonLoopbackForwardedFor()
+    {
+        using var fixture = new Fixture(AccountMode.SharedLocal);
+        using var client = fixture.Client();
+
+        var remote = await Send(client, HttpMethod.Get, "/api/auth/status", configure: request =>
+            request.Headers.Add("X-Forwarded-For", "127.0.0.1, 198.51.100.9"));
+        Assert.Equal(HttpStatusCode.Forbidden, remote.StatusCode);
+
+        var local = await Send(client, HttpMethod.Get, "/api/auth/status", configure: request =>
+            request.Headers.Add("X-Forwarded-For", "::1"));
+        Assert.Equal(HttpStatusCode.OK, local.StatusCode);
+    }
+
     private static async Task<ProfileSummary> Create(HttpClient client, string name, string? password)
     {
         var response = await Send(client, HttpMethod.Post, "/api/auth/profiles", new { displayName = name, password });
@@ -252,7 +397,7 @@ public class AccountModeEndpointTests
         private readonly WebApplicationFactory<Program> _factory;
         private readonly Guid _installation = Guid.NewGuid();
 
-        public Fixture(string mode, string? connection = null)
+        public Fixture(string mode, string? connection = null, bool useTrustedProxy = false)
         {
             var dbName = Guid.NewGuid().ToString();
             _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -263,6 +408,7 @@ public class AccountModeEndpointTests
                     ["Auth:AccountMode"] = mode,
                     ["Auth:TestInstallationId"] = _installation.ToString(),
                     ["Auth:PublicOrigin"] = Origin.GetLeftPart(UriPartial.Authority),
+                    ["Auth:UseTrustedProxy"] = useTrustedProxy ? "true" : "false",
                     ["Auth:LocalMode"] = "false",
                     ["Auth:LocalProxy"] = "false",
                     ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=unused"
@@ -316,9 +462,11 @@ public class AccountModeEndpointTests
     private sealed class RecordingMail : IAccountMail
     {
         private readonly ConcurrentQueue<AccountMessage> _messages = new();
+        public bool FailSends { get; set; }
 
         public Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
         {
+            if (FailSends) return Task.FromResult(false);
             _messages.Enqueue(message);
             return Task.FromResult(true);
         }

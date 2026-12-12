@@ -259,6 +259,8 @@ internal static class HostAccounts
             foreach (var user in await db.Users.ToListAsync(ct))
                 await AccountSessions.RevokeAllAsync(db, user, now, ct);
             foreach (var grant in await db.AccountGrants.Where(x => x.ClosedAt == null).ToListAsync(ct)) grant.ClosedAt = now;
+            foreach (var claim in await db.AccountEmailClaims.Where(x => x.Purpose == AccountEmailClaim.EmailChange).ToListAsync(ct))
+                db.AccountEmailClaims.Remove(claim);
             Audit(db, null, installation.Id, "revoke-installation", now);
             await db.SaveChangesAsync(ct);
             return true;

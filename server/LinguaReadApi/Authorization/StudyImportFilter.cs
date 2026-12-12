@@ -36,7 +36,7 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
         if (session == null || !(HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method)) ||
             route is not ("api/books" or "api/books/upload" or "api/books/preview-split" or
                 "api/books/preview-split-manual" or "api/books/{id}/re-split" or "api/books/{id}/preview-re-split" or
-                "api/texts" or "api/texts/{id}" or "api/words/import/preview" or "api/words/import/commit"))
+                "api/texts" or "api/texts/{id}" or "api/words/batch" or "api/words/import/preview" or "api/words/import/commit"))
         {
             await next();
             return;
@@ -86,8 +86,24 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
         long bytes = 0;
         var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false,
             AttributesToSkip = FileAttributes.ReparsePoint };
-        foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", options))
-            if ((bytes += file.Length) >= 512 * MiB) return true;
+        try
+        {
+            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", options))
+            {
+                try
+                {
+                    if ((bytes += file.Length) >= 512 * MiB) return true;
+                }
+                catch (FileNotFoundException)
+                {
+                    // File vanished during concurrent book deletion; skip it.
+                }
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
         return false;
     }
 

@@ -417,7 +417,7 @@ builder.Services.AddCors(options =>
         }
 
         policy.WithMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
-              .WithHeaders("Content-Type", "Authorization", "Accept", "X-Requested-With", "If-None-Match")
+              .WithHeaders("Content-Type", "Authorization", "Accept", "X-Requested-With", "If-None-Match", "X-LinguaRead-Protocol")
               .WithExposedHeaders("ETag", "Last-Modified")
               .AllowCredentials();
     });
@@ -461,6 +461,16 @@ app.Use(async (context, next) =>
     {
         context.Response.StatusCode = ex.Failure.Status;
         await context.Response.WriteAsJsonAsync(new { ex.Failure.Code, ex.Failure.Message });
+    }
+    catch (Microsoft.AspNetCore.Http.BadHttpRequestException ex) when (!context.Response.HasStarted)
+    {
+        context.Response.StatusCode = ex.StatusCode;
+        await context.Response.WriteAsJsonAsync(new
+        {
+            message = ex.StatusCode == StatusCodes.Status413PayloadTooLarge
+                ? "File exceeds the study import limit."
+                : "Bad request."
+        });
     }
     catch (Exception ex)
     {
@@ -925,7 +935,11 @@ void AddLegacyWorker<T>() where T : class, IHostedService
 static string AccountListenUrl(AccountRuntime runtime)
 {
     if (runtime.UseTrustedProxy) return "http://0.0.0.0:5000";
-    var host = runtime.Mode == AccountMode.SharedLocal ? "127.0.0.1" : "0.0.0.0";
+    var host = runtime.Mode == AccountMode.SharedLocal
+        ? runtime.PublicOrigin!.HostNameType == UriHostNameType.IPv6 ? "[::1]"
+          : string.Equals(runtime.PublicOrigin.Host, "localhost", StringComparison.OrdinalIgnoreCase) ? "localhost"
+          : "127.0.0.1"
+        : "0.0.0.0";
     return $"{runtime.PublicOrigin!.Scheme}://{host}:{runtime.PublicOrigin.Port}";
 }
 

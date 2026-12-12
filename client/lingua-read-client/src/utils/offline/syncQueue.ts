@@ -301,6 +301,7 @@ export async function resolveWordConflict(id: number, reapply: boolean): Promise
       store.add({
         type: op.type,
         enqueuedAt: Date.now(),
+        ...(op.origin ? { origin: op.origin } : {}),
         // If this snapshot predates versioned conflicts, refresh it on the
         // server before permitting an overwrite.
         payload: { ...op.payload, expectedRevision: op.conflictingWord.revision ?? 'unknown' },

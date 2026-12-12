@@ -60,7 +60,7 @@ public sealed class SmtpAccountMail(IConfiguration configuration, ILogger<SmtpAc
             await client.SendMailAsync(email, timeout.Token);
             return true;
         }
-        catch (Exception ex) when (ex is SmtpException or ArgumentException or FormatException or OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             // SMTP exceptions can contain addresses or server transcript text.
             logger.LogWarning("Account mail failed ({FailureType}).", ex.GetType().Name);
@@ -85,6 +85,15 @@ public sealed class RecoveryMailQueue(AccountRuntime runtime, IAccountMail mail,
     {
         if (runtime.Mode != AccountMode.Online) return;
         await foreach (var message in _queue.Reader.ReadAllAsync(stoppingToken))
-            await mail.SendAsync(message, stoppingToken);
+        {
+            try
+            {
+                await mail.SendAsync(message, stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Queued recovery mail failed ({FailureType}).", ex.GetType().Name);
+            }
+        }
     }
 }

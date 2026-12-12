@@ -1,4 +1,3 @@
-using System.Data;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LinguaReadApi.Authorization;
@@ -71,7 +70,7 @@ public partial class WordsController
                         return BadRequest(new { message = $"Conflicting duplicate in row {rowNumber}." });
                 }
 
-                var words = await LoadMatchingWordsAsync(owner, language, terms.Keys.ToList());
+                var words = terms.Count == 0 ? [] : await LoadMatchingWordsAsync(owner, language, terms.Keys.ToList());
                 var existing = words.GroupBy(w => Tokenizer.NormalizeKey(w.Term, language))
                     .ToDictionary(g => g.Key, g => g.OrderByDescending(w => w.Status > 0).ThenBy(w => w.WordId).First());
                 var settings = await GetSettingsAsync(owner);
@@ -124,7 +123,7 @@ public partial class WordsController
                     ResultJson = JsonSerializer.Serialize(summary), CreatedAt = DateTimeOffset.UtcNow });
                 await _context.SaveChangesAsync();
                 return Ok(summary);
-            }, IsolationLevel.Serializable);
+            });
         }
         catch (DbUpdateConcurrencyException)
         {

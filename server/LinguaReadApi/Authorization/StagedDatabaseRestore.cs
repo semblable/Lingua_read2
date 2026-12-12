@@ -1,4 +1,6 @@
+using System.Data;
 using System.Diagnostics;
+using System.Text;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using Microsoft.EntityFrameworkCore;
@@ -89,8 +91,21 @@ internal static class StagedDatabaseRestore
         }
         finally
         {
-            File.Delete(stageDump);
-            await ExecuteSqlAsync(coordinator, $"""DROP DATABASE "{stageName}" WITH (FORCE)""", CancellationToken.None);
+            try { File.Delete(stageDump); } catch { }
+            try
+            {
+                var target = coordinator;
+                await using NpgsqlConnection? fresh = coordinator.State == ConnectionState.Open
+                    ? null
+                    : new NpgsqlConnection(liveSettings.ConnectionString);
+                if (fresh != null)
+                {
+                    await fresh.OpenAsync(CancellationToken.None);
+                    target = fresh;
+                }
+                await ExecuteSqlAsync(target, $"""DROP DATABASE IF EXISTS "{stageName}" WITH (FORCE)""", CancellationToken.None);
+            }
+            catch { }
         }
     }
 
@@ -135,13 +150,16 @@ internal static class StagedDatabaseRestore
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start pg_restore.");
         var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
+        var stderrTask = ReadBoundedAsync(process.StandardError, 4096, timeout.Token);
         try
         {
             await process.WaitForExitAsync(timeout.Token);
-            await Task.WhenAll(stdout, stderr);
+            await stdout;
+            var stderr = (await stderrTask).Trim();
             if (process.ExitCode != 0)
-                throw new InvalidOperationException($"pg_restore exited with code {process.ExitCode}.");
+                throw new InvalidOperationException(string.IsNullOrEmpty(stderr)
+                    ? $"pg_restore exited with code {process.ExitCode}."
+                    : $"pg_restore exited with code {process.ExitCode}: {stderr}");
         }
         finally
         {
@@ -151,5 +169,20 @@ internal static class StagedDatabaseRestore
                 await process.WaitForExitAsync(CancellationToken.None);
             }
         }
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var buffer = new char[1024];
+        var builder = new StringBuilder();
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(), ct);
+            if (read == 0) break;
+            var remaining = maxChars - builder.Length;
+            if (remaining > 0)
+                builder.Append(buffer, 0, Math.Min(read, remaining));
+        }
+        return builder.ToString();
     }
 }

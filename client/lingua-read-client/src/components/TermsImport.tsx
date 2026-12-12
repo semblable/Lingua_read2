@@ -3,6 +3,7 @@ import { Alert, Button, Form, Modal } from 'react-bootstrap';
 import { parseTermsCsv, type Row } from '../utils/termsCsv';
 import { accountSession } from '../utils/accountSession';
 import { fetchApi } from '../utils/api/client';
+import { invalidateLanguageVocabularyCache } from '../utils/readerLanguageVocabularyCache';
 
 type Summary = { preview: string; added: number; updated: number; skipped: number; definitions: number; levels: number; newCards: number; changedCards: number };
 type Options = { operationId: string; rows: Row[]; languageId: number; updateDefinitions: boolean; updateLevels: boolean };
@@ -26,6 +27,7 @@ export function TermsImport({ languageId, language, onComplete }: {
         method: 'POST', body: JSON.stringify({ ...next, preview: commit ? summary?.preview : undefined })
       });
       if (commit) {
+        invalidateLanguageVocabularyCache(next.languageId);
         setOptions(undefined);
         onComplete(result.added + ' added, ' + result.updated + ' updated, ' + result.skipped + ' skipped.');
       } else setSummary(result);

@@ -8,6 +8,7 @@ import type { LibraryText, SelectableType } from '../../utils/store';
 import ComprehensibilityBadge from '../shared/ComprehensibilityBadge';
 import { CARD_INTERACTIVE_SELECTOR } from './cardClicks';
 import { normalizeMediaUrl } from './mediaUrl';
+import { StudyImage } from '../StudyImage';
 
 interface LibraryTextCardProps {
   text: LibraryText;
@@ -58,12 +59,11 @@ const LibraryTextCard = ({ text, isSelected, onSelect, onItemClick }: LibraryTex
       >
         {photo && !photoFailed && (
           // Decorative: the title right below says what it shows.
-          <Card.Img
-            variant="top"
+          <StudyImage
+            className="card-img-top library-cover library-text-photo"
             src={photo}
             alt=""
             loading="lazy"
-            className="library-cover library-text-photo"
             onError={() => setPhotoFailed(true)}
           />
         )}

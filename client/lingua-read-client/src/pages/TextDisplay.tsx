@@ -1,4 +1,4 @@
-import { accountHeaders } from '../utils/accountSession';
+import { accountHeaders, checkSessionResponse, isMultiUser } from '../utils/accountSession';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useContext, useId } from 'react';
 import { Container, Card, Spinner, Alert, Button, Modal, Row, Col, Badge, ProgressBar, OverlayTrigger, Tooltip } from 'react-bootstrap';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -797,6 +797,12 @@ const TextDisplay = () => {
           if (controller.signal.aborted) return;
           /* The legacy URL may still be cached when this request cannot reach the server. */
         }
+        if (response && (response.status === 401 || response.status === 409)) {
+          const body = response.status === 409 && typeof response.json === 'function'
+            ? await response.json().catch(() => undefined)
+            : undefined;
+          checkSessionResponse(response.status, body);
+        }
         if (response?.status === 401) {
           clearLanguageVocabularyCache();
           unauthorized = true;
@@ -826,6 +832,12 @@ const TextDisplay = () => {
           languageUrl,
           cached?.etag ? { 'If-None-Match': cached.etag } : undefined
         );
+        if (response.status === 401 || response.status === 409) {
+          const body = response.status === 409 && typeof response.json === 'function'
+            ? await response.json().catch(() => undefined)
+            : undefined;
+          checkSessionResponse(response.status, body);
+        }
         if (response.status === 401) {
           clearLanguageVocabularyCache();
           unauthorized = true;
@@ -2902,7 +2914,7 @@ const TextDisplay = () => {
           }
         : undefined,
   };
-  const offlineDownload = isAudioLesson && audioSrc && text?.textId ? (
+  const offlineDownload = !isMultiUser() && isAudioLesson && audioSrc && text?.textId ? (
     <DownloadForOfflineButton
       key={text.textId}
       audioSrc={audioSrc}
@@ -2961,7 +2973,7 @@ const TextDisplay = () => {
         secondaryControls={secondaryControls}
         readerLessonActions={readerLessonActions}
         studyControls={studyControls}
-        hasAudio={isAudioLesson || (book?.audiobookTracks?.length ?? 0) > 0}
+        hasAudio={!isMultiUser() && (isAudioLesson || (book?.audiobookTracks?.length ?? 0) > 0)}
         isAudioPlaying={isAudioPlaying}
         toggleAudioPlayback={() => togglePlaybackRef.current?.()}
       />
@@ -2970,13 +2982,13 @@ const TextDisplay = () => {
         text={text}
         navigationControls={navigationControls}
         words={words}
-        isAudioLesson={isAudioLesson}
-        book={book}
+        isAudioLesson={!isMultiUser() && isAudioLesson}
+        book={isMultiUser() ? null : book}
         primaryControls={primaryControls}
         secondaryControls={secondaryControls}
         readerLessonActions={readerLessonActions}
         translateUnknownError={translateUnknownError}
-        audioSrc={audioSrc}
+        audioSrc={isMultiUser() ? null : audioSrc}
         textId={textId}
         audioRef={audioRef}
         onTimeUpdate={handleAudioTimeUpdate}
@@ -2990,7 +3002,7 @@ const TextDisplay = () => {
       />
 
       {/* Mobile Audio Player - Show for audio lessons on mobile only */}
-      {isMobile && isAudioLesson && audioSrc && (
+      {!isMultiUser() && isMobile && isAudioLesson && audioSrc && (
         <div className="audio-player-container p-2 border-bottom theme-aware-audio-player-container lesson-audio-bar">
           <AudiobookPlayer
             key="lesson-audio-player-mobile"
@@ -3012,7 +3024,7 @@ const TextDisplay = () => {
 
       {/* Mobile Audiobook Player - book-mode playback for audiobooks on mobile.
           The floating Play/Pause button uses the same player controls as audio lessons. */}
-      {isMobile && !isAudioLesson && (book?.audiobookTracks?.length ?? 0) > 0 && (
+      {!isMultiUser() && isMobile && !isAudioLesson && (book?.audiobookTracks?.length ?? 0) > 0 && (
         <div className="audio-player-container p-2 border-bottom theme-aware-audio-player-container lesson-audio-bar">
           <AudiobookPlayer
             key="book-audio-player-mobile"

@@ -136,7 +136,7 @@ namespace LinguaReadApi.Services
                                 language = text.LanguageId;
                                 await WordLinker.LinkAsync(db, item.TextId, content, language, item.UserId, stop);
                                 await pending.Where(t => t.TextId == item.TextId && t.UserId == item.UserId &&
-                                    t.Content == content && t.LanguageId == language)
+                                    t.LanguageId == language)
                                     .ExecuteUpdateAsync(set => set.SetProperty(t => t.WordLinkingStatus, "completed"), stop);
                                 return true;
                             });
@@ -145,13 +145,31 @@ namespace LinguaReadApi.Services
                         {
                             _logger.LogError(ex, "Unable to link text {TextId}", item.TextId);
                             if (content != null)
-                                await pending.Where(t => t.TextId == item.TextId && t.UserId == item.UserId &&
-                                    t.Content == content && t.LanguageId == language)
-                                    .ExecuteUpdateAsync(set => set.SetProperty(t => t.WordLinkingStatus, "failed"), stop);
+                            {
+                                try
+                                {
+                                    await pending.Where(t => t.TextId == item.TextId && t.UserId == item.UserId &&
+                                        t.LanguageId == language)
+                                        .ExecuteUpdateAsync(set => set.SetProperty(t => t.WordLinkingStatus, "failed"), stop);
+                                }
+                                catch (Exception innerEx) when (innerEx is not OperationCanceledException)
+                                {
+                                    _logger.LogError(innerEx, "Failed to update WordLinkingStatus to 'failed' for TextId={TextId}", item.TextId);
+                                }
+                            }
                         }
                     }
                     foreach (var owner in batch.Select(x => x.UserId).Distinct())
-                        await _statsRecompute.RecomputeAllAsync(stop, owner);
+                    {
+                        try
+                        {
+                            await _statsRecompute.RecomputeAllAsync(stop, owner);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            _logger.LogError(ex, "Failed to recompute stats for owner {UserId}", owner);
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

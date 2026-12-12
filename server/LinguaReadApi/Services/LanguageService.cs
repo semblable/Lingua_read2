@@ -60,7 +60,7 @@ namespace LinguaReadApi.Services
             return languages!;
         }
 
-        private void InvalidateLanguagesCache() => _cache.Remove(LanguagesCacheKey);
+        internal void InvalidateLanguagesCache() => _cache.Remove(LanguagesCacheKey);
 
         public async Task<IEnumerable<Language>> GetAllLanguagesAsync()
         {

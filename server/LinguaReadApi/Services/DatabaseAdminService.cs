@@ -16,6 +16,7 @@ public sealed class DatabaseAdminService(IServiceProvider services, IConfigurati
 {
     public async Task<string?> BackupDatabaseAsync()
     {
+        if (runtime.IsNewMode) return null;
         var directory = Directory.CreateDirectory(Path.Combine(environment.ContentRootPath, "temp_backups")).FullName;
         var output = Path.Combine(directory, $"linguaread_backup_{DateTime.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid():N}.backup");
         try
@@ -25,7 +26,7 @@ public sealed class DatabaseAdminService(IServiceProvider services, IConfigurati
         }
         catch (Exception ex)
         {
-            logger.LogError("Legacy database backup failed ({FailureType}).", ex.GetType().Name);
+            logger.LogError(ex, "Legacy database backup failed.");
             return null;
         }
     }
@@ -45,13 +46,13 @@ public sealed class DatabaseAdminService(IServiceProvider services, IConfigurati
         }
         catch (Exception ex)
         {
-            logger.LogError("Legacy database restore failed ({FailureType}).", ex.GetType().Name);
+            logger.LogError(ex, "Legacy database restore failed.");
             return false;
         }
         finally
         {
-            File.Delete(archive);
-            directory.Delete();
+            try { File.Delete(archive); } catch { }
+            try { directory.Delete(recursive: true); } catch { }
         }
     }
 

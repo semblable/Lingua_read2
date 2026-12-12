@@ -1,8 +1,8 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
 import { accountSession, announceChange, can, invalidateAccount, lockedContext, noteActivity, sessionEvent } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
-import { authStatus } from '../utils/api/auth';
+import { authStatus, AuthStatusUnavailable } from '../utils/api/auth';
 import { getAllLanguages, updateUserSettings } from '../utils/api';
 import type { Language } from '../utils/api/languages';
 import { SettingsContext } from '../contexts/SettingsContext';
@@ -79,6 +79,7 @@ export function AccountGate({ error }: { error?: string }) {
         if (['bootstrap','enroll','forgot-password'].includes(action)) {
           setNotice('If eligible, you will receive an email with the next step. Check your inbox.');
         } else {
+          if (action === 'verify-email' || action === 'reset-password') announceChange();
           setNotice('Your account has been updated. Sign in with your new details.');
         }
         return;
@@ -155,12 +156,26 @@ export function AccountGate({ error }: { error?: string }) {
 export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [offlineCheck, setOfflineCheck] = useState(false);
+  const checkingRef = useRef(false);
   useEffect(() => {
     let alive = true;
     let request = 0;
     let timeout = 0;
+    const setHidden = (next: boolean) => {
+      checkingRef.current = next;
+      setChecking(next);
+    };
+    const deadlineExpired = () => {
+      const session = accountSession();
+      if (!session) return true;
+      const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt]
+        .map(d => Date.parse(d || ''))
+        .filter(Number.isFinite);
+      return deadlines.some(d => d <= Date.now());
+    };
     const lock = () => { setLocked(true); };
-    const recheck = async () => {
+    const recheck = async (fromHidden = false) => {
       const current = ++request;
       if (document.hidden) return;
       try {
@@ -169,40 +184,75 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         if (!result.account?.isAuthenticated || result.account.sessionContext !== accountSession()?.sessionContext)
           return invalidateAccount();
         schedule(result.account);
-        setChecking(false);
-      } catch {
-        if (alive && request === current) invalidateAccount();
+        setOfflineCheck(false);
+        setHidden(false);
+      } catch (error) {
+        if (!alive || request !== current) return;
+        if (error instanceof AuthStatusUnavailable && !deadlineExpired()) {
+          if (checkingRef.current || fromHidden) {
+            setHidden(true);
+            setOfflineCheck(true);
+          } else {
+            const session = accountSession();
+            if (session) schedule(session, 15000);
+          }
+          return;
+        }
+        invalidateAccount();
       }
     };
-    function schedule(session: NonNullable<ReturnType<typeof accountSession>>) {
+    function schedule(session: NonNullable<ReturnType<typeof accountSession>>, delayMs?: number) {
       const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt].map(d => Date.parse(d || '')).filter(Number.isFinite);
+      const earliestDeadline = deadlines.length > 0 ? Math.min(...deadlines) : Infinity;
+      const targetAt = delayMs !== undefined
+        ? Math.min(earliestDeadline, Date.now() + delayMs)
+        : Math.min(earliestDeadline, Date.now() + 300000);
       clearTimeout(timeout);
       timeout = window.setTimeout(() => {
-        setChecking(true);
+        if (deadlineExpired()) setHidden(true);
         void recheck();
-      }, Math.max(1000, Math.min(...deadlines, Date.now() + 300000) - Date.now()));
+      }, Math.max(1000, targetAt - Date.now()));
     }
-    const hide = () => { ++request; setChecking(true); };
-    const wake = () => { hide(); if (!document.hidden) void recheck(); };
+    const hide = () => { ++request; setHidden(true); };
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setHidden(true);
+      if (!document.hidden) void recheck(e.persisted || checkingRef.current);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) hide();
+      else void recheck(true);
+    };
+    const silentWake = () => { if (!document.hidden) void recheck(); };
+    const manualRecheck = () => { void recheck(); };
     const storage = (e: StorageEvent) => {
       if (e.key === sessionEvent || e.key === lockedContext) invalidateAccount();
     };
-    const events = { 'linguaread:locked': lock, 'linguaread:recheck': recheck, storage,
-      pagehide: hide, pageshow: wake, focus: wake, online: wake, pointerdown: noteActivity, keydown: noteActivity };
+    const events = { 'linguaread:locked': lock, 'linguaread:recheck': manualRecheck, storage,
+      pagehide: hide, pageshow: onPageShow, focus: silentWake, online: silentWake, pointerdown: noteActivity, keydown: noteActivity };
     for (const [name, handler] of Object.entries(events)) window.addEventListener(name, handler as EventListener);
-    document.addEventListener('visibilitychange', wake);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     schedule(accountSession()!);
     return () => {
       alive = false;
       clearTimeout(timeout);
       for (const [name, handler] of Object.entries(events)) window.removeEventListener(name, handler as EventListener);
-      document.removeEventListener('visibilitychange', wake);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
   if (locked) return frame(<><h1 className="h4">Study session closed</h1>
     <p>Check any unconfirmed edits when you return. Offline edits are unavailable.</p>
     <a className="btn btn-primary" href="/">Continue</a></>);
-  return <div hidden={checking}>{children}</div>;
+  return <>
+    {offlineCheck && frame(<>
+      <h1 className="h4">Unable to verify session</h1>
+      <p>Reconnect to the server and try again.</p>
+      <Button onClick={() => {
+        setOfflineCheck(false);
+        window.dispatchEvent(new Event('linguaread:recheck'));
+      }}>Retry</Button>
+    </>)}
+    <div hidden={checking || offlineCheck}>{children}</div>
+  </>;
 }
 
 export function AccountPreferences() {

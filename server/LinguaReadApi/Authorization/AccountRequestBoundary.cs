@@ -37,7 +37,13 @@ internal sealed class AccountRequestBoundary(RequestDelegate next, AccountRuntim
 
         var localClient = loopback || runtime.UseTrustedProxy && remote != null &&
             runtime.LoopbackProxyClientNetworks.Any(x => x.Contains(remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote));
-        if ((runtime.Mode == AccountMode.SharedLocal && !localClient) || !MatchesOrigin($"{request.Scheme}://{request.Host.Value}") ||
+        var missingProxyOriginals = runtime.UseTrustedProxy &&
+            (string.IsNullOrWhiteSpace(request.Headers["X-Original-For"]) ||
+             string.IsNullOrWhiteSpace(request.Headers["X-Original-Proto"]));
+        var invalidForwarded = !runtime.UseTrustedProxy && runtime.Mode == AccountMode.SharedLocal &&
+            !AllLoopbackForwarded(request);
+        if ((runtime.Mode == AccountMode.SharedLocal && !localClient) || missingProxyOriginals || invalidForwarded ||
+            !MatchesOrigin($"{request.Scheme}://{request.Host.Value}") ||
             (request.Headers.TryGetValue("Origin", out var origin) &&
                 (origin.Count != 1 || !MatchesOrigin(origin[0]))) ||
             (request.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSite) &&
@@ -48,6 +54,8 @@ internal sealed class AccountRequestBoundary(RequestDelegate next, AccountRuntim
             await AccountEndpointGate.Reject(context, StatusCodes.Status403Forbidden, "request_boundary");
             return;
         }
+        context.Request.Headers.Remove("X-Original-For");
+        context.Request.Headers.Remove("X-Original-Proto");
         await next(context);
 
         bool MatchesOrigin(string? input) => Uri.TryCreate(input, UriKind.Absolute, out var actual) &&
@@ -64,6 +72,15 @@ internal sealed class AccountRequestBoundary(RequestDelegate next, AccountRuntim
         context.Connection.RemoteIpAddress is { } address && IsLoopback(address) &&
         LocalMode.IsLoopbackHost(context.Request.Host.Host) && !context.Request.Headers.ContainsKey("Origin") &&
         context.Request.Path == "/api/health/ready";
+
+    private static bool AllLoopbackForwarded(HttpRequest request)
+    {
+        foreach (var forwarded in request.Headers["X-Forwarded-For"])
+            foreach (var hop in (forwarded ?? "").Split(','))
+                if (!IPAddress.TryParse(hop.Trim(), out var address) || !IsLoopback(address))
+                    return false;
+        return true;
+    }
 }
 
 internal sealed class AccountProxyBoundary(RequestDelegate next, AccountRuntime runtime, IConfiguration configuration)
@@ -88,6 +105,8 @@ internal sealed class AccountProxyBoundary(RequestDelegate next, AccountRuntime 
             await AccountEndpointGate.Reject(context, StatusCodes.Status403Forbidden, "request_boundary");
             return;
         }
+        context.Request.Headers.Remove("X-Original-For");
+        context.Request.Headers.Remove("X-Original-Proto");
         await next(context);
     }
 }

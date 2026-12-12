@@ -136,6 +136,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       } catch (error) {
         if (revision !== authRevision) return;
         if (isMultiUser()) return invalidateAccount();
+        if (!isMultiUser() && keepReader && get().isAuthenticated && !get().offlineAccess && error instanceof AuthStatusUnavailable) {
+          notifyOfflineEvent('auth-required');
+          return;
+        }
         const account = error instanceof AuthStatusUnavailable && storage.getItem(modeKey) === 'legacy-owner'
           && !isLocallySignedOut() ? readOfflineAccount() : null;
         if (!account) set({ statusError: error instanceof Error && error.message
@@ -178,6 +182,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       needsSetup: false,
       localMode: status.localMode ?? false,
       offlineAccess: false,
+      statusError: undefined,
       logoutWarning: null
     });
   },
@@ -190,7 +195,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     const revision = ++authRevision;
     statusRequest = null;
     markSignedOut();
-    set({ isAuthenticated: false, user: null, isLoading: false, localMode: false, offlineAccess: false });
+    set({ isAuthenticated: false, user: null, isLoading: false, localMode: false, offlineAccess: false, statusError: undefined });
     const clear = clearOfflineState(owner);
     logoutRequest = (async () => {
       try {
@@ -232,7 +237,8 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       isLoading: false,
       needsSetup: false,
       localMode: status.localMode ?? false,
-      offlineAccess: false
+      offlineAccess: false,
+      statusError: undefined
     });
   }
 }));
@@ -240,7 +246,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 export function lockOfflineSession(): void {
   ++authRevision;
   statusRequest = null;
-  useAuthStore.setState({ isAuthenticated: false, isLoading: false, user: null, localMode: false, offlineAccess: false });
+  useAuthStore.setState({ isAuthenticated: false, isLoading: false, user: null, localMode: false, offlineAccess: false, statusError: undefined });
 }
 
 export async function verifySyncSession(): Promise<boolean> {

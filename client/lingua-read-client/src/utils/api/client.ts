@@ -71,7 +71,15 @@ export const uploadWithProgress = (
     for (const [name, value] of Object.entries(accountHeaders(true))) xhr.setRequestHeader(name, value);
     xhr.onload = () => {
       if (isMultiUser() && xhr.status === 403) window.dispatchEvent(new Event('linguaread:recheck'));
-      try { checkSessionResponse(xhr.status); } catch (error) { reject(error); return; }
+      let parsedBody: unknown;
+      if (xhr.responseText) {
+        try {
+          parsedBody = JSON.parse(xhr.responseText);
+        } catch {
+          /* non-JSON response */
+        }
+      }
+      try { checkSessionResponse(xhr.status, parsedBody); } catch (error) { reject(error); return; }
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           if (xhr.status === 204 || xhr.getResponseHeader('Content-Length') === '0') {
@@ -80,7 +88,7 @@ export const uploadWithProgress = (
           }
           const contentType = xhr.getResponseHeader('Content-Type');
           if (contentType && contentType.includes('application/json')) {
-            resolve(JSON.parse(xhr.responseText));
+            resolve(parsedBody !== undefined ? parsedBody : JSON.parse(xhr.responseText));
           } else {
             resolve({ message: xhr.responseText || xhr.statusText });
           }
@@ -94,13 +102,15 @@ export const uploadWithProgress = (
           reject(new Error('Authentication required'));
           return;
         }
-        try {
-          const json = JSON.parse(xhr.responseText);
+        if (parsedBody && typeof parsedBody === 'object') {
+          const json = parsedBody as { message?: string; title?: string };
           const message = json.message || json.title || `Upload failed: ${xhr.status} ${xhr.statusText}`;
           reject(new Error(message));
-        } catch {
-          reject(new Error(xhr.responseText || `Upload failed: ${xhr.status} ${xhr.statusText}`));
+          return;
         }
+        const trimmed = xhr.responseText?.trim() ?? '';
+        const looksLikeHtml = trimmed.startsWith('<') || /<!doctype/i.test(trimmed);
+        reject(new Error(!looksLikeHtml && xhr.responseText ? xhr.responseText : `Upload failed: ${xhr.status} ${xhr.statusText}`));
       }
     };
 
@@ -330,17 +340,13 @@ export const fetchApiDownload = async (
 
     const fullUrl = API_URL + endpoint;
     const response = await fetch(fullUrl.toString(), requestConfig);
-    checkSessionResponse(response.status);
 
     if (!response.ok) {
-      if (response.status === 401) {
-        handleUnauthorized();
-        throw new ApiError('Authentication required', 401);
-      }
+      let errorData: { message?: string } | undefined;
       let errorMessage = `HTTP error! Status: ${response.status}`;
       try {
-        const errorData = await response.json();
-        errorMessage = errorData.message || errorMessage;
+        errorData = await response.json();
+        errorMessage = errorData?.message || errorMessage;
       } catch {
         try {
           const text = await response.text();
@@ -349,9 +355,16 @@ export const fetchApiDownload = async (
           /* keep original status error */
         }
       }
+      checkSessionResponse(response.status, errorData);
+      if (response.status === 401) {
+        handleUnauthorized();
+        throw new ApiError('Authentication required', 401);
+      }
       console.error('[API Download Error] Request failed:', errorMessage);
       throw new ApiError(errorMessage, response.status);
     }
+
+    checkSessionResponse(response.status);
 
     const disposition = response.headers.get('content-disposition');
     let filename = 'linguaread_backup.backup';

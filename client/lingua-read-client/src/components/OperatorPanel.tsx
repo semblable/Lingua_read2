@@ -27,7 +27,7 @@ export function OperatorPanel() {
     if (!active()) return;
     setControls(current);
     setLearners(users);
-    setInvites(pending.filter(i => i.state === 'pending' || i.state === 'expired'));
+    setInvites(pending.filter(i => i.state === 'pending' || i.state === 'expired' || i.state === 'revoked'));
   }
   useEffect(() => {
     let active = true;

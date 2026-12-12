@@ -288,8 +288,8 @@ namespace LinguaReadApi.Controllers
                     if (createBookDto.Tags != null && createBookDto.Tags.Any())
                     {
                         var distinctNormalizedTags = createBookDto.Tags
+                            .Where(t => !string.IsNullOrWhiteSpace(t))
                             .Select(t => t.Trim().ToLowerInvariant()) // Normalize: trim, lowercase
-                            .Where(t => !string.IsNullOrEmpty(t))    // Filter out empty tags
                             .Distinct()                              // Ensure uniqueness
                             .ToList();
 
@@ -301,7 +301,7 @@ namespace LinguaReadApi.Controllers
 
                             tagsToAssociate.AddRange(existingTags);
 
-                            var existingTagNames = existingTags.Select(t => t.Name.ToLowerInvariant()).ToList();
+                            var existingTagNames = existingTags.Select(t => t.NormalizedName).ToList();
                             var tagsToCreateNames = distinctNormalizedTags.Except(existingTagNames).ToList();
 
                             foreach (var tagName in tagsToCreateNames)
@@ -602,8 +602,8 @@ namespace LinguaReadApi.Controllers
             if (uploadDto.Tags != null && uploadDto.Tags.Any())
             {
                 var distinctNormalizedTags = uploadDto.Tags
+                    .Where(t => !string.IsNullOrWhiteSpace(t))
                     .Select(t => t.Trim().ToLowerInvariant())
-                    .Where(t => !string.IsNullOrEmpty(t))
                     .Distinct()
                     .ToList();
 
@@ -614,7 +614,7 @@ namespace LinguaReadApi.Controllers
                         .ToListAsync();
                     tagsToAssociate.AddRange(existingTags);
 
-                    var existingTagNames = existingTags.Select(t => t.Name.ToLowerInvariant()).ToList();
+                    var existingTagNames = existingTags.Select(t => t.NormalizedName).ToList();
                     var tagsToCreateNames = distinctNormalizedTags.Except(existingTagNames).ToList();
 
                     foreach (var tagName in tagsToCreateNames)
@@ -829,6 +829,8 @@ namespace LinguaReadApi.Controllers
         internal static bool IsWithinImportLimits(IFormFile file, string extension)
         {
             const long mb = 1024 * 1024;
+            const long maxEntryBytes = 16 * mb;
+            const long maxTotalBytes = 96 * mb;
             if (file.Length > 32 * mb) return false;
             if (extension != ".epub") return file.Length <= 8 * mb;
             try
@@ -836,14 +838,34 @@ namespace LinguaReadApi.Controllers
                 using var stream = file.OpenReadStream();
                 using var archive = new System.IO.Compression.ZipArchive(stream);
                 if (archive.Entries.Count > 4096) return false;
+                var buffer = new byte[81920];
                 long total = 0;
                 foreach (var entry in archive.Entries)
                 {
-                    if (entry.Length > 16 * mb || (total += entry.Length) > 96 * mb) return false;
+                    if (entry.Length < 0 || entry.Length > maxEntryBytes || total + entry.Length > maxTotalBytes)
+                    {
+                        return false;
+                    }
+
+                    using var entryStream = entry.Open();
+                    long entryBytes = 0;
+                    int bytesRead;
+                    while ((bytesRead = entryStream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        entryBytes += bytesRead;
+                        total += bytesRead;
+                        if (entryBytes > maxEntryBytes || total > maxTotalBytes)
+                        {
+                            return false;
+                        }
+                    }
                 }
                 return true;
             }
-            catch (InvalidDataException) { return false; }
+            catch (Exception ex) when (ex is InvalidDataException or IOException)
+            {
+                return false;
+            }
         }
 
         // POST: api/books/preview-split
@@ -2500,7 +2522,7 @@ namespace LinguaReadApi.Controllers
                     // book percentage consistent with per-text percentages — a long
                     // tail of rare unknown words no longer inflates the book number.
                     var bookStatusCounts = await _context.TextWords
-                        .Where(tw => tw.Text.BookId == id)
+                        .Where(tw => tw.Text.BookId == id && tw.Text.UserId == userId && tw.Word.UserId == userId && tw.Text.LanguageId == tw.Word.LanguageId)
                         .GroupBy(tw => tw.Word.Status)
                         .Select(g => new { Status = g.Key, Count = g.Sum(x => x.OccurrenceCount) })
                         .ToListAsync();
@@ -2881,8 +2903,8 @@ namespace LinguaReadApi.Controllers
             if (updateBookDto.Tags != null) // Allow clearing tags if Tags is null or empty
             {
                 desiredTagNamesLower = updateBookDto.Tags
+                    .Where(t => !string.IsNullOrWhiteSpace(t))
                     .Select(t => t.Trim().ToLowerInvariant())
-                    .Where(t => !string.IsNullOrEmpty(t))
                     .Distinct()
                     .ToList();
 
@@ -2894,7 +2916,7 @@ namespace LinguaReadApi.Controllers
 
                     desiredTags.AddRange(existingTags);
 
-                    var existingTagNamesLower = existingTags.Select(t => t.Name.ToLowerInvariant()).ToList();
+                    var existingTagNamesLower = existingTags.Select(t => t.NormalizedName).ToList();
                     var tagsToCreateNames = desiredTagNamesLower.Except(existingTagNamesLower).ToList();
 
                     foreach (var tagName in tagsToCreateNames)
@@ -2927,11 +2949,11 @@ namespace LinguaReadApi.Controllers
             // We need to handle the case where new tags haven't been saved yet.
             // Let's refine this: compare based on names first.
 
-            var currentTagsLower = book.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.Name.ToLowerInvariant()).ToList();
+            var currentTagsLower = book.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.NormalizedName).ToList();
 
             // Associations to remove: Current tags not in the desired list
             var tagsToRemove = book.BookTags
-                .Where(bt => !desiredTagNamesLower.Contains(bt.Tag.Name.ToLowerInvariant()))
+                .Where(bt => bt.Tag.UserId != userId || !desiredTagNamesLower.Contains(bt.Tag.NormalizedName))
                 .ToList();
 
             if (tagsToRemove.Any())

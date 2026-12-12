@@ -34,7 +34,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
     {
         accounts.Throttle(context, "bootstrap", null, 8, 8);
         var address = AccountAddress.Require(request.Email);
-        var message = await AtomicAsync(db, async () =>
+        var (message, enrollmentId, grantDigest, verifyDigest) = await AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             var installation = await accounts.InstallationAsync(ct);
@@ -60,15 +60,17 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 VerificationExpiry(enrollment, now));
             Audit(db, null, enrollment.Id, "start-operator-enrollment", now);
             await db.SaveChangesAsync(ct);
-            return Link(address.Value, "Confirm your LinguaRead email address", "verify", token);
+            return (Link(address.Value, "Confirm your LinguaRead email address", "verify", token),
+                enrollment.Id, grant.Digest, DigestOrNull(token)!);
         });
-        await DeliverAsync(message, context.RequestAborted);
+        await DeliverOrCompensateAsync(message, enrollmentId, grantDigest, verifyDigest,
+            closeEnrollment: true, reopenConsumed: true, context.RequestAborted);
     }
 
     internal async Task BeginInvitationAsync(HttpContext context, string token)
     {
         accounts.Throttle(context, "start-invitation", null, 10, 10);
-        var message = await AtomicAsync(db, async () =>
+        var (message, enrollmentId, inviteDigest, verifyDigest) = await AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             var installation = await accounts.InstallationAsync(ct);
@@ -81,15 +83,17 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 VerificationExpiry(enrollment, now));
             Audit(db, null, enrollment.Id, "start-learner-enrollment", now);
             await db.SaveChangesAsync(ct);
-            return Link(enrollment.Address, "Confirm your LinguaRead email address", "verify", proof);
+            return (Link(enrollment.Address, "Confirm your LinguaRead email address", "verify", proof),
+                enrollment.Id, grant.Digest, DigestOrNull(proof)!);
         });
-        await DeliverAsync(message, context.RequestAborted);
+        await DeliverOrCompensateAsync(message, enrollmentId, inviteDigest, verifyDigest,
+            closeEnrollment: false, reopenConsumed: true, context.RequestAborted);
     }
 
     internal async Task ResendAsync(HttpContext context, string token)
     {
         accounts.Throttle(context, "resend-verification", DigestOrNull(token), 8, 3);
-        var message = await AtomicAsync(db, async () =>
+        var (message, enrollmentId, previousDigest, replacementDigest) = await AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             var installation = await accounts.InstallationAsync(ct);
@@ -104,9 +108,11 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 VerificationExpiry(enrollment, now));
             Audit(db, null, enrollment.Id, "resend-verification", now);
             await db.SaveChangesAsync(ct);
-            return Link(enrollment.Address, "Confirm your LinguaRead email address", "verify", replacement);
+            return (Link(enrollment.Address, "Confirm your LinguaRead email address", "verify", replacement),
+                enrollment.Id, grant.Digest, DigestOrNull(replacement)!);
         });
-        await DeliverAsync(message, context.RequestAborted);
+        await DeliverOrCompensateAsync(message, enrollmentId, previousDigest, replacementDigest,
+            closeEnrollment: false, reopenConsumed: false, context.RequestAborted);
     }
 
     internal async Task ConfirmEnrollmentAsync(HttpContext context, AccountGrantPasswordRequest request)
@@ -417,6 +423,38 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
     {
         if (!await mail.SendAsync(message, ct))
             throw Failure(503, "mail_unavailable", "Delivery failed. Request a fresh link.");
+    }
+
+    private async Task DeliverOrCompensateAsync(AccountMessage message, Guid enrollmentId, string previousDigest,
+        string createdDigest, bool closeEnrollment, bool reopenConsumed, CancellationToken ct)
+    {
+        if (await mail.SendAsync(message, ct)) return;
+        await AtomicAsync(db, async () =>
+        {
+            var installation = await accounts.InstallationAsync(CancellationToken.None);
+            var enrollment = await db.AccountEnrollments.FindAsync([enrollmentId], CancellationToken.None);
+            var createdGrant = await db.AccountGrants.FindAsync([createdDigest], CancellationToken.None);
+            if (enrollment is not { Activated: false, ClosedAt: null } || createdGrant == null ||
+                createdGrant.Consumed || createdGrant.ClosedAt != null ||
+                createdGrant.Generation != installation.Generation)
+                return false;
+
+            var now = clock.GetUtcNow();
+            if (closeEnrollment)
+                await CloseEnrollmentAsync(db, enrollment, now, CancellationToken.None);
+            else
+                createdGrant.ClosedAt = now;
+
+            var previousGrant = await db.AccountGrants.FindAsync([previousDigest], CancellationToken.None);
+            if (previousGrant != null && previousGrant.Generation == installation.Generation)
+            {
+                previousGrant.ClosedAt = null;
+                if (reopenConsumed) previousGrant.Consumed = false;
+            }
+            await db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        });
+        throw Failure(503, "mail_unavailable", "Delivery failed. Request a fresh link.");
     }
 
     private static string? DigestOrNull(string? input) => input is { Length: 43 } &&

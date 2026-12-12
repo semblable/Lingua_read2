@@ -242,6 +242,25 @@ public class LocalModeTests
     }
 
     [Fact]
+    public async Task CorsPolicy_AllowsProtocolHeaderPreflight()
+    {
+        const string allowedOrigin = "https://reader-client.example.test";
+        using var factory = Factory(local: false, password: true, allowedOrigin: allowedOrigin);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/auth/status");
+        preflight.Headers.Add("Origin", allowedOrigin);
+        preflight.Headers.Add("Access-Control-Request-Method", "GET");
+        preflight.Headers.Add("Access-Control-Request-Headers", "X-Requested-With, X-LinguaRead-Protocol");
+        using var preflightResult = await client.SendAsync(preflight);
+        Assert.Equal(HttpStatusCode.NoContent, preflightResult.StatusCode);
+        Assert.Equal(allowedOrigin, preflightResult.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        var allowedHeaders = preflightResult.Headers.GetValues("Access-Control-Allow-Headers")
+            .SelectMany(value => value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(allowedHeaders, header => string.Equals(header, "X-LinguaRead-Protocol", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task LocalPipeline_RejectsUnsafeNoCookieRequests_AndDoesNotChangeExistingCredentials()
     {
         using var factory = Factory(password: true);

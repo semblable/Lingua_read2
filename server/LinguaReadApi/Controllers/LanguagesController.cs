@@ -90,13 +90,30 @@ namespace LinguaReadApi.Controllers
 
             try
             {
-                if (BrowserAccount) language = Preset(language);
+                if (BrowserAccount)
+                {
+                    var db = HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                    var accounts = HttpContext.RequestServices.GetRequiredService<AccountLifecycle>();
+                    var ct = HttpContext.RequestAborted;
+                    var preset = await AccountLifecycle.AtomicAsync(db, async () =>
+                    {
+                        await accounts.RecheckSessionAsync(HttpContext);
+                        var entity = Preset(language);
+                        entity.LanguageId = 0;
+                        db.Languages.Add(entity);
+                        await db.SaveChangesAsync(ct);
+                        return entity;
+                    });
+                    (_languageService as LanguageService)?.InvalidateLanguagesCache();
+                    return CreatedAtAction(nameof(GetLanguageById), new { id = preset.LanguageId }, Preset(preset));
+                }
                 // Ensure LanguageId is 0 for creation
                 language.LanguageId = 0;
                 var createdLanguage = await _languageService.CreateLanguageAsync(language);
                 // Return 201 Created with the location of the new resource and the created object
                 return CreatedAtAction(nameof(GetLanguageById), new { id = createdLanguage.LanguageId }, createdLanguage);
             }
+            catch (AccountOperationException) { throw; }
             catch (DbUpdateException ex) // Catch potential unique constraint violations
             {
                  _logger.LogError(ex, "Error creating language");
@@ -141,9 +158,38 @@ namespace LinguaReadApi.Controllers
             try
             {
                 if (BrowserAccount)
-                    return await ChangeUnusedPresetAsync(id, async () =>
-                        await _languageService.UpdateLanguageAsync(id, Preset(language)) ? NoContent() :
-                            Conflict(new { code = "preset_change_failed" }));
+                {
+                    var result = await ChangeUnusedPresetAsync(id, async (db, existing) =>
+                    {
+                        var ct = HttpContext.RequestAborted;
+                        await db.Entry(existing).Collection(x => x.SentenceSplitExceptions).LoadAsync(ct);
+                        var preset = Preset(language);
+                        existing.Name = preset.Name;
+                        existing.Code = preset.Code;
+                        existing.ShowRomanization = preset.ShowRomanization;
+                        existing.RightToLeft = preset.RightToLeft;
+                        existing.ParserType = preset.ParserType;
+                        existing.CharacterSubstitutions = preset.CharacterSubstitutions;
+                        existing.SplitSentences = preset.SplitSentences;
+                        existing.WordCharacters = preset.WordCharacters;
+
+                        db.LanguageSentenceSplitExceptions.RemoveRange(existing.SentenceSplitExceptions);
+                        foreach (var splitException in preset.SentenceSplitExceptions)
+                        {
+                            splitException.LanguageId = existing.LanguageId;
+                            splitException.ExceptionId = 0;
+                            existing.SentenceSplitExceptions.Add(splitException);
+                        }
+
+                        await db.SaveChangesAsync(ct);
+                        return NoContent();
+                    });
+                    if (result is NoContentResult)
+                    {
+                        (_languageService as LanguageService)?.InvalidateLanguagesCache();
+                    }
+                    return result;
+                }
                 var success = await _languageService.UpdateLanguageAsync(id, language);
                 if (!success)
                 {
@@ -153,6 +199,7 @@ namespace LinguaReadApi.Controllers
                 // Return 204 No Content on successful update
                 return NoContent();
             }
+            catch (AccountOperationException) { throw; }
             catch (DbUpdateException ex) // Catch potential unique constraint violations on update
             {
                  _logger.LogError(ex, "Error updating language {LanguageId}", id);
@@ -180,9 +227,19 @@ namespace LinguaReadApi.Controllers
             try
             {
                 if (BrowserAccount)
-                    return await ChangeUnusedPresetAsync(id, async () =>
-                        (await _languageService.DeleteLanguageAsync(id)).Status == DeleteLanguageStatus.Deleted ? NoContent() :
-                            Conflict(new { code = "preset_in_use" }));
+                {
+                    var browserResult = await ChangeUnusedPresetAsync(id, async (db, existing) =>
+                    {
+                        db.Languages.Remove(existing);
+                        await db.SaveChangesAsync(HttpContext.RequestAborted);
+                        return NoContent();
+                    });
+                    if (browserResult is NoContentResult)
+                    {
+                        (_languageService as LanguageService)?.InvalidateLanguagesCache();
+                    }
+                    return browserResult;
+                }
                 var result = await _languageService.DeleteLanguageAsync(id);
                 if (result.Status == DeleteLanguageStatus.NotFound)
                 {
@@ -200,6 +257,7 @@ namespace LinguaReadApi.Controllers
                 // Return 204 No Content on successful deletion
                 return NoContent();
             }
+            catch (AccountOperationException) { throw; }
             catch (DbUpdateException ex) // Catch potential constraint violations on delete
             {
                  _logger.LogError(ex, "Error deleting language {LanguageId}", id);
@@ -217,7 +275,7 @@ namespace LinguaReadApi.Controllers
             }
         }
 
-        private Task<IActionResult> ChangeUnusedPresetAsync(int id, Func<Task<IActionResult>> update)
+        private Task<IActionResult> ChangeUnusedPresetAsync(int id, Func<AppDbContext, Language, Task<IActionResult>> update)
         {
             var db = HttpContext.RequestServices.GetRequiredService<AppDbContext>();
             var accounts = HttpContext.RequestServices.GetRequiredService<AccountLifecycle>();
@@ -247,7 +305,7 @@ namespace LinguaReadApi.Controllers
                     await db.SrsDeckStudyEntries.AnyAsync(x => x.LanguageId == id, ct) ||
                     await db.SrsBulkOperations.AnyAsync(x => x.LanguageId == id, ct))
                     return Conflict(new { code = "preset_in_use" });
-                return await update();
+                return await update(db, existing);
             });
         }
 

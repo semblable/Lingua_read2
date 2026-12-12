@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
 import { Alert, Button } from 'react-bootstrap';
-import { verifySyncSession } from '../utils/store';
+import { normalizeAuthUserId, useAuthStore, verifySyncSession } from '../utils/store';
 import { getAllCachedBookmarks, isLegacyBookmarkImportDone } from '../utils/bookmarks';
 import { migrateLegacyBookmarks } from '../utils/bookmarkSync';
 import { productionSyncHandlers } from '../utils/offline/handlers';
 import { drain, readLegacyQueue } from '../utils/offline/syncQueue';
+import { pendingDownloadPositions } from '../utils/offline/downloadProgress';
+import { updateAudioLessonProgress } from '../utils/api/audiobook';
+import { offlineSessionRevision } from '../utils/offline/events';
 
 export function BrowserPreparation() {
   const [busy, setBusy] = useState(false);
@@ -16,6 +19,17 @@ export function BrowserPreparation() {
       if (sync) {
         if (!await verifySyncSession()) throw new Error();
         await migrateLegacyBookmarks();
+        const owner = normalizeAuthUserId(useAuthStore.getState().user?.id);
+        if (owner) {
+          const session = offlineSessionRevision();
+          for (const progress of pendingDownloadPositions(owner)) {
+            if (session !== offlineSessionRevision()) return;
+            await updateAudioLessonProgress(progress.textId, { currentPosition: progress.position }, {
+              downloadOwner: owner,
+              clientUpdatedAt: progress.clientUpdatedAt,
+            });
+          }
+        }
         const result = await drain(productionSyncHandlers);
         failed = result.failed > 0 || !!result.authRequired;
       }

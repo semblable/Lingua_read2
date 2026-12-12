@@ -9,6 +9,7 @@ const profile = { accountMode: 'shared-local' as const, isAuthenticated: true, s
 
 describe('legacy browser preparation', () => {
   afterEach(async () => {
+    vi.unstubAllGlobals();
     localStorage.clear();
     await clearAll();
   });
@@ -43,5 +44,22 @@ describe('legacy browser preparation', () => {
     expect(result.failed).toBe(1);
     expect(srsReview).not.toHaveBeenCalled();
     expect(await readLegacyQueue()).toEqual([original]);
+  });
+
+  it('allows empty bookmark arrays and preserves public dictionary caches while retiring other lr-* caches', async () => {
+    localStorage.setItem('linguaReadBookmarks', '{"1":[]}');
+    const storedCaches = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1', 'lr-old-reader-v1']);
+    const deleteCache = vi.fn(async (name: string) => storedCaches.delete(name));
+    vi.stubGlobal('caches', {
+      keys: vi.fn(async () => Array.from(storedCaches)),
+      delete: deleteCache
+    });
+
+    await expect(prepareAccountBrowser(profile)).resolves.toBeUndefined();
+    expect(deleteCache).toHaveBeenCalledTimes(1);
+    expect(deleteCache).toHaveBeenCalledWith('lr-old-reader-v1');
+    expect(storedCaches.has('lr-chinese-dictionary-v1')).toBe(true);
+    expect(storedCaches.has('lr-thai-dict-v1')).toBe(true);
+    expect(accountSession()).toEqual(profile);
   });
 });

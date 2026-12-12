@@ -45,7 +45,8 @@ namespace LinguaReadApi.Services.Srs
         bool IsSuspended,
         string? SuspendReason,
         DateTime? BuriedUntil,
-        int WordStatus);
+        int WordStatus,
+        bool IsRemoved = false);
 
     public sealed record SrsStatsLogInput(
         int SrsCardReviewId,
@@ -357,6 +358,8 @@ namespace LinguaReadApi.Services.Srs
             _addedByDay[createdDay] = _addedByDay.GetValueOrDefault(createdDay) + 1;
             if (_earliestCardCreatedDay == null || createdDay < _earliestCardCreatedDay.Value)
                 _earliestCardCreatedDay = createdDay;
+
+            if (card.IsRemoved) return;
 
             // 2. Mutually exclusive CardCounts in strict priority order: Suspended -> Buried -> Active
             _cardCounts.TotalAll++;

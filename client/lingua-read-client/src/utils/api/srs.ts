@@ -229,21 +229,43 @@ export const bulkUpdateSrsDeckCards = async (
   languageId: number | string,
   payload: SrsBulkCardActionRequest
 ): Promise<SrsBulkCardActionResult> => {
-  return await fetchApi<SrsBulkCardActionResult>(`/srs/decks/${languageId}/cards/bulk`, {
+  const result = await fetchApi<SrsBulkCardActionResult>(`/srs/decks/${languageId}/cards/bulk`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  if ((payload.action === 'remove' || payload.action === 'restore') && (result.affectedCount ?? 0) > 0) {
+    await invalidateDueQueueCache(languageId);
+  }
+  return result;
 };
 
 export const undoBulkSrsDeckCards = async (
   languageId: number | string,
   operationId: string
 ): Promise<SrsBulkUndoResult> => {
-  return await fetchApi<SrsBulkUndoResult>(
+  const result = await fetchApi<SrsBulkUndoResult>(
     `/srs/decks/${languageId}/cards/bulk/${encodeURIComponent(operationId)}/undo`,
     { method: 'POST' }
   );
+  if ((result.action === 'remove' || result.action === 'restore') && (result.undoneCount ?? 0) > 0) {
+    await invalidateDueQueueCache(languageId);
+  }
+  return result;
 };
+
+async function invalidateDueQueueCache(languageId: number | string): Promise<void> {
+  try {
+    if (typeof caches === 'undefined' || !await caches.has('lr-srs-due')) return;
+    const cache = await caches.open('lr-srs-due');
+    const requests = await cache.keys();
+    await Promise.all(requests.filter(request => {
+      const cachedLanguageId = new URL(request.url).searchParams.get('languageId');
+      return !cachedLanguageId || cachedLanguageId === String(languageId);
+    }).map(request => cache.delete(request)));
+  } catch {
+    // The operation has been saved even if the browser blocks access to its cache.
+  }
+}
 
 export const getSrsDeckSettings = (languageId: number): Promise<SrsDeckSettings> =>
   fetchApi<SrsDeckSettings>(srsUrl(`decks/${languageId}/settings`));

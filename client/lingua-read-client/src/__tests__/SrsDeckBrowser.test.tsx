@@ -1444,6 +1444,8 @@ describe('SrsDeckBrowser & SrsDecks', () => {
       <SrsBulkActionBar
         destinations={[]}
         onMove={vi.fn()}
+        removedOnly={false}
+        onChangeRemoved={vi.fn()}
         selectedCount={501}
         selectedOnPageCount={50}
         availableTags={['verb']}
@@ -1462,6 +1464,7 @@ describe('SrsDeckBrowser & SrsDecks', () => {
     expect(within(bar).getByRole('button', { name: 'Resume' })).toBeDisabled();
     expect(within(bar).getByRole('button', { name: 'Add tags' })).toBeDisabled();
     expect(within(bar).getByRole('button', { name: 'Remove tags' })).toBeDisabled();
+    expect(within(bar).getByRole('button', { name: 'Remove from flashcards' })).toBeDisabled();
     expect(within(bar).getByRole('button', { name: 'Clear selection' })).toBeEnabled();
   });
 

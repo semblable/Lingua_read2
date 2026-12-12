@@ -26,6 +26,7 @@ export type CardMutationSummary = {
   isDue: boolean;
   isBuried: boolean;
   isSuspended: boolean;
+  isRemoved: boolean;
   tags: string | null;
   flag: number;
   isLeech: boolean;
@@ -51,6 +52,8 @@ type Props = {
   onRequestCancelEdit: () => void;
   onCloseDetail: () => void;
   onCardMutated: (summary: CardMutationSummary, message: string, options?: { keepEditingClosed?: boolean }) => void;
+  removalBusy: boolean;
+  onChangeRemoved: (removed: boolean) => void;
 };
 
 type FetchState = {
@@ -107,6 +110,8 @@ export default function SrsDeckCardDetail({
   onRequestCancelEdit,
   onCloseDetail,
   onCardMutated,
+  removalBusy,
+  onChangeRemoved,
 }: Props) {
   const [localReloadToken, setLocalReloadToken] = useState(0);
   const targetKey = `${cardId}:${refreshToken}:${localReloadToken}`;
@@ -220,13 +225,14 @@ export default function SrsDeckCardDetail({
   const buildSummary = (overrides: Partial<CardMutationSummary> = {}): CardMutationSummary => {
     const currentTags = info?.tags ?? null;
     const isSuspended = overrides.isSuspended ?? (info?.isSuspended ?? false);
+    const isRemoved = Boolean(info?.isRemoved);
     const isBuried = overrides.isBuried ?? (!isSuspended && parseUtcMs(info?.buriedUntil) > fetchedAtMs);
     const stage = (info?.state ?? 'new').toLowerCase();
-    const isDue = overrides.isDue ?? (
+    const isDue = !isRemoved && (overrides.isDue ?? (
       (selectedRow && selectedRow.isSuspended === isSuspended && selectedRow.isBuried === isBuried)
         ? Boolean(selectedRow.isDue)
         : computeCardIsDue(stage, info?.nextReviewAt, isSuspended, isBuried, fetchedAtMs, dayStartHour)
-    );
+    ));
     const tagsList = splitCardTags(currentTags).map(t => t.toLowerCase());
     const isLeech = (isSuspended && info?.suspendReason === 'leech') || tagsList.includes('leech');
 
@@ -237,6 +243,7 @@ export default function SrsDeckCardDetail({
       isDue,
       isBuried,
       isSuspended,
+      isRemoved,
       tags: currentTags,
       flag: info?.flag ?? 0,
       isLeech,
@@ -524,9 +531,9 @@ export default function SrsDeckCardDetail({
   const statusLabel = wordStatus != null ? (WORD_STATUS_LABELS[wordStatus] ?? String(wordStatus)) : '—';
   const statusVariant = wordStatus != null ? (WORD_STATUS_VARIANTS[wordStatus] ?? 'secondary') : 'secondary';
   const isBuried = !info.isSuspended && parseUtcMs(info.buriedUntil) > fetchedAtMs;
-  const isDue = (selectedRow && selectedRow.isSuspended === Boolean(info.isSuspended) && selectedRow.isBuried === isBuried)
+  const isDue = !info.isRemoved && ((selectedRow && selectedRow.isSuspended === Boolean(info.isSuspended) && selectedRow.isBuried === isBuried)
     ? Boolean(selectedRow.isDue)
-    : computeCardIsDue(stageKey, info.nextReviewAt, Boolean(info.isSuspended), isBuried, fetchedAtMs, dayStartHour);
+    : computeCardIsDue(stageKey, info.nextReviewAt, Boolean(info.isSuspended), isBuried, fetchedAtMs, dayStartHour));
   const tags = splitCardTags(info.tags);
   const isLeech = (info.isSuspended && info.suspendReason === 'leech') || tags.some(t => t.toLowerCase() === 'leech');
   const isStatusSuspended = Boolean(info.isSuspended) && (
@@ -553,6 +560,7 @@ export default function SrsDeckCardDetail({
               </Badge>
             )}
             {isDue && <Badge bg="primary">Due</Badge>}
+            {info.isRemoved && <Badge bg="secondary">Removed</Badge>}
             {isBuried && <Badge bg="secondary">Buried</Badge>}
             {info.isSuspended && (
               <Badge bg="dark">
@@ -627,7 +635,7 @@ export default function SrsDeckCardDetail({
               >
                 Card info
               </Button>
-              {!info.isSuspended && (
+              {!info.isRemoved && !info.isSuspended && (
                 <Button
                   type="button"
                   size="sm"
@@ -638,7 +646,7 @@ export default function SrsDeckCardDetail({
                   Suspend
                 </Button>
               )}
-              {info.isSuspended && !isStatusSuspended && (
+              {!info.isRemoved && info.isSuspended && !isStatusSuspended && (
                 <Button
                   type="button"
                   size="sm"
@@ -649,6 +657,10 @@ export default function SrsDeckCardDetail({
                   Resume card
                 </Button>
               )}
+              <Button type="button" size="sm" variant={info.isRemoved ? 'outline-success' : 'outline-danger'}
+                disabled={actionBusy || removalBusy || !isCurrent} onClick={() => onChangeRemoved(!info.isRemoved)}>
+                {info.isRemoved ? 'Restore card' : 'Remove from flashcards'}
+              </Button>
             </div>
 
             <SrsCardPreview
@@ -661,7 +673,7 @@ export default function SrsDeckCardDetail({
             <div className="border rounded p-2 small">
               <div className="fw-semibold text-uppercase text-muted mb-2">Schedule</div>
               <dl className="row g-1 mb-0">
-                <dt className="col-5 text-muted fw-normal">Next review</dt>
+                <dt className="col-5 text-muted fw-normal">{info.isRemoved ? 'Saved due date' : 'Next review'}</dt>
                 <dd className="col-7 mb-0">{formatDateTime(info.nextReviewAt)}</dd>
                 <dt className="col-5 text-muted fw-normal">Interval</dt>
                 <dd className="col-7 mb-0">{info.interval ?? 0}d</dd>
@@ -676,7 +688,7 @@ export default function SrsDeckCardDetail({
                   </>
                 )}
               </dl>
-              <div className="d-flex flex-wrap gap-2 mt-2">
+              {!info.isRemoved && <div className="d-flex flex-wrap gap-2 mt-2">
                 <Button size="sm" variant="outline-secondary" disabled={actionBusy} onClick={() => {
                   setActionError(null);
                   setDueDate('');
@@ -686,7 +698,7 @@ export default function SrsDeckCardDetail({
                   setActionError(null);
                   setScheduleAction('reset_to_new');
                 }}>Reset to new</Button>
-              </div>
+              </div>}
             </div>
 
             <div className="border rounded p-2">

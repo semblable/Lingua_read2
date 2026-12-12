@@ -17,7 +17,7 @@ type Props = {
 
 const OUTCOMES: Record<string, string> = {
   new_term: 'Create term and card', saved_term: 'Add card to saved term',
-  existing_card: 'Skip existing card', already_imported: 'Skip previously imported card',
+  existing_card: 'Skip existing card', removed_card: 'Skip removed card', already_imported: 'Skip previously imported card',
   ambiguous_term: 'Skip ambiguous term', ignored_term: 'Skip ignored term',
 };
 

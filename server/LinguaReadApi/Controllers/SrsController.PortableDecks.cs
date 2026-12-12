@@ -190,10 +190,10 @@ public partial class SrsController
                 var origins = sourceIds.ToArray();
                 var existing = await _context.SrsCardReviews.AsNoTracking().Where(card => card.UserId == userId &&
                     (wordIds.Contains(card.WordId) || (card.PortableSourceId != null && origins.Contains(card.PortableSourceId))))
-                    .Select(card => new { card.WordId, card.PortableSourceId }).ToListAsync(cancellationToken);
+                    .Select(card => new { card.WordId, card.PortableSourceId, card.IsRemoved }).ToListAsync(cancellationToken);
                 var alreadyImported = existing.Where(card => card.PortableSourceId != null)
                     .Select(card => card.PortableSourceId!).ToHashSet(StringComparer.Ordinal);
-                var wordsWithCards = existing.Select(card => card.WordId).ToHashSet();
+                var cardsByWordId = existing.ToDictionary(card => card.WordId);
                 var settings = apply ? await _context.UserSettings.AsNoTracking()
                     .FirstOrDefaultAsync(settings => settings.UserId == userId, cancellationToken) : null;
 
@@ -204,7 +204,8 @@ public partial class SrsController
                     var word = matching.Count == 1 ? matching[0] : null;
                     var outcome = alreadyImported.Contains(origin) ? "already_imported"
                         : matching.Count > 1 ? "ambiguous_term"
-                        : word != null && wordsWithCards.Contains(word.WordId) ? "existing_card"
+                        : word != null && cardsByWordId.TryGetValue(word.WordId, out var existingCard)
+                            ? (existingCard.IsRemoved ? "removed_card" : "existing_card")
                         : word?.Status == SrsCardLifecycle.StatusIgnored ? "ignored_term"
                         : word == null ? "new_term" : "saved_term";
                     var restoresProgress = (outcome is "new_term" or "saved_term") && request.RestoreProgress && source.Progress != null;

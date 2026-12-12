@@ -294,11 +294,12 @@ const SrsCardInfoModal: React.FC<SrsCardInfoModalProps> = ({
                   <div><span className="text-muted">Created:</span> {formatDateTime(info.createdAt)}</div>
                   <div><span className="text-muted">First reviewed:</span> {formatDateTime(info.firstReviewedAt)}</div>
                   <div><span className="text-muted">Last reviewed:</span> {formatDateTime(info.lastReviewedAt)}</div>
-                  <div><span className="text-muted">Next review:</span> {formatDateTime(info.nextReviewAt)}</div>
+                  <div><span className="text-muted">{info.isRemoved ? 'Saved due date' : 'Next review'}:</span> {formatDateTime(info.nextReviewAt)}</div>
                 </div>
               </Col>
               <Col xs={12} sm={6}>
                 <div className="border rounded p-2 h-100">
+                  {info.isRemoved && <div>Removed from flashcards</div>}
                   <div>
                     <span className="text-muted">Suspended:</span>{' '}
                     {info.isSuspended

@@ -28,6 +28,7 @@ public partial class SrsController
                     scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId,
                     cancellationToken);
                 if (card == null) return NotFound();
+                if (card.IsRemoved) return CardRemoved();
 
                 var latestLogId = await _context.SrsReviewLogs.Where(log => log.UserId == userId && log.SrsCardReviewId == cardId)
                     .MaxAsync(log => (int?)log.SrsReviewLogId, cancellationToken);
@@ -86,6 +87,12 @@ public partial class SrsController
     {
         Message = "This card's schedule changed. Reload the card before trying again.",
         Code = "card_schedule_changed"
+    });
+
+    private ConflictObjectResult CardRemoved() => Conflict(new
+    {
+        Message = "This card was removed from flashcards. Restore it from the deck browser to study it again.",
+        Code = "card_removed"
     });
 }
 

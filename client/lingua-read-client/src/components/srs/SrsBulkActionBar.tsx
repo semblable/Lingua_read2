@@ -11,11 +11,13 @@ type Props = {
   availableTags: string[];
   destinations: SrsNamedDeck[];
   busy: boolean;
+  removedOnly: boolean;
   onAddTags: (tags: string[], onApplied: () => void) => void;
   onRemoveTags: (tags: string[], onApplied: () => void) => void;
   onSuspend: () => void;
   onResume: () => void;
   onMove: (deckId: number) => void;
+  onChangeRemoved: (removed: boolean) => void;
   onClearSelection: () => void;
 };
 
@@ -25,11 +27,13 @@ export default function SrsBulkActionBar({
   availableTags,
   destinations,
   busy,
+  removedOnly,
   onAddTags,
   onRemoveTags,
   onSuspend,
   onResume,
   onMove,
+  onChangeRemoved,
   onClearSelection,
 }: Props) {
   const [tagInput, setTagInput] = useState('');
@@ -87,6 +91,7 @@ export default function SrsBulkActionBar({
         </div>
 
         <div className="d-flex flex-wrap align-items-center gap-2">
+          {!removedOnly && <>
           <Form onSubmit={handleAddSubmit} className="d-flex flex-wrap flex-sm-nowrap align-items-center gap-1 flex-grow-1">
             <Form.Control
               size="sm"
@@ -159,6 +164,11 @@ export default function SrsBulkActionBar({
             <Button size="sm" variant="outline-secondary" type="submit" disabled={actionsDisabled || destination === '' ||
               !destinations.some(deck => deck.deckId === Number(destination))}>Move selected</Button>
           </Form>}
+          </>}
+          <Button type="button" size="sm" variant={removedOnly ? 'outline-success' : 'outline-danger'}
+            disabled={actionsDisabled} onClick={() => onChangeRemoved(!removedOnly)}>
+            {removedOnly ? 'Restore selected' : 'Remove from flashcards'}
+          </Button>
         </div>
       </Card.Body>
     </Card>

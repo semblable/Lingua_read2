@@ -20,6 +20,67 @@ async function openCardFromList(page: Page, term: string) {
 }
 
 test.describe('SRS Deck Browser & Editor', () => {
+  test('removes one card, undoes removal, and offers restoration from Add Card', async ({ page, harness }) => {
+    harness.resetWriteCount();
+    await page.goto('/srs/decks/21');
+    await openCardFromList(page, 'époustouflant');
+    const detail = page.getByTestId('srs-deck-card-detail');
+    const activeList = page.getByRole('button', { name: 'époustouflant', exact: true });
+    const remove = detail.getByRole('button', { name: 'Remove from flashcards' });
+    await remove.click();
+    await expect(detail.getByRole('button', { name: 'Restore card' })).toBeVisible();
+    await expect(page.getByTestId('srs-bulk-result-banner')).toContainText('Removed 1 card from flashcards.');
+    await detail.getByRole('button', { name: /Close|Back to cards/ }).click();
+    await expect(activeList).toHaveCount(0);
+    await page.getByTestId('srs-bulk-undo-button').click();
+    await expect(activeList).toBeVisible();
+
+    await openCardFromList(page, 'époustouflant');
+    await remove.click();
+    await expect(detail.getByRole('button', { name: 'Restore card' })).toBeVisible();
+    await detail.getByRole('button', { name: /Close|Back to cards/ }).click();
+    await page.getByRole('button', { name: /Add card/i }).click();
+    const addCard = page.getByRole('dialog', { name: 'Add flashcard — Français' });
+    await addCard.getByRole('button', { name: 'Open removed card' }).click();
+    await expect(addCard).toBeHidden();
+    await detail.getByRole('button', { name: 'Restore card' }).click();
+    await expect(detail.getByRole('button', { name: 'Remove from flashcards' })).toBeEnabled();
+    await detail.getByRole('button', { name: /Close|Back to cards/ }).click();
+    await expect(activeList).toBeVisible();
+    expect(harness.getWriteCount()).toBe(4);
+  });
+
+  test('bulk removes cards and restores the selection from the Removed filter', async ({ page, harness }) => {
+    harness.resetWriteCount();
+    await page.goto('/srs/decks/21');
+    const selectAll = page.getByRole('checkbox', { name: 'Select all cards on this page' });
+    const actions = page.getByRole('region', { name: 'Bulk card actions' });
+    const result = page.getByTestId('srs-bulk-result-banner');
+    await selectAll.check();
+    await actions.getByRole('button', { name: 'Remove from flashcards' }).click();
+    await expect(result).toContainText('Removed 3 cards from flashcards.');
+    await expect(page.getByTestId('srs-deck-empty')).toBeVisible();
+
+    await page.getByRole('button', { name: /Filters/ }).click();
+    const availability = page.getByLabel('Availability');
+    await availability.selectOption('removed');
+    await expect(page).toHaveURL(/availability=removed/);
+    await expect(page.getByRole('button', { name: 'Practice these cards' })).toBeDisabled();
+    await selectAll.check();
+    await expect(page.getByTestId('srs-deck-empty')).toHaveCount(0);
+    await actions.getByRole('button', { name: 'Restore selected' }).click();
+    await expect(result).toContainText('Restored 3 cards.');
+    await expect(page.getByRole('heading', { name: 'No matching removed cards' })).toBeVisible();
+    await availability.selectOption('');
+    await expect(page.getByRole('button', { name: 'silence', exact: true })).toBeVisible();
+
+    await page.getByTestId('srs-bulk-undo-button').click();
+    await expect(page.getByTestId('srs-deck-empty')).toBeVisible();
+    await availability.selectOption('removed');
+    await expect(page.getByRole('button', { name: 'silence', exact: true })).toBeVisible();
+    expect(harness.getWriteCount()).toBe(3);
+  });
+
   test('runs a saved search after reload and practices its results without a grade write', async ({ page, harness }) => {
     await page.goto('/srs/decks/21');
     const search = page.getByLabel('Search term or translation');

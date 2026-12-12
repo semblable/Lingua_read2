@@ -633,4 +633,13 @@ describe('syncQueue', () => {
     expect(await drain(handlers)).toEqual({ attempted: 1, succeeded: 0, failed: 1, scheduleChanged: 1 });
     expect(await pending()).toBe(0);
   });
+
+  test('drops queued grades for removed cards and reports why they were skipped', async () => {
+    await enqueue({ type: 'srsReview', payload: { cardId: 101, grade: 2 } });
+    const handlers = fullHandlers({
+      srsReview: vi.fn().mockRejectedValue(new ApiError('Card removed.', 409, { code: 'card_removed' })),
+    });
+    expect(await drain(handlers)).toEqual({ attempted: 1, succeeded: 0, failed: 1, cardRemoved: 1 });
+    expect(await pending()).toBe(0);
+  });
 });

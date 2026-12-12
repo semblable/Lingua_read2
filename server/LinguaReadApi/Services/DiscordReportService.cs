@@ -359,6 +359,7 @@ namespace LinguaReadApi.Services
             var queueSnapshot = await _context.SrsCardReviews
                 .AsNoTracking()
                 .Where(c => c.UserId == userId
+                    && !c.IsRemoved
                     && !c.IsSuspended
                     && (c.BuriedUntil == null || c.BuriedUntil <= endUtc))
                 .GroupBy(_ => 1)

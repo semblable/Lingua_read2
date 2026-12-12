@@ -715,6 +715,10 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<bool>("IsLearning")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsRemoved")
+                        .IsConcurrencyToken()
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsSuspended")
                         .HasColumnType("boolean");
 

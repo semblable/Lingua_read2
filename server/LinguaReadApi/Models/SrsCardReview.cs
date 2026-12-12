@@ -40,6 +40,10 @@ namespace LinguaReadApi.Models
         public bool IsLearning { get; set; } = false;
         public int CurrentLearningStepIndex { get; set; } = 0;
 
+        // Removal keeps the card attached to its word and preserves the schedule.
+        [ConcurrencyCheck]
+        public bool IsRemoved { get; set; }
+
         // Suspend & Bury
         public bool IsSuspended { get; set; } = false;
         // Why the card is suspended: see SrsSuspendReasons. Lets un-ignoring a word lift an

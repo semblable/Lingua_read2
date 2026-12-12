@@ -289,6 +289,7 @@ namespace LinguaReadApi.Models
         public double? Stability { get; set; }
         public double? Difficulty { get; set; }
         public double? Retrievability { get; set; }
+        public bool IsRemoved { get; set; }
         public bool IsSuspended { get; set; }
         public string? SuspendReason { get; set; }
         public DateTime? BuriedUntil { get; set; }

@@ -65,6 +65,7 @@ export type SyncResult = {
   failed: number;
   authRequired?: boolean;
   scheduleChanged?: number;
+  cardRemoved?: number;
 };
 
 export interface SyncHandlers {
@@ -356,6 +357,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
   let attempted = 0;
   let authRequired = false;
   let scheduleChanged = 0;
+  let cardRemoved = 0;
 
   for (const op of ops) {
     // An undo, deletion, or newer coalesced edit may have removed an operation
@@ -417,8 +419,9 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
         // eventually drain instead of looping on the same bad payload.
         try { await deleteOp(op.id); } catch { /* swallow */ }
         if (op.type === 'srsReview' && typeof err === 'object' && err !== null && 'body' in err &&
-          typeof err.body === 'object' && err.body !== null && 'code' in err.body && err.body.code === 'card_schedule_changed') {
-          scheduleChanged++;
+          typeof err.body === 'object' && err.body !== null && 'code' in err.body) {
+          if (err.body.code === 'card_schedule_changed') scheduleChanged++;
+          if (err.body.code === 'card_removed') cardRemoved++;
         }
         if (op.type === 'audioLessonProgress' && op.payload.owner) {
           acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
@@ -433,7 +436,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
   }
 
   return { attempted, succeeded, failed, ...(authRequired ? { authRequired } : {}),
-    ...(scheduleChanged > 0 ? { scheduleChanged } : {}) };
+    ...(scheduleChanged > 0 ? { scheduleChanged } : {}), ...(cardRemoved > 0 ? { cardRemoved } : {}) };
 }
 
 export async function drain(handlers: SyncHandlers): Promise<SyncResult> {

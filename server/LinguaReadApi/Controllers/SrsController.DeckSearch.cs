@@ -103,6 +103,7 @@ public partial class SrsController
             row.LanguageId == languageId, cancellationToken);
         var day = DayContext(settings, timezoneOffsetMinutes, now);
         var cardType = NormalizeCardType(settings?.SrsCardType);
+        if (IsRemovedAvailability(request.Filters.Availability)) return new SrsDeckPracticeDto(cardType, []);
         var query = ScopeToNamedDeck(AvailableCards(userId, now, languageId), request.DeckId)
             .Where(card => card.Word.UserId == userId);
         query = await ApplyDeckFiltersAsync(query, userId, request.Filters, day, cancellationToken);
@@ -120,6 +121,9 @@ public partial class SrsController
 
     private static SrsSavedSearchDto ToSavedSearchDto(SrsSavedSearch search) => new(search.SrsSavedSearchId,
         search.Name, search.DeckId, JsonSerializer.Deserialize<SrsDeckSearchFilters>(search.FiltersJson)!);
+
+    private static bool IsRemovedAvailability(string? availability) =>
+        string.Equals(availability?.Trim(), "removed", StringComparison.OrdinalIgnoreCase);
 
     private async Task<IQueryable<SrsCardReview>> ApplyDeckFiltersAsync(IQueryable<SrsCardReview> query, Guid userId,
         SrsDeckSearchFilters filters, SrsDayContext day, CancellationToken cancellationToken,

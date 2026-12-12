@@ -92,7 +92,8 @@ namespace LinguaReadApi.Services.Srs
                         scr.IsSuspended,
                         scr.SuspendReason,
                         scr.BuriedUntil,
-                        scr.Word.Status))
+                        scr.Word.Status,
+                        scr.IsRemoved))
                     .ToListAsync(cancellationToken);
 
                 if (cardBatch.Count == 0)
@@ -166,7 +167,7 @@ namespace LinguaReadApi.Services.Srs
             int listFrom = Math.Max(2, (leechThreshold > 0 ? leechThreshold : SrsLeeches.DefaultThreshold) / 2);
             var leechQuery = _context.SrsCardReviews
                 .AsNoTracking()
-                .Where(scr => scr.UserId == userId && scr.Lapses >= listFrom);
+                .Where(scr => scr.UserId == userId && !scr.IsRemoved && scr.Lapses >= listFrom);
             if (languageId.HasValue)
                 leechQuery = leechQuery.Where(scr => scr.Word.LanguageId == languageId.Value);
 
@@ -211,6 +212,7 @@ namespace LinguaReadApi.Services.Srs
             var query = _context.SrsCardReviews
                 .AsNoTracking()
                 .Where(scr => scr.UserId == userId
+                    && !scr.IsRemoved
                     && !scr.IsSuspended
                     && (scr.IsLearning || scr.LastReviewedAt != null)
                     && scr.NextReviewAt < endUtc);
@@ -278,6 +280,7 @@ namespace LinguaReadApi.Services.Srs
                     scr.Lapses,
                     scr.Stability,
                     scr.Difficulty,
+                    scr.IsRemoved,
                     scr.IsSuspended,
                     scr.SuspendReason,
                     scr.BuriedUntil,
@@ -390,6 +393,7 @@ namespace LinguaReadApi.Services.Srs
                 Stability = card.Stability is { } st && double.IsFinite(st) ? st : null,
                 Difficulty = card.Difficulty is { } df && double.IsFinite(df) ? df : null,
                 Retrievability = retrievability,
+                IsRemoved = card.IsRemoved,
                 IsSuspended = card.IsSuspended,
                 SuspendReason = card.SuspendReason,
                 BuriedUntil = card.BuriedUntil is { } b && SrsDay.AsUtc(b) > now ? b : null,
@@ -425,7 +429,7 @@ namespace LinguaReadApi.Services.Srs
 
             var cardQuery = _context.SrsCardReviews
                 .AsNoTracking()
-                .Where(c => c.UserId == userId);
+                .Where(c => c.UserId == userId && !c.IsRemoved);
             if (languageId.HasValue)
                 cardQuery = cardQuery.Where(c => c.Word.LanguageId == languageId.Value);
 
@@ -524,7 +528,7 @@ namespace LinguaReadApi.Services.Srs
 
             var baseCardQuery = _context.SrsCardReviews
                 .AsNoTracking()
-                .Where(c => c.UserId == userId && !c.IsSuspended);
+                .Where(c => c.UserId == userId && !c.IsRemoved && !c.IsSuspended);
             if (request.LanguageId.HasValue)
                 baseCardQuery = baseCardQuery.Where(c => c.Word.LanguageId == request.LanguageId.Value);
 

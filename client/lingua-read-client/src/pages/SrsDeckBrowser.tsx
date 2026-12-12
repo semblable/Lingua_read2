@@ -56,6 +56,7 @@ const FLAG_COLORS = ['', '🟥', '🟧', '🟨', '🟩'];
 const FLAG_LABELS = ['', 'Red flag', 'Orange flag', 'Yellow flag', 'Green flag'];
 
 const formatDueShort = (row: SrsDeckCardRow): string => {
+  if (row.isRemoved) return '—';
   if (row.stage === 'new' && !row.isSuspended && !row.isBuried) return 'New';
   if (!row.nextReviewAt) return '—';
   const parsed = new Date(row.nextReviewAt);
@@ -69,6 +70,7 @@ const isNotFound = (err: unknown): boolean =>
 type ListFetchState = {
   key: string;
   deckId: number | null;
+  removedOnly: boolean;
   data: SrsDeckCardsPage | null;
   notFound: boolean;
   error: string | null;
@@ -86,12 +88,16 @@ type BulkUndoState = {
   canUndo: boolean;
 };
 
+type BulkAction = 'add_tags' | 'remove_tags' | 'suspend' | 'resume' | 'move' | 'remove' | 'restore';
+
 const BULK_ACTION_LABELS: Record<string, string> = {
   add_tags: 'Added tags to',
   remove_tags: 'Removed tags from',
   suspend: 'Suspended',
   resume: 'Resumed',
   move: 'Moved',
+  remove: 'Removed',
+  restore: 'Restored',
 };
 
 function formatBulkActionSummary(
@@ -102,7 +108,7 @@ function formatBulkActionSummary(
   const verb = BULK_ACTION_LABELS[action] ?? 'Updated';
   const base =
     affectedCount > 0
-      ? `${verb} ${affectedCount} card${affectedCount === 1 ? '' : 's'}.`
+      ? `${verb} ${affectedCount} card${affectedCount === 1 ? '' : 's'}${action === 'remove' ? ' from flashcards' : ''}.`
       : 'No cards were changed.';
   if (skipped.length === 0) return base;
 
@@ -127,6 +133,7 @@ export default function SrsDeckBrowser() {
   const validLanguageParam = Number.isInteger(languageId) && languageId > 0;
   const [searchParams, setSearchParams] = useSearchParams();
   const urlState = useMemo(() => parseDeckBrowserParams(searchParams), [searchParams]);
+  const removedOnly = urlState.availability === 'removed';
 
   const { settings } = useContext(SettingsContext);
   const [languages, setLanguages] = useState<Language[]>([]);
@@ -148,9 +155,10 @@ export default function SrsDeckBrowser() {
   const [bulkUndo, setBulkUndo] = useState<BulkUndoState | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
   const [prevDeckLanguageId, setPrevDeckLanguageId] = useState(languageId);
-  const [prevScope, setPrevScope] = useState(urlState.deckId);
-  if (prevScope !== urlState.deckId) {
-    setPrevScope(urlState.deckId);
+  const selectionScope = `${urlState.deckId ?? 'all'}:${removedOnly}`;
+  const [prevScope, setPrevScope] = useState(selectionScope);
+  if (prevScope !== selectionScope) {
+    setPrevScope(selectionScope);
     setSelectedBulkIds(new Set());
   }
   if (prevDeckLanguageId !== languageId) {
@@ -378,6 +386,7 @@ export default function SrsDeckBrowser() {
         setListFetchState({
           key: listQueryKey,
           deckId: urlState.deckId,
+          removedOnly,
           data,
           notFound: false,
           error: null,
@@ -389,6 +398,7 @@ export default function SrsDeckBrowser() {
         setListFetchState({
           key: listQueryKey,
           deckId: urlState.deckId,
+          removedOnly,
           data: null,
           notFound: missing,
           error: missing ? null : (err instanceof Error ? err.message : 'Failed to load deck cards.'),
@@ -401,6 +411,7 @@ export default function SrsDeckBrowser() {
     listQueryKey,
     languageId,
     urlState.deckId,
+    removedOnly,
     urlState.search,
     urlState.stage,
     urlState.availability,
@@ -516,12 +527,12 @@ export default function SrsDeckBrowser() {
     }
   };
 
-  const handleOpenExistingCard = (cardId: number, term: string) => {
+  const handleOpenExistingCard = (cardId: number, term: string, isRemoved: boolean) => {
     setShowAddCardModal(false);
     setBulkError(null);
     setStatusBanner({
       variant: 'success',
-      message: `Card for "${term}" already exists — opened it.`,
+      message: isRemoved ? `Card for "${term}" is removed. You can restore it here.` : `Card for "${term}" already exists — opened it.`,
     });
     applyUrlState(prev => ({ ...prev, cardId }));
     if (cardId === urlState.cardId) {
@@ -536,7 +547,9 @@ export default function SrsDeckBrowser() {
     const cardId = card?.srsCardReviewId ?? null;
     const term = card?.term ?? '';
 
-    let message = result.alreadyExisted
+    let message = card?.isRemoved
+      ? `Card for "${term}" is removed. You can restore it here.`
+      : result.alreadyExisted
       ? `Card for "${term}" already exists — opened it.`
       : result.wordCreated
         ? `Created term and card for "${term}".`
@@ -589,19 +602,21 @@ export default function SrsDeckBrowser() {
   };
 
   const executeBulkAction = (
-    action: 'add_tags' | 'remove_tags' | 'suspend' | 'resume' | 'move',
-    tags?: string[],
-    onApplied?: () => void,
-    destinationDeckId?: number,
+    action: BulkAction,
+    { tags, onApplied, destinationDeckId, cardIds = Array.from(selectedBulkIds) }: {
+      tags?: string[];
+      onApplied?: () => void;
+      destinationDeckId?: number;
+      cardIds?: number[];
+    } = {},
   ) => {
-    if (selectedBulkIds.size === 0 || bulkInFlightTokenRef.current !== null || bulkBusy || undoBusy) return;
+    if (cardIds.length === 0 || bulkInFlightTokenRef.current !== null || bulkBusy || undoBusy) return;
     requestGuardedAction(() => {
       if (bulkInFlightTokenRef.current !== null) return;
       const requestToken = {};
       bulkInFlightTokenRef.current = requestToken;
       const requestLanguageId = languageId;
       const operationId = newClientEventId();
-      const cardIds = Array.from(selectedBulkIds);
       setBulkBusy(true);
       setBulkError(null);
       setStatusBanner(null);
@@ -618,6 +633,10 @@ export default function SrsDeckBrowser() {
           if (!mountedRef.current || activeLanguageIdRef.current !== requestLanguageId || bulkInFlightTokenRef.current !== requestToken) return;
           onApplied?.();
           const affectedIds = result.affectedCardIds ?? [];
+          if (action === 'remove' || action === 'restore') {
+            const affected = new Set(affectedIds);
+            setSelectedBulkIds(previous => new Set([...previous].filter(id => !affected.has(id))));
+          }
           const summary = formatBulkActionSummary(
             result.action ?? action,
             result.affectedCount ?? affectedIds.length,
@@ -749,7 +768,8 @@ export default function SrsDeckBrowser() {
   const error = isCurrentList ? listFetchState.error : null;
   const pageData = isCurrentList
     ? listFetchState.data
-    : (listFetchState?.data?.languageId === languageId && listFetchState.deckId === urlState.deckId
+    : (listFetchState?.data?.languageId === languageId && listFetchState.deckId === urlState.deckId &&
+      listFetchState.removedOnly === removedOnly
       ? listFetchState.data : null);
   const rows = pageData?.items ?? [];
   const totalCount = pageData?.totalCount ?? 0;
@@ -907,7 +927,7 @@ export default function SrsDeckBrowser() {
           <SrsSavedSearchControl key={`searches-${languageId}`} languageId={languageId} revision={savedSearchRevision} state={urlState}
             onLoad={runSavedSearch} />
           <div className="d-flex flex-wrap gap-2">
-            <Button size="sm" variant="outline-primary" disabled={loading || totalCount === 0}
+            <Button size="sm" variant="outline-primary" disabled={loading || totalCount === 0 || removedOnly}
               onClick={() => requestGuardedAction(() => setPracticeRequest({ deckId: urlState.deckId, filters: savedDeckFilters(urlState) }))}>
               Practice these cards
             </Button>
@@ -1008,10 +1028,11 @@ export default function SrsDeckBrowser() {
                           });
                         }}
                       >
-                        <option value="">All cards</option>
+                        <option value="">All active cards</option>
                         <option value="due">Due</option>
                         <option value="buried">Buried</option>
                         <option value="suspended">Suspended</option>
+                        <option value="removed">Removed</option>
                       </Form.Select>
                     </Form.Group>
                   </Col>
@@ -1170,11 +1191,13 @@ export default function SrsDeckBrowser() {
               availableTags={pageData?.availableTags ?? []}
               destinations={namedDecks.filter(deck => deck.deckId !== urlState.deckId)}
               busy={bulkBusy || undoBusy}
-              onAddTags={(tags, onApplied) => executeBulkAction('add_tags', tags, onApplied)}
-              onRemoveTags={(tags, onApplied) => executeBulkAction('remove_tags', tags, onApplied)}
+              removedOnly={removedOnly}
+              onAddTags={(tags, onApplied) => executeBulkAction('add_tags', { tags, onApplied })}
+              onRemoveTags={(tags, onApplied) => executeBulkAction('remove_tags', { tags, onApplied })}
               onSuspend={() => executeBulkAction('suspend')}
               onResume={() => executeBulkAction('resume')}
-              onMove={deckId => executeBulkAction('move', undefined, undefined, deckId)}
+              onMove={destinationDeckId => executeBulkAction('move', { destinationDeckId })}
+              onChangeRemoved={removed => executeBulkAction(removed ? 'remove' : 'restore')}
               onClearSelection={() => setSelectedBulkIds(new Set())}
             />
           </div>
@@ -1200,7 +1223,7 @@ export default function SrsDeckBrowser() {
               </div>
             )}
 
-            {!loading && pageData && deckTotalCards === 0 && (
+            {!loading && pageData && !removedOnly && deckTotalCards === 0 && (
               <Card data-testid="srs-deck-empty">
                 <Card.Body className="text-center py-4">
                   <h2 className="h5 mb-2">This deck is empty</h2>
@@ -1219,10 +1242,10 @@ export default function SrsDeckBrowser() {
               </Card>
             )}
 
-            {!loading && pageData && deckTotalCards > 0 && rows.length === 0 && !isPendingPageClamp && (
+            {!loading && pageData && (removedOnly || deckTotalCards > 0) && rows.length === 0 && !isPendingPageClamp && (
               <Card data-testid="srs-deck-no-matches">
                 <Card.Body className="text-center py-4">
-                  <h2 className="h5 mb-2">No matching cards</h2>
+                  <h2 className="h5 mb-2">{removedOnly ? 'No matching removed cards' : 'No matching cards'}</h2>
                   <p className="text-muted mb-3">
                     Try adjusting or clearing your search and filters.
                   </p>
@@ -1309,6 +1332,7 @@ export default function SrsDeckBrowser() {
                                 {row.isDue && <Badge bg="primary">Due</Badge>}
                                 {row.isBuried && <Badge bg="secondary">Buried</Badge>}
                                 {row.isSuspended && <Badge bg="dark">Suspended</Badge>}
+                                {row.isRemoved && <Badge bg="secondary">Removed</Badge>}
                                 {row.exampleSentenceDisabled && <Badge bg="light" text="dark" className="border">Examples off</Badge>}
                               </div>
                             </td>
@@ -1398,6 +1422,7 @@ export default function SrsDeckBrowser() {
                             {row.isDue && <Badge bg="primary">Due</Badge>}
                             {row.isBuried && <Badge bg="secondary">Buried</Badge>}
                             {row.isSuspended && <Badge bg="dark">Suspended</Badge>}
+                            {row.isRemoved && <Badge bg="secondary">Removed</Badge>}
                             {row.exampleSentenceDisabled && <Badge bg="light" text="dark" className="border">Examples off</Badge>}
                             {rowTags.map(tag => (
                               <Badge key={tag} bg="secondary">{tag}</Badge>
@@ -1456,6 +1481,8 @@ export default function SrsDeckBrowser() {
                   applyUrlState(prev => ({ ...prev, cardId: null }));
                 })}
                 onCardMutated={handleCardMutated}
+                removalBusy={bulkBusy || undoBusy}
+                onChangeRemoved={removed => executeBulkAction(removed ? 'remove' : 'restore', { cardIds: [selectedCardId] })}
               />
             </div>
           )}

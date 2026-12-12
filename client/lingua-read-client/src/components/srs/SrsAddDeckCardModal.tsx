@@ -18,7 +18,7 @@ type Props = {
   knownCardAction?: string;
   onHide: () => void;
   onCardCreatedOrOpened: (result: SrsCreateDeckCardResult) => void;
-  onOpenExistingCard: (cardId: number, term: string) => void;
+  onOpenExistingCard: (cardId: number, term: string, isRemoved: boolean) => void;
 };
 
 type BodyProps = Omit<Props, 'show'> & {
@@ -383,9 +383,9 @@ function SrsAddDeckCardModalBody({
                               size="sm"
                               variant="outline-primary"
                               disabled={busy}
-                              onClick={() => onOpenExistingCard(existingCardId, termText)}
+                              onClick={() => onOpenExistingCard(existingCardId, termText, Boolean(item.cardIsRemoved))}
                             >
-                              Open card
+                              {item.cardIsRemoved ? 'Open removed card' : 'Open card'}
                             </Button>
                           ) : isIgnored ? (
                             <span className="small text-muted">Ignored in reader</span>

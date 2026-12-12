@@ -195,7 +195,7 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
 
     const deckSummaries = (): SrsDeckSummary[] =>
       fixtureLanguages.map(lang => {
-        const langCards = cards.filter(c => c.languageId === lang.languageId);
+        const langCards = cards.filter(c => c.languageId === lang.languageId && !c.row.isRemoved);
         const due = langCards.filter(c => c.row.isDue && !c.row.isSuspended && !c.row.isBuried).length;
         return {
           languageId: lang.languageId,
@@ -226,6 +226,7 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
       stability: 6.5,
       difficulty: 5.2,
       retrievability: 0.9,
+      isRemoved: c.row.isRemoved,
       isSuspended: c.row.isSuspended,
       suspendReason: c.row.suspendReason,
       buriedUntil: c.row.buriedUntil,
@@ -344,7 +345,8 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
       const namedDecksMatch = url.pathname.match(/^\/api\/srs\/decks\/(\d+)\/named$/);
       if (method === 'GET' && namedDecksMatch) {
         const langId = Number(namedDecksMatch[1]);
-        await route.fulfill({ json: [{ deckId: 0, name: 'Default', totalCards: cards.filter(card => card.languageId === langId).length }] });
+        await route.fulfill({ json: [{ deckId: 0, name: 'Default',
+          totalCards: cards.filter(card => card.languageId === langId && !card.row.isRemoved).length }] });
         return;
       }
 
@@ -367,6 +369,7 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
         const body = request.postDataJSON() as SrsPracticeRequest;
         const search = foldForSearch(body.filters.search ?? '');
         const matches = cards.filter(card => card.languageId === Number(practiceMatch[1]) &&
+          body.filters.availability !== 'removed' && !card.row.isRemoved &&
           !card.row.isSuspended && !card.row.isBuried && foldForSearch(card.row.term).includes(search));
         await route.fulfill({ json: { cardType: 'translation', cards: matches.map(card => card.row) } });
         return;
@@ -401,7 +404,8 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
         const requestedPage = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
         const pageSize = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('pageSize') ?? '50', 10) || 50));
 
-        let filtered = deckCards.map(c => c.row);
+        const activeCards = deckCards.filter(card => !card.row.isRemoved);
+        let filtered = (availability === 'removed' ? deckCards.filter(card => card.row.isRemoved) : activeCards).map(c => c.row);
         if (search) {
           filtered = filtered.filter(
             r => foldForSearch(r.term).includes(search) || foldForSearch(r.translation ?? '').includes(search)
@@ -467,13 +471,13 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
         const totalPages = totalCount > 0 ? Math.ceil(totalCount / pageSize) : 0;
         const pageItems = filtered.slice((requestedPage - 1) * pageSize, requestedPage * pageSize);
 
-        const dueCount = deckCards.filter(c => c.row.isDue && !c.row.isSuspended && !c.row.isBuried).length;
+        const dueCount = activeCards.filter(c => c.row.isDue && !c.row.isSuspended && !c.row.isBuried).length;
         await route.fulfill({
           json: {
             languageId: lang.languageId,
             languageName: lang.name,
             languageCode: lang.code,
-            deckTotalCards: deckCards.length,
+            deckTotalCards: activeCards.length,
             dueCount,
             availableTodayCount: dueCount,
             totalCount,
@@ -481,7 +485,7 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
             pageSize,
             totalPages,
             availableTags: ['leech', 'literary', 'nature', 'noun'],
-            items: pageItems,
+            items: pageItems.map(row => row.isRemoved ? { ...row, isDue: false } : row),
           },
         });
         return;
@@ -574,7 +578,7 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
 
       if (method === 'GET' && url.pathname === '/api/srs/stats') {
         const langId = Number(url.searchParams.get('languageId') ?? '21');
-        const langCards = cards.filter(c => c.languageId === langId);
+        const langCards = cards.filter(c => c.languageId === langId && !c.row.isRemoved);
         const dueCount = langCards.filter(c => c.row.isDue).length;
         await route.fulfill({
           json: {
@@ -630,6 +634,7 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
               translation: t.translation,
               wordStatus: t.wordStatus,
               srsCardReviewId: existing?.row.srsCardReviewId ?? null,
+              cardIsRemoved: Boolean(existing?.row.isRemoved),
               isIgnored: t.wordStatus === 6,
             };
           })
@@ -799,7 +804,19 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
             skipped.push({ srsCardReviewId: cardId, term: `Card #${cardId}`, reason: 'not_found' });
             continue;
           }
-          if (body.action === 'add_tags' || body.action === 'remove_tags') {
+          if (body.action === 'remove' || body.action === 'restore') {
+            const remove = body.action === 'remove';
+            const term = card.row.term ?? '';
+            if (Boolean(card.row.isRemoved) === remove) {
+              skipped.push({ srsCardReviewId: cardId, term, reason: remove ? 'already_removed' : 'already_restored' });
+              continue;
+            }
+            card.row.isRemoved = remove;
+            items.push({
+              cardId, term, beforeTags: null, afterTags: null, beforeIsSuspended: false, afterIsSuspended: false,
+              beforeSuspendReason: null, afterSuspendReason: null, beforeIsDue: false,
+            });
+          } else if (body.action === 'add_tags' || body.action === 'remove_tags') {
             const beforeTags = card.row.tags ?? null;
             const current = (beforeTags ?? '').split(',').map(t => t.trim()).filter(Boolean);
             const delta = (body.tags ?? []).map(t => t.trim()).filter(Boolean);
@@ -934,7 +951,9 @@ export const test = base.extend<{ harness: DeckBrowserHarness }>({
             });
             continue;
           }
-          if (op.action === 'add_tags' || op.action === 'remove_tags') {
+          if (op.action === 'remove' || op.action === 'restore') {
+            card.row.isRemoved = op.action === 'restore';
+          } else if (op.action === 'add_tags' || op.action === 'remove_tags') {
             card.row.tags = item.beforeTags;
           } else {
             card.row.isSuspended = item.beforeIsSuspended;

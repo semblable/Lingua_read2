@@ -71,7 +71,7 @@ namespace LinguaReadApi.Services.Srs
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
                 var cards = await db.SrsCardReviews
-                    .Where(c => c.LastReviewedAt != null && (c.Stability == null || c.Difficulty == null)
+                    .Where(c => !c.IsRemoved && c.LastReviewedAt != null && (c.Stability == null || c.Difficulty == null)
                         && !attempted.Contains(c.SrsCardReviewId))
                     .OrderBy(c => c.SrsCardReviewId)
                     .Take(BatchSize)

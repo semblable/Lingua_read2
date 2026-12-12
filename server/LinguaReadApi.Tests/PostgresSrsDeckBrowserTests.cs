@@ -39,6 +39,118 @@ public class PostgresSrsDeckBrowserTests
             }
         };
 
+    private static T Read<T>(ActionResult<T> result) =>
+        result.Value is { } value ? value : Assert.IsType<T>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+    [PostgresStudyFact]
+    public async Task RemovedCards_LeaveActiveStudyAndExport_CanBeFoundRestoredAndUndone()
+    {
+        await using var db = await Database.Create();
+        await using var context = db.Context();
+        var foreignId = Guid.NewGuid();
+        context.Users.AddRange(new User { Id = UserId }, new User { Id = foreignId });
+        var language = new Language { Name = "Spanish", Code = "es" };
+        context.Languages.Add(language);
+        await context.SaveChangesAsync();
+        var controller = CreateController(context);
+        var deck = Read(await controller.CreateNamedDeck(language.LanguageId, new() { Name = "Travel" }));
+
+        var word = new Word { UserId = UserId, LanguageId = language.LanguageId, Term = "maría", Status = 2,
+            Translation = new WordTranslation { Translation = "Maria" } };
+        var card = new SrsCardReview
+        {
+            UserId = UserId, Word = word, NamedDeckId = deck.DeckId, NextReviewAt = FixedNowUtc,
+            CreatedAt = FixedNowUtc.AddDays(-4), LastReviewedAt = FixedNowUtc.AddDays(-1), HasEverGraduated = true,
+            Interval = 1, Stability = 1.5, Difficulty = 4, Repetitions = 2, Tags = "name", Flag = 1,
+        };
+        var suspended = new SrsCardReview
+        {
+            UserId = UserId, CreatedAt = FixedNowUtc, NextReviewAt = FixedNowUtc,
+            IsSuspended = true, SuspendReason = SrsSuspendReasons.Manual,
+            Word = new Word { UserId = UserId, LanguageId = language.LanguageId, Term = "parís", Status = 1 },
+        };
+        var foreign = new SrsCardReview
+        {
+            UserId = foreignId, Word = new Word { UserId = foreignId, LanguageId = language.LanguageId, Term = "madrid", Status = 1 },
+        };
+        var reviewedAt = FixedNowUtc.AddHours(-1);
+        context.AddRange(card, suspended, foreign,
+            new SrsPhrase { Word = word, UserId = UserId, Sentence = "María viaja mucho." },
+            new SrsReviewLog { SrsCardReview = card, UserId = UserId, Grade = 2, ReviewedAt = reviewedAt,
+                OldNextReviewAt = reviewedAt, Kind = (int)SrsReviewKind.Review, StudyDay = DateOnly.FromDateTime(FixedNowUtc) });
+        await context.SaveChangesAsync();
+        Assert.Equal(card.SrsCardReviewId, Assert.Single(Read(await controller.GetDueCards(languageId: language.LanguageId))).SrsCardReviewId);
+        var historyBefore = Read(await controller.GetCardInfo(card.SrsCardReviewId));
+
+        var request = new SrsBulkCardActionRequestDto { OperationId = "remove", Action = "remove",
+            CardIds = [card.SrsCardReviewId, suspended.SrsCardReviewId, foreign.SrsCardReviewId] };
+        var removed = Read(await controller.BulkUpdateDeckCards(language.LanguageId, request));
+        Assert.Equal(2, removed.AffectedCount);
+        Assert.True(removed.CanUndo);
+        Assert.Equal("not_found", Assert.Single(removed.Skipped).Reason);
+        Assert.True(Read(await controller.BulkUpdateDeckCards(language.LanguageId, request)).Replayed);
+
+        Assert.Empty(Read(await controller.GetDueCards(languageId: language.LanguageId)));
+        Assert.Empty(Read(await controller.GetSuspendedCards(languageId: language.LanguageId)));
+        var stats = Read(await controller.GetStats(languageId: language.LanguageId));
+        Assert.Equal(0, stats.TotalCards);
+        Assert.Equal(1, stats.ReviewedToday);
+        var detailed = Read(await controller.GetDetailedStats(language.LanguageId, range: "all"));
+        Assert.Equal(0, detailed.CardCounts.TotalAll);
+        Assert.Equal(2, detailed.AddedCards.TotalAdded);
+        Assert.Equal(0, Assert.Single(Read(await controller.GetDecks())).TotalCards);
+        Assert.All(Read(await controller.GetNamedDecks(language.LanguageId)), deck => Assert.Equal(0, deck.TotalCards));
+        Assert.Empty(Read(await controller.GetDeckCards(language.LanguageId)).Items);
+        var removedPage = Read(await controller.GetDeckCards(language.LanguageId, availability: "removed", deckId: deck.DeckId));
+        Assert.Equal(0, removedPage.DeckTotalCards);
+        var removedRow = Assert.Single(removedPage.Items);
+        Assert.True(removedRow.IsRemoved);
+        Assert.False(removedRow.IsDue);
+        Assert.Empty(Read(await controller.GetPracticeCards(language.LanguageId, new())).Cards);
+        Assert.Empty(Read(await controller.GetPracticeCards(language.LanguageId, new() { Filters = new(Availability: "removed") })).Cards);
+        Assert.All(Read(await controller.GetForecast(language.LanguageId)), day => Assert.Equal(0, day.Count));
+        Assert.IsType<BadRequestObjectResult>((await controller.ExportDeck(language.LanguageId)).Result);
+        Assert.IsType<ConflictObjectResult>((await controller.SubmitReview(new() { SrsCardReviewId = card.SrsCardReviewId, Grade = 2 })).Result);
+        Assert.IsType<OkObjectResult>(await controller.ApplyReadingCredit(word.WordId));
+
+        Assert.IsType<OkObjectResult>(await controller.MineSentence(new() { WordId = word.WordId, Sentence = "María estudia aquí." }));
+        var savedTerm = Assert.Single(Read(await controller.GetDeckSavedTerms(language.LanguageId, search: "Maria")).Items);
+        Assert.True(savedTerm.CardIsRemoved);
+        var existingCard = Read(await controller.CreateDeckCard(language.LanguageId, new() { WordId = word.WordId }));
+        Assert.True(existingCard.AlreadyExisted);
+        Assert.True(existingCard.Card.IsRemoved);
+        var preview = Read(await controller.PreviewDeckImport(language.LanguageId, new()
+        {
+            Package = new() { Version = 1, LanguageCode = "es",
+                Cards = [new() { SourceId = new string('A', 64), Term = word.Term, Translation = "Other name" }] },
+        }));
+        Assert.Equal("removed_card", Assert.Single(preview.Items).Outcome);
+        var savedInfo = Read(await controller.GetCardInfo(card.SrsCardReviewId));
+        Assert.True(savedInfo.IsRemoved);
+        Assert.Equal(historyBefore.TotalLogCount, savedInfo.TotalLogCount);
+        Assert.Equal(historyBefore.NextReviewAt, savedInfo.NextReviewAt);
+        Assert.Equal(historyBefore.Stability, savedInfo.Stability);
+        Assert.Equal(historyBefore.WordStatus, savedInfo.WordStatus);
+        Assert.Equal("Maria", savedInfo.Translation);
+        Assert.Equal(2, savedInfo.PhraseCount);
+
+        var restored = Read(await controller.UndoBulkDeckCards(language.LanguageId, "remove"));
+        Assert.Equal(2, restored.UndoneCount);
+        Assert.Equal(card.SrsCardReviewId, Assert.Single(Read(await controller.GetDueCards(languageId: language.LanguageId))).SrsCardReviewId);
+        Assert.Equal(SrsSuspendReasons.Manual, Assert.Single(Read(await controller.GetSuspendedCards(languageId: language.LanguageId))).SuspendReason);
+
+        request.CardIds = [card.SrsCardReviewId];
+        request.OperationId = "remove-again";
+        Assert.Equal(1, Read(await controller.BulkUpdateDeckCards(language.LanguageId, request)).AffectedCount);
+        Assert.IsType<NoContentResult>(await controller.DeleteNamedDeck(language.LanguageId, deck.DeckId));
+        request.Action = "restore";
+        request.OperationId = "restore";
+        Assert.Equal(1, Read(await controller.BulkUpdateDeckCards(language.LanguageId, request)).AffectedCount);
+        Assert.Equal(0, Assert.Single(Read(await controller.GetDeckCards(language.LanguageId, availability: "due", deckId: 0)).Items).DeckId);
+        Assert.Equal(1, Read(await controller.UndoBulkDeckCards(language.LanguageId, "restore")).UndoneCount);
+        Assert.True(Read(await controller.GetCardInfo(card.SrsCardReviewId)).IsRemoved);
+    }
+
     [PostgresStudyFact]
     public async Task PortableImport_LeavesConcurrentlyMinedCardUntouchedAndRollsBackOtherAdditions()
     {

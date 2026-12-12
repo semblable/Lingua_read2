@@ -53,7 +53,7 @@ export function computeCardIsDue(
 export const DECK_STAGES = ['new', 'learning', 'relearning', 'review'] as const;
 export type DeckStage = (typeof DECK_STAGES)[number];
 
-export type DeckAvailability = '' | 'due' | 'buried' | 'suspended';
+export type DeckAvailability = '' | 'due' | 'buried' | 'suspended' | 'removed';
 export type DeckExampleState = '' | 'none' | 'disabled' | 'has_saved' | 'no_usable_cloze';
 export type DeckSortBy =
   | 'next_review_asc'
@@ -79,7 +79,7 @@ export type DeckBrowserState = {
 };
 
 const VALID_STAGES = new Set<string>(DECK_STAGES);
-const VALID_AVAILABILITY = new Set<string>(['due', 'buried', 'suspended']);
+const VALID_AVAILABILITY = new Set<string>(['due', 'buried', 'suspended', 'removed']);
 const VALID_EXAMPLE_STATES = new Set<string>(['none', 'disabled', 'has_saved', 'no_usable_cloze']);
 const VALID_FLAGS = new Set<string>(['any', 'none', '1', '2', '3', '4']);
 const VALID_SORTS = new Set<string>([
@@ -230,6 +230,7 @@ export type CardFilterSnapshot = {
   isDue: boolean;
   isBuried: boolean;
   isSuspended: boolean;
+  isRemoved?: boolean;
   tags: string | null | undefined;
   flag: number;
   isLeech: boolean;
@@ -261,7 +262,11 @@ export function explainCardFilterExclusion(
     reasons.push(`its stage is ${card.stage}`);
   }
 
-  if (state.availability === 'due' && !card.isDue) {
+  if (state.availability === 'removed' && !card.isRemoved) {
+    reasons.push('it is active');
+  } else if (state.availability !== 'removed' && card.isRemoved) {
+    reasons.push('it was removed from flashcards');
+  } else if (state.availability === 'due' && !card.isDue) {
     reasons.push('it is not currently due');
   } else if (state.availability === 'buried' && !card.isBuried) {
     reasons.push('it is not buried');

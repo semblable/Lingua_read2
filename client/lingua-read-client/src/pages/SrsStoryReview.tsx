@@ -4,6 +4,7 @@ import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, Progres
 import { useNavigate } from 'react-router-dom';
 import { getAllLanguages, generateSrsStory, submitSrsReview, getSrsStats, createWord, getWordsByLanguage, getSrsStories } from '../utils/api';
 import { SettingsContext } from '../contexts/SettingsContext';
+import { ApiError } from '../utils/api/client';
 import WordLookupPopover, { type ExistingWord } from '../components/WordLookupPopover';
 import SrsDeckOptions from '../components/srs/SrsDeckOptions';
 import type { Language } from '../utils/api/languages';
@@ -185,7 +186,13 @@ const SrsStoryReview = () => {
         if (note) setReviewNotes(prev => new Map(prev).set(mc.wordId!, note));
       }
     } catch (err: unknown) {
-      setError(`Failed to submit review: ${(err as Error)?.message}`);
+      if (err instanceof ApiError && typeof err.body === 'object' && err.body !== null &&
+          'code' in err.body && err.body.code === 'card_removed') {
+        setMicroContexts(previous => previous.filter(context => context.srsCardReviewId !== mc.srsCardReviewId));
+        setError(`"${mc.term}" was removed from flashcards and skipped.`);
+      } else {
+        setError(`Failed to submit review: ${(err as Error)?.message}`);
+      }
     } finally {
       setGradingWordId(null);
     }

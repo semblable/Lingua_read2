@@ -26,7 +26,7 @@ namespace LinguaReadApi.Services.Srs
         {
             var scheduler = new SrsScheduler(SrsSchedulerSettings.FromUserSettings(settings, tzOffsetMinutes, timeZone));
             var cards = await db.SrsCardReviews
-                .Where(c => c.UserId == userId && !c.IsLearning && c.LastReviewedAt != null && c.Stability != null)
+                .Where(c => c.UserId == userId && !c.IsRemoved && !c.IsLearning && c.LastReviewedAt != null && c.Stability != null)
                 .ToListAsync(cancellationToken);
 
             foreach (var card in cards)

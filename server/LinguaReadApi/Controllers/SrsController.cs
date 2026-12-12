@@ -344,6 +344,7 @@ namespace LinguaReadApi.Controllers
                 return NotFound("Card not found.");
 
             var card = reviewCard.Card;
+            if (card.IsRemoved) return CardRemoved();
             if ((dto.SchedulingRevision ?? 0) != card.SchedulingRevision)
                 return ScheduleChanged();
             if (card.IsSuspended)
@@ -560,6 +561,7 @@ namespace LinguaReadApi.Controllers
                 .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == lastLog.SrsCardReviewId && scr.UserId == userId);
 
             if (card == null) return NotFound();
+            if (card.IsRemoved) return CardRemoved();
             if (lastLog.SchedulingRevision != card.SchedulingRevision) return ScheduleChanged();
 
             // Restore state
@@ -706,9 +708,10 @@ namespace LinguaReadApi.Controllers
             var reviewedCardIds = localReviews.Where(log => log.StudyDay == day.Today ||
                 (log.StudyDay == null && log.ReviewedAt >= day.TodayStartUtc && log.ReviewedAt < day.TomorrowStartUtc))
                 .Select(log => log.SrsCardReviewId);
-            // Count each available card once. Use its last review instant for legacy cards
-            // without a corresponding log, while respecting the day stamped on saved reviews.
-            int reviewedToday = await cardQuery.CountAsync(card => reviewedCardIds.Contains(card.SrsCardReviewId) ||
+            // Count each reviewed card once and retain today's work after removal.
+            // For legacy cards without a corresponding log, use the last review instant.
+            int reviewedToday = await AvailableCards(userId, now, languageId, includeRemoved: true)
+                .CountAsync(card => reviewedCardIds.Contains(card.SrsCardReviewId) ||
                 (card.PortableSourceId == null && card.LastReviewedAt >= day.TodayStartUtc &&
                     card.LastReviewedAt < day.TomorrowStartUtc &&
                     !localReviews.Any(log => log.SrsCardReviewId == card.SrsCardReviewId && log.ReviewedAt == card.LastReviewedAt)),
@@ -806,6 +809,7 @@ namespace LinguaReadApi.Controllers
                             .Include(scr => scr.Word)
                             .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
                         if (card == null) return (NotFound(), 0, false);
+                        if (card.IsRemoved) return (CardRemoved(), 0, false);
 
                         var settings = await _context.UserSettings
                             .AsNoTracking()
@@ -880,6 +884,7 @@ namespace LinguaReadApi.Controllers
                             .Include(scr => scr.Word)
                             .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
                         if (card == null) return NotFound();
+                        if (card.IsRemoved) return CardRemoved();
 
                         var settings = await _context.UserSettings
                             .AsNoTracking()
@@ -926,6 +931,7 @@ namespace LinguaReadApi.Controllers
                 .AsNoTracking()
                 .Where(scr => scr.UserId == userId
                     && scr.Word.UserId == userId
+                    && !scr.IsRemoved
                     && scr.IsSuspended
                     && scr.SuspendReason != SrsSuspendReasons.Ignored
                     && scr.Word.Status != SrsCardLifecycle.StatusIgnored);
@@ -963,6 +969,7 @@ namespace LinguaReadApi.Controllers
             var card = await _context.SrsCardReviews
                 .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId);
             if (card == null) return NotFound();
+            if (card.IsRemoved) return CardRemoved();
             var settings = await _context.UserSettings.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == userId);
             card.BuriedUntil = DayContext(settings, timezoneOffsetMinutes, UtcNow).TomorrowStartUtc;
             return await SaveCardMetadataAsync(new { Message = "Card buried until tomorrow." });
@@ -1247,6 +1254,7 @@ namespace LinguaReadApi.Controllers
                 .FirstOrDefaultAsync(scr => scr.WordId == wordId && scr.UserId == userId);
 
             if (card == null) return NotFound(new { Message = "No SRS card found for this word." });
+            if (card.IsRemoved) return Ok(new { Message = "Card is removed from flashcards.", Applied = false });
             if (card.IsSuspended)
                 return Ok(new { Message = "Card is suspended.", Applied = false });
 
@@ -1304,7 +1312,7 @@ namespace LinguaReadApi.Controllers
             if (earlyCutoffs.Length > 0)
             {
                 var candidates = await _context.SrsCardReviews.AsNoTracking()
-                    .Where(card => card.UserId == userId && !card.IsLearning && card.LastReviewedAt != null &&
+                    .Where(card => card.UserId == userId && !card.IsRemoved && !card.IsLearning && card.LastReviewedAt != null &&
                         card.SchedulingRevision == 0 && card.PortableSourceId == null && card.Interval > 0 &&
                         earlyCutoffs.Contains(card.NextReviewAt))
                     .Select(card => new { card.SrsCardReviewId, card.NextReviewAt, card.LastReviewedAt, card.Interval })
@@ -1323,10 +1331,10 @@ namespace LinguaReadApi.Controllers
                 || (!card.IsLearning && card.NextReviewAt < tomorrow);
         }
 
-        private IQueryable<SrsCardReview> AvailableCards(Guid userId, DateTime now, int? languageId)
+        private IQueryable<SrsCardReview> AvailableCards(Guid userId, DateTime now, int? languageId, bool includeRemoved = false)
         {
             var cards = _context.SrsCardReviews.AsNoTracking()
-                .Where(card => card.UserId == userId && !card.IsSuspended)
+                .Where(card => card.UserId == userId && (includeRemoved || !card.IsRemoved) && !card.IsSuspended)
                 .Where(card => card.BuriedUntil == null || card.BuriedUntil <= now);
             return languageId is int id ? cards.Where(card => card.Word.LanguageId == id) : cards;
         }
@@ -1730,7 +1738,7 @@ namespace LinguaReadApi.Controllers
             int listFrom = Math.Max(2, (leechThreshold > 0 ? leechThreshold : SrsLeeches.DefaultThreshold) / 2);
             var leechQuery = _context.SrsCardReviews
                 .AsNoTracking()
-                .Where(scr => scr.UserId == userId && scr.Lapses >= listFrom);
+                .Where(scr => scr.UserId == userId && !scr.IsRemoved && scr.Lapses >= listFrom);
             if (languageId.HasValue)
                 leechQuery = leechQuery.Where(scr => scr.Word.LanguageId == languageId.Value);
             var leechCards = await leechQuery

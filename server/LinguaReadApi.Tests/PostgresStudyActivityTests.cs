@@ -1394,11 +1394,17 @@ public class PostgresStudyActivityTests
         Assert.Equal(0, await c.SrsCardReviews.Select(card => card.SchedulingRevision).SingleAsync());
         Assert.Null(await c.SrsCardReviews.Select(card => card.NamedDeckId).SingleAsync());
         Assert.Null(await c.SrsCardReviews.Select(card => card.PortableSourceId).SingleAsync());
+        Assert.False(await c.SrsCardReviews.Select(card => card.IsRemoved).SingleAsync());
         Assert.Equal(0, await c.SrsReviewLogs.Select(log => log.SchedulingRevision).SingleAsync());
         Assert.False(await c.SrsReviewLogs.Select(log => log.IsImported).SingleAsync());
         Assert.Empty(await c.SrsNamedDecks.ToListAsync());
         Assert.Empty(await c.SrsSavedSearches.ToListAsync());
         Assert.Equal(beforeData, await Snapshot(c));
+        await c.Database.ExecuteSqlRawAsync("""UPDATE "SrsCardReviews" SET "IsRemoved" = TRUE""");
+        var removedCardError = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(before));
+        Assert.Contains("Removed flashcards exist", removedCardError.MessageText);
+        Assert.True(await c.SrsCardReviews.Select(card => card.IsRemoved).SingleAsync());
+        await c.Database.ExecuteSqlRawAsync("""UPDATE "SrsCardReviews" SET "IsRemoved" = FALSE""");
         await migrator.MigrateAsync(before); // Empty ledger can be removed.
         Assert.Equal(beforeData, await Snapshot(c));
         await migrator.MigrateAsync();
@@ -1921,7 +1927,7 @@ public class PostgresStudyActivityTests
             """).ToArrayAsync();
         var cards = await c.Database.SqlQueryRaw<string>("""
             SELECT (to_jsonb(card) - 'ExampleSentenceDisabled' - 'SelectedExamplePhraseId' - 'MetadataRevision'
-                - 'SchedulingRevision' - 'NamedDeckId' - 'PortableSourceId')::text AS "Value"
+                - 'SchedulingRevision' - 'NamedDeckId' - 'PortableSourceId' - 'IsRemoved')::text AS "Value"
             FROM "SrsCardReviews" card ORDER BY "SrsCardReviewId"
             """).ToArrayAsync();
         Array[] rows = [await c.WordTranslations.ToArrayAsync(), await c.SrsPhrases.ToArrayAsync(),

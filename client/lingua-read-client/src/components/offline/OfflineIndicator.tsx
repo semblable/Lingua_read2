@@ -122,7 +122,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         }
       }
       const result = await drain(handlers);
-      const skipped = result.scheduleChanged ?? 0;
+      const skipped = (result.scheduleChanged ?? 0) + (result.cardRemoved ?? 0);
       if (skipped > 0) setSkippedReviews(total => total + skipped);
       if (result?.succeeded && result.succeeded > 0) {
         clearLanguageVocabularyCache();
@@ -266,7 +266,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     )}
     <Modal show={showSkippedReviews} onHide={() => setShowSkippedReviews(false)}>
       <Modal.Header closeButton><Modal.Title>Skipped offline reviews</Modal.Title></Modal.Header>
-      <Modal.Body>{skippedReviews} queued {skippedReviews === 1 ? 'review was' : 'reviews were'} skipped because the card schedules changed before sync. Open the deck browser to review those cards again.</Modal.Body>
+      <Modal.Body>{skippedReviews} queued {skippedReviews === 1 ? 'review was' : 'reviews were'} skipped because the cards were removed or their schedules changed before sync.</Modal.Body>
       <Modal.Footer><Button onClick={() => { setSkippedReviews(0); setShowSkippedReviews(false); }}>Dismiss</Button></Modal.Footer>
     </Modal>
     {showSync && <button

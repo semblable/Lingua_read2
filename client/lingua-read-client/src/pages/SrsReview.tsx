@@ -695,6 +695,9 @@ const SrsReview = () => {
         } else if (errorCode === 'card_schedule_changed') {
           removeCardFromSession(currentCard.srsCardReviewId);
           setStatusNotice(`The schedule for "${currentCard.term}" changed and the card was skipped.`);
+        } else if (errorCode === 'card_removed') {
+          removeCardFromSession(currentCard.srsCardReviewId);
+          setStatusNotice(`"${currentCard.term}" was removed from flashcards and skipped.`);
         } else {
           setError(`Failed to submit review: ${(err as Error)?.message}`);
         }

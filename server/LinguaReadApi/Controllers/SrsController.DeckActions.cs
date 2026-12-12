@@ -75,6 +75,7 @@ public partial class SrsController
                         .Where(c => c.UserId == userId && c.WordId == w.WordId)
                         .Select(c => (int?)c.SrsCardReviewId)
                         .FirstOrDefault(),
+                    CardIsRemoved = _context.SrsCardReviews.Any(c => c.UserId == userId && c.WordId == w.WordId && c.IsRemoved),
                     IsIgnored = w.Status == SrsCardLifecycle.StatusIgnored,
                 })
                 .ToListAsync(cancellationToken);
@@ -398,7 +399,8 @@ public partial class SrsController
             now,
             learnAheadUntil,
             day.TomorrowStartUtc,
-            card.NamedDeckId);
+            card.NamedDeckId,
+            card.IsRemoved);
 
         return new SrsCreateDeckCardResultDto
         {
@@ -423,8 +425,8 @@ public partial class SrsController
             return BadRequest(new { Message = "OperationId must be between 1 and 64 characters." });
 
         var action = request.Action?.Trim().ToLowerInvariant() ?? string.Empty;
-        if (action is not ("add_tags" or "remove_tags" or "suspend" or "resume" or "move"))
-            return BadRequest(new { Message = "Action must be one of: add_tags, remove_tags, suspend, resume, move." });
+        if (action is not ("add_tags" or "remove_tags" or "suspend" or "resume" or "move" or "remove" or "restore"))
+            return BadRequest(new { Message = "Action must be one of: add_tags, remove_tags, suspend, resume, move, remove, restore." });
         if (action == "move" && request.DestinationDeckId is null or < 0)
             return BadRequest(new { Message = "Choose a destination deck." });
         int? destinationDeckId = action == "move" ? request.DestinationDeckId : null;
@@ -588,8 +590,41 @@ public partial class SrsController
                 continue;
             }
 
+            if (card.IsRemoved && action is not ("remove" or "restore"))
+            {
+                skipped.Add(new SrsBulkSkippedCardDto
+                {
+                    SrsCardReviewId = cardId, Term = card.Word.Term, Reason = "card_removed",
+                });
+                continue;
+            }
+
             switch (action)
             {
+                case "remove":
+                case "restore":
+                {
+                    bool remove = action == "remove";
+                    if (card.IsRemoved == remove)
+                    {
+                        skipped.Add(new SrsBulkSkippedCardDto
+                        {
+                            SrsCardReviewId = cardId, Term = card.Word.Term,
+                            Reason = remove ? "already_removed" : "already_restored",
+                        });
+                        continue;
+                    }
+
+                    var revision = card.MetadataRevision;
+                    card.IsRemoved = remove;
+                    card.MetadataRevision++;
+                    items.Add(new SrsBulkOperationItem
+                    {
+                        SrsCardReviewId = cardId, Term = card.Word.Term,
+                        RevisionBefore = revision, RevisionAfter = card.MetadataRevision,
+                    });
+                    break;
+                }
                 case "move":
                 {
                     var originalDeckId = card.NamedDeckId;
@@ -859,6 +894,8 @@ public partial class SrsController
         var conflicts = new List<SrsBulkUndoConflictDto>();
         bool isTagAction = operation.Action is "add_tags" or "remove_tags";
         bool isMove = operation.Action == "move";
+        bool isVisibilityAction = operation.Action is "remove" or "restore";
+        bool isSuspensionAction = operation.Action is "suspend" or "resume";
         var originalDeckIds = operation.Items.Where(item => item.BeforeNamedDeckId.HasValue)
             .Select(item => item.BeforeNamedDeckId!.Value).Distinct().ToArray();
         var existingDeckIds = !isMove || originalDeckIds.Length == 0 ? [] : await _context.SrsNamedDecks.AsNoTracking()
@@ -895,6 +932,8 @@ public partial class SrsController
             {
                 "move" => card.NamedDeckId != item.AfterNamedDeckId,
                 "add_tags" or "remove_tags" => !string.Equals(card.Tags, item.AfterTags, StringComparison.Ordinal),
+                "remove" => !card.IsRemoved,
+                "restore" => card.IsRemoved,
                 _ => card.IsSuspended != item.AfterIsSuspended ||
                     !string.Equals(card.SuspendReason, item.AfterSuspendReason, StringComparison.Ordinal),
             };
@@ -920,7 +959,7 @@ public partial class SrsController
                 continue;
             }
 
-            if (!isMove && !isTagAction && !item.BeforeIsSuspended && item.AfterIsSuspended)
+            if (isSuspensionAction && !item.BeforeIsSuspended && item.AfterIsSuspended)
             {
                 if (card.Word.Status == SrsCardLifecycle.StatusKnown && retireKnown && item.AfterSuspendReason == SrsSuspendReasons.Known)
                 {
@@ -947,7 +986,7 @@ public partial class SrsController
                 }
             }
 
-            if (!isMove && !isTagAction && item.BeforeIsSuspended && !item.AfterIsSuspended &&
+            if (isSuspensionAction && item.BeforeIsSuspended && !item.AfterIsSuspended &&
                 ((item.BeforeSuspendReason == SrsSuspendReasons.Known && card.Word.Status != SrsCardLifecycle.StatusKnown) ||
                  (item.BeforeSuspendReason == SrsSuspendReasons.Ignored && card.Word.Status != SrsCardLifecycle.StatusIgnored)))
             {
@@ -961,7 +1000,11 @@ public partial class SrsController
                 continue;
             }
 
-            if (isMove)
+            if (isVisibilityAction)
+            {
+                card.IsRemoved = operation.Action == "restore";
+            }
+            else if (isMove)
             {
                 card.NamedDeckId = item.BeforeNamedDeckId;
             }
@@ -1044,6 +1087,7 @@ public class SrsDeckSavedTermDto
     public string Translation { get; set; } = string.Empty;
     public int WordStatus { get; set; }
     public int? SrsCardReviewId { get; set; }
+    public bool CardIsRemoved { get; set; }
     public bool IsIgnored { get; set; }
 }
 

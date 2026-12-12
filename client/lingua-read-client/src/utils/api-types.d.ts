@@ -9084,6 +9084,7 @@ export interface components {
             difficulty?: number | null;
             /** Format: double */
             retrievability?: number | null;
+            isRemoved?: boolean;
             isSuspended?: boolean;
             suspendReason?: string | null;
             /** Format: date-time */
@@ -9206,6 +9207,7 @@ export interface components {
             stage?: string | null;
             isDue?: boolean;
             isBuried?: boolean;
+            isRemoved?: boolean;
             isSuspended?: boolean;
             suspendReason?: string | null;
             /** Format: date-time */
@@ -9264,6 +9266,7 @@ export interface components {
             wordStatus?: number;
             /** Format: int32 */
             srsCardReviewId?: number | null;
+            cardIsRemoved?: boolean;
             isIgnored?: boolean;
         };
         SrsDeckSavedTermsPageDto: {

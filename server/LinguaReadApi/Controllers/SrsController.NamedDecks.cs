@@ -113,8 +113,9 @@ public partial class SrsController
         }
     }
 
-    private IQueryable<SrsCardReview> DeckCardQuery(Guid userId, int languageId) => _context.SrsCardReviews
-        .AsNoTracking().Where(card => card.UserId == userId && card.Word.UserId == userId && card.Word.LanguageId == languageId);
+    private IQueryable<SrsCardReview> DeckCardQuery(Guid userId, int languageId, bool removed = false) => _context.SrsCardReviews
+        .AsNoTracking().Where(card => card.UserId == userId && card.Word.UserId == userId &&
+            card.Word.LanguageId == languageId && card.IsRemoved == removed);
 
     private Task<bool> IsValidNamedDeckScopeAsync(Guid userId, int languageId, int? deckId, CancellationToken cancellationToken) =>
         deckId is null or 0 ? Task.FromResult(true) : _context.SrsNamedDecks.AsNoTracking()

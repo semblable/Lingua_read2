@@ -33,7 +33,7 @@ public partial class SrsController
             .AsNoTracking()
             .Where(scr => scr.UserId == userId && scr.Word.UserId == userId)
             .GroupBy(scr => scr.Word.LanguageId)
-            .Select(g => new { LanguageId = g.Key, TotalCards = g.Count() })
+            .Select(g => new { LanguageId = g.Key, TotalCards = g.Count(card => !card.IsRemoved) })
             .ToDictionaryAsync(g => g.LanguageId, g => g.TotalCards, cancellationToken);
 
         var deckSettings = await _context.SrsDeckSettings
@@ -131,7 +131,9 @@ public partial class SrsController
         var learnAheadUntil = now + SrsSchedulerSettings.LearnAhead;
         var dueFilter = await DueFilterAsync(userId, day, cancellationToken);
 
-        var baseQuery = ScopeToNamedDeck(DeckCardQuery(userId, languageId), deckId);
+        bool removed = IsRemovedAvailability(availability);
+        var activeQuery = ScopeToNamedDeck(DeckCardQuery(userId, languageId), deckId);
+        var baseQuery = removed ? ScopeToNamedDeck(DeckCardQuery(userId, languageId, removed: true), deckId) : activeQuery;
         var filteredQuery = await ApplyDeckFiltersAsync(baseQuery, userId,
             new SrsDeckSearchFilters(search, stage, availability, tags, flag, leech, missingTranslation, exampleState, sortBy),
             day, cancellationToken, dueFilter);
@@ -139,8 +141,8 @@ public partial class SrsController
         bool hasFilters = !ReferenceEquals(filteredQuery, baseQuery);
         var orderedQuery = ApplyDeckSort(filteredQuery, sortBy);
 
-        int deckTotalCards = await baseQuery.CountAsync(cancellationToken);
-        int totalCount = hasFilters ? await filteredQuery.CountAsync(cancellationToken) : deckTotalCards;
+        int deckTotalCards = await activeQuery.CountAsync(cancellationToken);
+        int totalCount = removed || hasFilters ? await filteredQuery.CountAsync(cancellationToken) : deckTotalCards;
         int totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling((double)totalCount / pageSize);
 
         var dueQuery = AvailableDeckCards(userId, now, languageId)
@@ -235,7 +237,7 @@ public partial class SrsController
             row.SavedExampleCount,
             now,
             learnAheadUntil,
-            day.TomorrowStartUtc, row.NamedDeckId)).ToList();
+            day.TomorrowStartUtc, row.NamedDeckId, removed)).ToList();
 
         return new SrsDeckCardsPageDto
         {
@@ -276,7 +278,8 @@ public partial class SrsController
         DateTime now,
         DateTime learnAheadUntil,
         DateTime tomorrowStartUtc,
-        int? namedDeckId = null)
+        int? namedDeckId = null,
+        bool isRemoved = false)
     {
         var stageEnum = SrsCardStates.Derive(isLearning, hasEverGraduated, lastReviewedAt);
         string stageName = stageEnum switch
@@ -289,7 +292,7 @@ public partial class SrsController
         DateTime? activeBuriedUntil = buriedUntil is { } b && SrsDay.AsUtc(b) > now ? SrsDay.AsUtc(b) : null;
         bool isBuried = !isSuspended && activeBuriedUntil != null;
         var nextReviewUtc = SrsDay.AsUtc(nextReviewAt);
-        bool isDue = !isSuspended && !isBuried &&
+        bool isDue = !isRemoved && !isSuspended && !isBuried &&
             ((isLearning && nextReviewUtc <= learnAheadUntil) ||
              (!isLearning && nextReviewUtc < tomorrowStartUtc));
         bool isLeech = (isSuspended && suspendReason == SrsSuspendReasons.Leech)
@@ -307,6 +310,7 @@ public partial class SrsController
             IsDue = isDue,
             IsBuried = isBuried,
             IsSuspended = isSuspended,
+            IsRemoved = isRemoved,
             SuspendReason = suspendReason,
             BuriedUntil = isBuried ? activeBuriedUntil : null,
             NextReviewAt = nextReviewUtc,
@@ -324,7 +328,7 @@ public partial class SrsController
     {
         var cards = _context.SrsCardReviews
             .AsNoTracking()
-            .Where(card => card.UserId == userId && card.Word.UserId == userId && !card.IsSuspended)
+            .Where(card => card.UserId == userId && card.Word.UserId == userId && !card.IsRemoved && !card.IsSuspended)
             .Where(card => card.BuriedUntil == null || card.BuriedUntil <= now);
         return languageId is int id ? cards.Where(card => card.Word.LanguageId == id) : cards;
     }
@@ -442,6 +446,7 @@ public class SrsDeckCardRowDto
     public string Stage { get; set; } = "new";
     public bool IsDue { get; set; }
     public bool IsBuried { get; set; }
+    public bool IsRemoved { get; set; }
     public bool IsSuspended { get; set; }
     public string? SuspendReason { get; set; }
     public DateTime? BuriedUntil { get; set; }

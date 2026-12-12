@@ -82,7 +82,8 @@ namespace LinguaReadApi.Services.Srs
                         scr.IsLearning,
                         scr.HasEverGraduated,
                         scr.LastReviewedAt,
-                        scr.NextReviewAt,
+                        SrsLegacyDueDates.Resolve(options, scr.NextReviewAt, scr.IsLearning, scr.LastReviewedAt, scr.Interval,
+                            scr.SchedulingRevision, scr.PortableSourceId != null),
                         scr.CreatedAt,
                         scr.Interval,
                         scr.Stability,
@@ -220,7 +221,8 @@ namespace LinguaReadApi.Services.Srs
                 .Select(scr => new ForecastCardInput(
                     scr.IsLearning,
                     scr.Interval,
-                    scr.NextReviewAt,
+                    SrsLegacyDueDates.Resolve(options, scr.NextReviewAt, scr.IsLearning, scr.LastReviewedAt, scr.Interval,
+                        scr.SchedulingRevision, scr.PortableSourceId != null),
                     scr.BuriedUntil))
                 .ToListAsync(cancellationToken);
 
@@ -259,6 +261,7 @@ namespace LinguaReadApi.Services.Srs
                 {
                     scr.SrsCardReviewId,
                     scr.SchedulingRevision,
+                    scr.PortableSourceId,
                     scr.WordId,
                     Term = scr.Word.Term,
                     Translation = scr.Word.Translation != null ? scr.Word.Translation.Translation : "",
@@ -379,7 +382,8 @@ namespace LinguaReadApi.Services.Srs
                 CreatedAt = card.CreatedAt,
                 FirstReviewedAt = logAgg?.FirstReviewedAt,
                 LastReviewedAt = card.LastReviewedAt,
-                NextReviewAt = card.NextReviewAt,
+                NextReviewAt = SrsLegacyDueDates.Resolve(options, card.NextReviewAt, card.IsLearning, card.LastReviewedAt,
+                    card.Interval, card.SchedulingRevision, card.PortableSourceId != null),
                 Interval = card.Interval,
                 Repetitions = card.Repetitions,
                 Lapses = card.Lapses,
@@ -554,11 +558,13 @@ namespace LinguaReadApi.Services.Srs
                     .Select(c => new
                     {
                         c.SrsCardReviewId,
+                        c.NextReviewAt,
                         Input = new SimInputCard(
                             c.IsLearning,
                             c.HasEverGraduated,
                             c.LastReviewedAt,
-                            c.NextReviewAt,
+                            SrsLegacyDueDates.Resolve(options, c.NextReviewAt, c.IsLearning, c.LastReviewedAt, c.Interval,
+                                c.SchedulingRevision, c.PortableSourceId != null),
                             c.Interval,
                             c.Stability,
                             c.Difficulty,
@@ -587,7 +593,7 @@ namespace LinguaReadApi.Services.Srs
                 }
 
                 var last = batch[^1];
-                lastNextReviewAt = SrsDay.AsUtc(last.Input.NextReviewAt);
+                lastNextReviewAt = SrsDay.AsUtc(last.NextReviewAt);
                 lastCardId = last.SrsCardReviewId;
                 if (batch.Count < KeysetBatchSize)
                     break;

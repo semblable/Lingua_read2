@@ -203,7 +203,7 @@ namespace LinguaReadApi.Controllers
             bool emitClozeSentence = ClozeReviewEnabled && (cardType is "cloze" or "mixed");
 
             // Reserve review slots in each deck before applying session filters.
-            var query = AvailableCards(userId, now, languageId).Where(IsDue(now, day.TomorrowStartUtc));
+            var query = AvailableCards(userId, now, languageId).Where(await DueFilterAsync(userId, day));
             var budgets = await LoadDeckBudgetsAsync(userId, languageId, settings, day, query);
             var newLimits = budgets.Where(b => b.Value.ReviewableNew > 0)
                 .ToDictionary(b => b.Key, b => b.Value.RemainingNew);
@@ -715,7 +715,7 @@ namespace LinguaReadApi.Controllers
                 cancellationToken);
 
             var budgetsByDeck = await LoadDeckBudgetsAsync(userId, languageId, settings, day,
-                cardQuery.Where(IsDue(now, day.TomorrowStartUtc)), cardCounts.Select(c => c.LanguageId),
+                cardQuery.Where(await DueFilterAsync(userId, day)), cardCounts.Select(c => c.LanguageId),
                 cancellationToken: cancellationToken);
             var budgets = budgetsByDeck.Values;
             int dueLearnCount = budgets.Sum(budget => budget.Due.Learning);
@@ -1295,11 +1295,32 @@ namespace LinguaReadApi.Controllers
         /// it was last reviewed). Learning cards are due to the minute; those due within the
         /// learn-ahead window are included so the client can show them when nothing else is left.
         /// </summary>
-        private static Expression<Func<SrsCardReview, bool>> IsDue(DateTime now, DateTime tomorrowStartUtc)
+        private async Task<Expression<Func<SrsCardReview, bool>>> DueFilterAsync(Guid userId, SrsDayContext day,
+            CancellationToken cancellationToken = default)
         {
-            var learnAheadUntil = now + SrsSchedulerSettings.LearnAhead;
-            return scr => (scr.IsLearning && scr.NextReviewAt <= learnAheadUntil)
-                || (!scr.IsLearning && scr.NextReviewAt < tomorrowStartUtc);
+            var learnAheadUntil = day.NowUtc + SrsSchedulerSettings.LearnAhead;
+            var tomorrow = day.TomorrowStartUtc;
+            var earlyCutoffs = SrsLegacyDueDates.EarlyCutoffs(day.Options, day.Today.AddDays(1), tomorrow);
+            if (earlyCutoffs.Length > 0)
+            {
+                var candidates = await _context.SrsCardReviews.AsNoTracking()
+                    .Where(card => card.UserId == userId && !card.IsLearning && card.LastReviewedAt != null &&
+                        card.SchedulingRevision == 0 && card.PortableSourceId == null && card.Interval > 0 &&
+                        earlyCutoffs.Contains(card.NextReviewAt))
+                    .Select(card => new { card.SrsCardReviewId, card.NextReviewAt, card.LastReviewedAt, card.Interval })
+                    .ToListAsync(cancellationToken);
+                var deferred = candidates.Where(card =>
+                    SrsLegacyDueDates.Resolve(day.Options, card.NextReviewAt, false, card.LastReviewedAt, card.Interval, 0, false) >= tomorrow)
+                    .Select(card => card.SrsCardReviewId).ToArray();
+                if (deferred.Length > 0)
+                    return card => (card.IsLearning && card.NextReviewAt <= learnAheadUntil)
+                        || (!card.IsLearning && card.NextReviewAt < tomorrow &&
+                            !(deferred.Contains(card.SrsCardReviewId) && earlyCutoffs.Contains(card.NextReviewAt) &&
+                                card.SchedulingRevision == 0 && card.PortableSourceId == null));
+            }
+
+            return card => (card.IsLearning && card.NextReviewAt <= learnAheadUntil)
+                || (!card.IsLearning && card.NextReviewAt < tomorrow);
         }
 
         private IQueryable<SrsCardReview> AvailableCards(Guid userId, DateTime now, int? languageId)
@@ -1771,7 +1792,7 @@ namespace LinguaReadApi.Controllers
                 : settings!.SrsReviewOrder;
             string newCardOrder = SrsQueuePolicy.NormalizeNewCardOrder(settings?.SrsNewCardOrder);
 
-            var baseQuery = AvailableCards(userId, now, request.LanguageId).Where(IsDue(now, day.TomorrowStartUtc));
+            var baseQuery = AvailableCards(userId, now, request.LanguageId).Where(await DueFilterAsync(userId, day));
             var budgets = await LoadDeckBudgetsAsync(userId, request.LanguageId, settings, day, baseQuery);
             var budget = budgets[request.LanguageId];
             int remainingNew = budget.RemainingNew;
@@ -2047,7 +2068,7 @@ namespace LinguaReadApi.Controllers
             var settings = await _context.UserSettings.AsNoTracking()
                 .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
             var day = DayContext(settings, timezoneOffsetMinutes, now);
-            var baseQuery = AvailableCards(userId, now, languageId).Where(IsDue(now, day.TomorrowStartUtc));
+            var baseQuery = AvailableCards(userId, now, languageId).Where(await DueFilterAsync(userId, day, cancellationToken));
             var budgets = await LoadDeckBudgetsAsync(userId, languageId, settings, day, baseQuery,
                 cancellationToken: cancellationToken);
             if (!budgets.TryGetValue(languageId, out var budget) || budget.ReviewableNew <= 0)

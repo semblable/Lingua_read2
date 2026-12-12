@@ -154,11 +154,18 @@ namespace LinguaReadApi.Services.Srs
             if (card == null)
             {
                 if (word.Status == StatusIgnored) return null;
-                var now = nowUtc ?? DateTime.UtcNow;
-                card = new SrsCardReview { WordId = word.WordId, Word = word, UserId = word.UserId, NextReviewAt = now, CreatedAt = now };
-                db.SrsCardReviews.Add(card);
+                return AddMinedCard(db, word, settings, nowUtc ?? DateTime.UtcNow);
             }
             ApplyStatusRules(word, card, hasSentence: true, settings);
+            return card;
+        }
+
+        /// <summary>Adds an explicit card for an eligible word. Concurrent inserts are detected by the unique word/card key.</summary>
+        public static SrsCardReview AddMinedCard(AppDbContext db, Word word, UserSettings? settings, DateTime now)
+        {
+            var card = new SrsCardReview { WordId = word.WordId, Word = word, UserId = word.UserId, NextReviewAt = now, CreatedAt = now };
+            ApplyStatusRules(word, card, hasSentence: true, settings);
+            db.SrsCardReviews.Add(card);
             return card;
         }
 

@@ -73,8 +73,15 @@ public partial class SrsController
             return BadRequest(new { Message = $"Packages support up to {MaxPortableExamples} saved examples per card." });
 
         var logs = new List<SrsReviewLog>();
+        var scheduleOptions = new SrsSchedulerOptions();
         if (includeProgress)
         {
+            if (RequestTimeZone() is { } zone)
+            {
+                var settings = await _context.UserSettings.AsNoTracking()
+                    .FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
+                scheduleOptions = SrsSchedulerSettings.FromUserSettings(settings, tzOffsetMinutes: 0, zone);
+            }
             var cardIds = cards.Select(card => card.SrsCardReviewId).ToArray();
             logs = await _context.SrsReviewLogs.AsNoTracking().Where(log => log.UserId == userId && cardIds.Contains(log.SrsCardReviewId))
                 .OrderBy(log => log.ReviewedAt).ThenBy(log => log.SrsReviewLogId).Take(MaxPortableHistory + 1)
@@ -97,7 +104,9 @@ public partial class SrsController
                     phrase.TextTitle, phrase.CreatedAt, phrase.SrsPhraseId == card.SelectedExamplePhraseId)).ToList(),
                 Progress = includeProgress ? new SrsPortableProgressDto
                 {
-                    CreatedAt = card.CreatedAt, DueAt = card.NextReviewAt, LastReviewedAt = card.LastReviewedAt,
+                    CreatedAt = card.CreatedAt, LastReviewedAt = card.LastReviewedAt,
+                    DueAt = SrsLegacyDueDates.Resolve(scheduleOptions, card.NextReviewAt, card.IsLearning,
+                        card.LastReviewedAt, card.Interval, card.SchedulingRevision, card.PortableSourceId != null),
                     Interval = card.Interval, Repetitions = card.Repetitions, Lapses = card.Lapses,
                     Stability = card.Stability, Difficulty = card.Difficulty, IsLearning = card.IsLearning,
                     LearningStep = card.CurrentLearningStepIndex, HasGraduated = card.HasEverGraduated,
@@ -201,7 +210,7 @@ public partial class SrsController
                     var restoresProgress = (outcome is "new_term" or "saved_term") && request.RestoreProgress && source.Progress != null;
                     outcomes.Add(new SrsPortableImportItemDto(source.Term, outcome, restoresProgress));
                     if (apply && outcome is "new_term" or "saved_term")
-                        await AddPortableCardAsync(userId, languageId, request.DeckId, term, origin, source, word,
+                        AddPortableCard(userId, languageId, request.DeckId, term, origin, source, word,
                             restoresProgress ? source.Progress : null, settings, now);
                 }
 
@@ -220,24 +229,29 @@ public partial class SrsController
         }
     }
 
-    private async Task AddPortableCardAsync(Guid userId, int languageId, int? deckId, string term, string origin,
+    private void AddPortableCard(Guid userId, int languageId, int? deckId, string term, string origin,
         SrsPortableCardDto source, Word? word, SrsPortableProgressDto? progress, UserSettings? settings, DateTime now)
     {
+        var updateStatus = word == null || word.Status == SrsCardLifecycle.StatusUnseen;
+        var definition = source.Translation;
+        var updateDefinition = !string.IsNullOrWhiteSpace(definition) && string.IsNullOrWhiteSpace(word?.Translation?.Translation);
         if (word == null)
         {
-            word = new Word { UserId = userId, LanguageId = languageId, Term = term, Status = 1, CreatedAt = now };
-            if (!string.IsNullOrWhiteSpace(source.Translation))
-                word.Translation = new WordTranslation { Word = word, Translation = source.Translation, CreatedAt = now };
+            word = new Word { UserId = userId, LanguageId = languageId, Term = term, CreatedAt = now };
             _context.Words.Add(word);
         }
-        else if (word.Status == SrsCardLifecycle.StatusUnseen)
+        if (updateStatus || updateDefinition)
         {
             var editTime = now.AddTicks(-(now.Ticks % 10));
             var revision = WordsController.AdvanceRevision(WordsController.LatestWordEdit(word), editTime);
-            WordsController.ApplyWordEdit(word, 1, new(revision, revision, null));
-            _context.Entry(word).Property(w => w.LastEditedAt).IsModified = true;
+            WordsController.ApplyWordEdit(word, updateStatus ? 1 : word.Status,
+                new(revision, updateStatus ? revision : null, updateDefinition ? revision : null));
+            if (updateDefinition)
+                WordsController.SetWordTranslation(_context, word, definition);
         }
-        var card = (await SrsCardLifecycle.EnsureMinedCardAsync(_context, word, settings, now))!;
+        // Use an insert even if a concurrent miner creates this card after the lookup.
+        // A unique-key conflict rolls back the import without changing the existing card.
+        var card = SrsCardLifecycle.AddMinedCard(_context, word, settings, now);
         card.NamedDeckId = deckId is > 0 ? deckId : null;
         card.PortableSourceId = origin;
         card.Flag = source.Flag;

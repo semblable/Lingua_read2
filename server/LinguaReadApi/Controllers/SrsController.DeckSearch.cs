@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Linq.Expressions;
 using System.Text.Json;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services.Srs;
@@ -104,7 +105,7 @@ public partial class SrsController
         var cardType = NormalizeCardType(settings?.SrsCardType);
         var query = ScopeToNamedDeck(AvailableCards(userId, now, languageId), request.DeckId)
             .Where(card => card.Word.UserId == userId);
-        query = await ApplyDeckFiltersAsync(query, userId, request.Filters, now, day.TomorrowStartUtc, cancellationToken);
+        query = await ApplyDeckFiltersAsync(query, userId, request.Filters, day, cancellationToken);
         var cards = await ApplyDeckSort(query, request.Filters.SortBy)
             .Take(PracticeCardLimit).Include(card => card.Word).ThenInclude(word => word.Translation)
             .ToListAsync(cancellationToken);
@@ -121,11 +122,20 @@ public partial class SrsController
         search.Name, search.DeckId, JsonSerializer.Deserialize<SrsDeckSearchFilters>(search.FiltersJson)!);
 
     private async Task<IQueryable<SrsCardReview>> ApplyDeckFiltersAsync(IQueryable<SrsCardReview> query, Guid userId,
-        SrsDeckSearchFilters filters, DateTime now, DateTime tomorrowStartUtc, CancellationToken cancellationToken)
+        SrsDeckSearchFilters filters, SrsDayContext day, CancellationToken cancellationToken,
+        Expression<Func<SrsCardReview, bool>>? dueFilter = null)
     {
         if (!string.IsNullOrWhiteSpace(filters.Search)) query = ApplyDeckCardSearch(query, filters.Search);
         query = ApplyDeckStageFilter(query, filters.Stage);
-        query = ApplyDeckAvailabilityFilter(query, filters.Availability, now, now + SrsSchedulerSettings.LearnAhead, tomorrowStartUtc);
+        var now = day.NowUtc;
+        query = filters.Availability?.Trim().ToLowerInvariant() switch
+        {
+            "due" => query.Where(card => !card.IsSuspended && (card.BuriedUntil == null || card.BuriedUntil <= now))
+                .Where(dueFilter ?? await DueFilterAsync(userId, day, cancellationToken)),
+            "buried" => query.Where(card => !card.IsSuspended && card.BuriedUntil > now),
+            "suspended" => query.Where(card => card.IsSuspended),
+            _ => query,
+        };
         query = ApplyDeckTagFilter(query, filters.Tags);
         query = ApplyDeckFlagFilter(query, filters.Flag);
 

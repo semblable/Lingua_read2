@@ -1,6 +1,8 @@
 using System;
+using System.Data.Common;
 using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
@@ -10,6 +12,7 @@ using LinguaReadApi.Services.Srs;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Npgsql;
@@ -23,8 +26,8 @@ public class PostgresSrsDeckBrowserTests
     private static readonly DateTime FixedNowUtc = new(2026, 11, 15, 10, 0, 0, DateTimeKind.Utc);
     private static readonly Guid UserId = Guid.Parse("deadbeef-0000-0000-0000-000000000077");
 
-    private static SrsController CreateController(AppDbContext context, Guid? userId = null) =>
-        new(context, Mock.Of<IStoryGenerationServiceFactory>(), new FakeTimeProvider(FixedNowUtc))
+    private static SrsController CreateController(AppDbContext context, Guid? userId = null, TimeProvider? clock = null) =>
+        new(context, Mock.Of<IStoryGenerationServiceFactory>(), clock ?? new FakeTimeProvider(FixedNowUtc))
         {
             ControllerContext = new ControllerContext
             {
@@ -35,6 +38,135 @@ public class PostgresSrsDeckBrowserTests
                 }
             }
         };
+
+    [PostgresStudyFact]
+    public async Task PortableImport_LeavesConcurrentlyMinedCardUntouchedAndRollsBackOtherAdditions()
+    {
+        await using var db = await Database.Create();
+        await using var miner = db.Context();
+        miner.Users.Add(new User { Id = UserId });
+        var language = new Language { Name = "Spanish", Code = "es" };
+        miner.Languages.Add(language);
+        await miner.SaveChangesAsync();
+        var word = new Word { UserId = UserId, LanguageId = language.LanguageId, Term = "casa", Status = 1 };
+        miner.Words.Add(word);
+        await miner.SaveChangesAsync();
+        var minerController = CreateController(miner);
+        var deck = Assert.IsType<SrsNamedDeckDto>(Assert.IsType<OkObjectResult>(
+            (await minerController.CreateNamedDeck(language.LanguageId, new() { Name = "Incoming" })).Result).Value);
+        var barrier = new BeforeImportSettingsRead(async () =>
+        {
+            Assert.IsType<OkObjectResult>(await minerController.MineSentence(
+                new() { WordId = word.WordId, Sentence = "Esta es mi casa." }));
+        });
+        await using var importer = db.Context(barrier);
+        var request = new SrsPortableImportDto
+        {
+            DeckId = deck.DeckId, RestoreProgress = true,
+            Package = new()
+            {
+                Version = 1, LanguageCode = "es",
+                Cards =
+                [
+                    new() { Term = "lago", SourceId = new string('B', 64), Translation = "lake" },
+                    new()
+                    {
+                        Term = "casa", SourceId = new string('A', 64), Translation = "house", Flag = 4,
+                        Progress = new() { CreatedAt = FixedNowUtc, DueAt = FixedNowUtc.AddDays(10) },
+                    },
+                ],
+            },
+        };
+        Assert.IsType<ConflictObjectResult>((await CreateController(importer).ImportDeck(language.LanguageId, request)).Result);
+        Assert.True(barrier.Mined);
+
+        await using var verify = db.Context();
+        var card = Assert.Single(await verify.SrsCardReviews.AsNoTracking().ToListAsync());
+        Assert.Null(card.NamedDeckId);
+        Assert.Null(card.PortableSourceId);
+        Assert.Equal(0, card.Flag);
+        Assert.Equal(card.CreatedAt, card.NextReviewAt);
+        Assert.Equal("Esta es mi casa.", Assert.Single(await verify.SrsPhrases.ToListAsync()).Sentence);
+        Assert.Equal("casa", Assert.Single(await verify.Words.ToListAsync()).Term);
+        Assert.Empty(await verify.WordTranslations.ToListAsync());
+    }
+
+    [PostgresStudyFact]
+    public async Task LegacyFallBackDueDate_AgreesAcrossReviewBrowserAndStats_WithoutRewritingTheSchedule()
+    {
+        await using var db = await Database.Create();
+        await using var context = db.Context();
+        var today = new DateTime(2027, 10, 30, 12, 0, 0, DateTimeKind.Utc);
+        var clock = new FakeTimeProvider(today);
+        var storedDue = new DateTime(2027, 10, 31, 2, 0, 0, DateTimeKind.Utc);
+        var rollover = storedDue.AddHours(1);
+        context.Users.Add(new User { Id = UserId });
+        var language = new Language { Name = "Spanish", Code = "es" };
+        context.Languages.Add(language);
+        context.UserSettings.Add(new UserSettings { UserId = UserId, SrsDayStartHour = 4 });
+        await context.SaveChangesAsync();
+        var word = new Word { UserId = UserId, LanguageId = language.LanguageId, Term = "casa", Status = 2 };
+        var card = new SrsCardReview
+        {
+            UserId = UserId, Word = word, CreatedAt = today.AddDays(-4), LastReviewedAt = today.AddDays(-1),
+            NextReviewAt = storedDue, Interval = 2, HasEverGraduated = true, Stability = 2, Difficulty = 4,
+        };
+        context.SrsCardReviews.Add(card);
+        await context.SaveChangesAsync();
+        var controller = CreateController(context, clock: clock);
+        controller.Request.QueryString = QueryString.Create("timeZoneId", "Europe/Warsaw");
+
+        Assert.Empty((await controller.GetDueCards(languageId: language.LanguageId, timezoneOffsetMinutes: 120)).Value!);
+        Assert.Equal(0, (await controller.GetStats(languageId: language.LanguageId, timezoneOffsetMinutes: 120)).Value!.DueCount);
+        var deck = (await controller.GetDeckCards(language.LanguageId, timezoneOffsetMinutes: 120)).Value!;
+        var row = Assert.Single(deck.Items);
+        Assert.False(row.IsDue);
+        Assert.Equal(rollover, row.NextReviewAt);
+        Assert.Empty((await controller.GetDeckCards(language.LanguageId, availability: "due", timezoneOffsetMinutes: 120)).Value!.Items);
+        Assert.Empty((await controller.GetPracticeCards(language.LanguageId, new() { Filters = new(Availability: "due") }, 120)).Value!.Cards);
+        var forecast = (await controller.GetForecast(language.LanguageId, days: 2, timezoneOffsetMinutes: 120)).Value!;
+        Assert.Equal(new[] { 0, 1 }, forecast.Select(day => day.Count));
+        var sim = Assert.IsType<SrsSimulationResultDto>(Assert.IsType<OkObjectResult>((await controller.SimulateWorkload(new()
+        {
+            LanguageId = language.LanguageId, Days = 2, MaxReviewsPerDay = 10, TimezoneOffsetMinutes = 120,
+        })).Result).Value);
+        Assert.Equal(0, sim.DailyProjection[0].Reviews);
+        Assert.True(sim.DailyProjection[1].Reviews > 0);
+        var package = (await controller.ExportDeck(language.LanguageId, includeProgress: true)).Value!;
+        Assert.Equal(rollover, Assert.Single(package.Cards).Progress!.DueAt);
+        Assert.Equal(storedDue, await context.SrsCardReviews.AsNoTracking().Select(c => c.NextReviewAt).SingleAsync());
+
+        clock.SetUtcNow(rollover.AddSeconds(-1));
+        Assert.Empty((await controller.GetDueCards(languageId: language.LanguageId, timezoneOffsetMinutes: 60)).Value!);
+        clock.SetUtcNow(rollover);
+        Assert.Single((await controller.GetDueCards(languageId: language.LanguageId, timezoneOffsetMinutes: 60)).Value!);
+        var info = Assert.IsType<SrsCardInfoDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetCardInfo(card.SrsCardReviewId, timezoneOffsetMinutes: 60)).Result).Value);
+        Assert.Equal(rollover, info.NextReviewAt);
+        var repair = await controller.RepairCardSchedule(card.SrsCardReviewId, new()
+        {
+            Action = "set_due_date", DueDate = new DateOnly(2027, 11, 1),
+            ExpectedNextReviewAt = info.NextReviewAt, ExpectedLastReviewedAt = info.LastReviewedAt,
+        }, timezoneOffsetMinutes: 60);
+        Assert.Equal(rollover.AddDays(1), Assert.IsType<SrsCardInfoDto>(Assert.IsType<OkObjectResult>(repair.Result).Value).NextReviewAt);
+    }
+
+    private sealed class BeforeImportSettingsRead(Func<Task> mine) : DbCommandInterceptor
+    {
+        public bool Mined { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Mined && command.CommandText.Contains("FROM \"UserSettings\"", StringComparison.Ordinal))
+            {
+                Mined = true;
+                await mine();
+            }
+            return result;
+        }
+    }
 
     [PostgresStudyFact]
     public async Task NamedDeckClozeSearchAndPortableTransfer_WorkThroughPostgres()
@@ -500,7 +632,8 @@ public class PostgresSrsDeckBrowserTests
 
     private sealed class Database(string schema, DbContextOptions<AppDbContext> options) : IAsyncDisposable
     {
-        public AppDbContext Context() => new(options);
+        public AppDbContext Context(params IInterceptor[] interceptors) =>
+            new(new DbContextOptionsBuilder<AppDbContext>(options).AddInterceptors(interceptors).Options);
 
         public static async Task<Database> Create()
         {

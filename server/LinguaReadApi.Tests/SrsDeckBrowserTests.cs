@@ -302,6 +302,47 @@ public class SrsDeckBrowserTests
         Assert.Empty(await context.SrsReviewLogs.Where(log => log.UserId == newCardsOnly).ToListAsync());
     }
 
+    [Fact]
+    public async Task PortableDeck_FillsMissingDefinitionsWhileKeepingSavedDefinitions()
+    {
+        await using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId });
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        var unseen = new Word { UserId = userId, LanguageId = 1, Term = "casa", Status = 0 };
+        var blank = new Word { UserId = userId, LanguageId = 1, Term = "lago", Status = 2,
+            Translation = new WordTranslation { Translation = " " } };
+        var defined = new Word { UserId = userId, LanguageId = 1, Term = "sol", Status = 3,
+            Translation = new WordTranslation { Translation = "saved definition" } };
+        context.Words.AddRange(unseen, blank, defined);
+        await context.SaveChangesAsync();
+
+        var request = new SrsPortableImportDto { Package = new()
+        {
+            Version = 1, LanguageCode = "es",
+            Cards =
+            [
+                new() { Term = "casa", SourceId = new string('A', 64), Translation = "house" },
+                new() { Term = "lago", SourceId = new string('B', 64), Translation = "lake" },
+                new() { Term = "sol", SourceId = new string('C', 64), Translation = "sun" },
+            ],
+        } };
+        var controller = CreateController(context, userId);
+        Assert.Equal(3, Unwrap(await controller.PreviewDeckImport(1, request)).Additions);
+        Assert.Null(unseen.Translation);
+        Assert.Equal(3, Unwrap(await controller.ImportDeck(1, request)).Additions);
+        Assert.Equal(0, Unwrap(await controller.ImportDeck(1, request)).Additions);
+        Assert.NotNull(unseen.Translation);
+        Assert.Equal("house", unseen.Translation.Translation);
+        Assert.Equal(1, unseen.Status);
+        Assert.Equal(unseen.LastStatusEditedAt, unseen.LastTranslationEditedAt);
+        Assert.Equal("lake", blank.Translation.Translation);
+        Assert.Equal(2, blank.Status);
+        Assert.NotNull(blank.LastTranslationEditedAt);
+        Assert.Equal("saved definition", defined.Translation.Translation);
+        Assert.Null(defined.LastTranslationEditedAt);
+    }
+
     private static async Task<Guid> SeedFollowupDeck(AppDbContext context)
     {
         var userId = Guid.NewGuid();

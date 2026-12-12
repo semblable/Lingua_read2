@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using LinguaReadApi.Models;
+using LinguaReadApi.Services.Srs;
 using LinguaReadApi.Utilities;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -33,17 +34,22 @@ public partial class SrsController
 
                 if (card.SchedulingRevision != request.ExpectedSchedulingRevision ||
                     latestLogId != request.ExpectedLatestReviewLogId ||
-                    card.NextReviewAt != SrsDay.AsUtc(request.ExpectedNextReviewAt) ||
                     card.LastReviewedAt != (request.ExpectedLastReviewedAt is { } reviewedAt
                         ? SrsDay.AsUtc(reviewedAt) : null))
                     return ScheduleChanged();
 
                 var now = UtcNow;
+                var settings = await _context.UserSettings.AsNoTracking()
+                    .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+                var day = DayContext(settings, timezoneOffsetMinutes, now);
+                var expectedDue = SrsDay.AsUtc(request.ExpectedNextReviewAt);
+                if (card.NextReviewAt != expectedDue &&
+                    SrsLegacyDueDates.Resolve(day.Options, card.NextReviewAt, card.IsLearning, card.LastReviewedAt,
+                        card.Interval, card.SchedulingRevision, card.PortableSourceId != null) != expectedDue)
+                    return ScheduleChanged();
+
                 if (request.DueDate is { } date)
                 {
-                    var settings = await _context.UserSettings.AsNoTracking()
-                        .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
-                    var day = DayContext(settings, timezoneOffsetMinutes, now);
                     card.NextReviewAt = (day.Options with
                     {
                         TimezoneOffsetMinutes = request.DueTimezoneOffsetMinutes ?? day.Options.TimezoneOffsetMinutes,

@@ -45,7 +45,7 @@ export const getSrsPracticeCards = (languageId: number, body: SrsPracticeRequest
 export function exportSrsDeck(languageId: number, deckId: number | null, includeProgress: boolean): Promise<SrsPortableDeck> {
   const params = new URLSearchParams({ includeProgress: String(includeProgress) });
   if (deckId !== null) params.set('deckId', String(deckId));
-  return fetchApi(deckPath(languageId, `export?${params}`));
+  return fetchApi(deckPath(languageId, `export?${includeProgress ? srsTimeQuery(params) : params}`));
 }
 
 export function previewSrsDeckImport(languageId: number, body: SrsPortableImportRequest): Promise<SrsPortableImport> {

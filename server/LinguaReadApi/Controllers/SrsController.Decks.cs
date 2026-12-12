@@ -52,7 +52,7 @@ public partial class SrsController
             return new List<SrsDeckSummaryDto>();
 
         var dueCardsQuery = AvailableDeckCards(userId, now, languageId: null)
-            .Where(IsDue(now, day.TomorrowStartUtc));
+            .Where(await DueFilterAsync(userId, day, cancellationToken));
         var budgets = await LoadDeckBudgetsAsync(
             userId,
             languageId: null,
@@ -129,11 +129,12 @@ public partial class SrsController
             .FirstOrDefaultAsync(u => u.UserId == userId, cancellationToken);
         var day = DayContext(settings, timezoneOffsetMinutes, now);
         var learnAheadUntil = now + SrsSchedulerSettings.LearnAhead;
+        var dueFilter = await DueFilterAsync(userId, day, cancellationToken);
 
         var baseQuery = ScopeToNamedDeck(DeckCardQuery(userId, languageId), deckId);
         var filteredQuery = await ApplyDeckFiltersAsync(baseQuery, userId,
             new SrsDeckSearchFilters(search, stage, availability, tags, flag, leech, missingTranslation, exampleState, sortBy),
-            now, day.TomorrowStartUtc, cancellationToken);
+            day, cancellationToken, dueFilter);
 
         bool hasFilters = !ReferenceEquals(filteredQuery, baseQuery);
         var orderedQuery = ApplyDeckSort(filteredQuery, sortBy);
@@ -143,7 +144,7 @@ public partial class SrsController
         int totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling((double)totalCount / pageSize);
 
         var dueQuery = AvailableDeckCards(userId, now, languageId)
-            .Where(IsDue(now, day.TomorrowStartUtc));
+            .Where(dueFilter);
         var budgets = await LoadDeckBudgetsAsync(
             userId,
             languageId,
@@ -197,6 +198,8 @@ public partial class SrsController
                     scr.IsLearning,
                     scr.HasEverGraduated,
                     scr.LastReviewedAt,
+                    scr.SchedulingRevision,
+                    scr.PortableSourceId,
                     scr.IsSuspended,
                     scr.SuspendReason,
                     scr.BuriedUntil,
@@ -222,7 +225,8 @@ public partial class SrsController
             row.IsSuspended,
             row.SuspendReason,
             row.BuriedUntil,
-            row.NextReviewAt,
+            SrsLegacyDueDates.Resolve(day.Options, row.NextReviewAt, row.IsLearning, row.LastReviewedAt, row.Interval,
+                row.SchedulingRevision, row.PortableSourceId != null),
             row.CreatedAt,
             row.Interval,
             row.Flag,
@@ -354,28 +358,6 @@ public partial class SrsController
             (includeLearning && scr.IsLearning && !scr.HasEverGraduated) ||
             (includeRelearning && scr.IsLearning && scr.HasEverGraduated) ||
             (includeReview && !scr.IsLearning && scr.LastReviewedAt != null));
-    }
-
-    private static IQueryable<SrsCardReview> ApplyDeckAvailabilityFilter(
-        IQueryable<SrsCardReview> query,
-        string? availability,
-        DateTime now,
-        DateTime learnAheadUntil,
-        DateTime tomorrowStartUtc)
-    {
-        if (string.IsNullOrWhiteSpace(availability)) return query;
-        return availability.Trim().ToLowerInvariant() switch
-        {
-            "due" => query.Where(scr =>
-                !scr.IsSuspended &&
-                (scr.BuriedUntil == null || scr.BuriedUntil <= now) &&
-                ((scr.IsLearning && scr.NextReviewAt <= learnAheadUntil) ||
-                 (!scr.IsLearning && scr.NextReviewAt < tomorrowStartUtc))),
-            "buried" => query.Where(scr =>
-                !scr.IsSuspended && scr.BuriedUntil != null && scr.BuriedUntil > now),
-            "suspended" => query.Where(scr => scr.IsSuspended),
-            _ => query,
-        };
     }
 
     internal static IQueryable<SrsCardReview> ApplyDeckTagFilter(IQueryable<SrsCardReview> query, string? tags)

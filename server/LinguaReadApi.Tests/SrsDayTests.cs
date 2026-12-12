@@ -64,6 +64,26 @@ public class SrsDayTests
         Assert.Equal(day, SrsDay.UserDay(rollover, zone, startHour));
     }
 
+    [Theory]
+    [InlineData("2027-10-29", "2027-10-31", 0, false, false, 0, 3)]
+    [InlineData("2027-10-29", "2027-12-01", 0, false, false, 0, 3)]
+    [InlineData("2027-01-20", "2027-12-01", 0, false, false, 0, 3)]
+    [InlineData("2027-10-29", "2027-12-01", 0, false, false, 1, 2)]
+    [InlineData("2027-10-29", "2027-12-01", 1, false, false, 0, 2)]
+    [InlineData("2027-10-29", "2027-12-01", 0, true, false, 0, 2)]
+    [InlineData("2027-10-29", "2027-12-01", 0, false, true, 0, 2)]
+    public void LegacyDueDate_InfersOnlyTheMatchingFixedOffsetSchedule(
+        string reviewDate, string targetDate, int revision, bool imported, bool learning, int intervalAdjustment, int expectedHourUtc)
+    {
+        var options = new SrsSchedulerOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Warsaw"), DayStartHour = 4 };
+        var reviewedAt = DateOnly.Parse(reviewDate).ToDateTime(new TimeOnly(10, 0), DateTimeKind.Utc);
+        var dueDay = DateOnly.Parse(targetDate);
+        var interval = dueDay.DayNumber - options.StudyDay(reviewedAt).DayNumber + intervalAdjustment;
+        var legacyDue = SrsDay.DayStartUtc(dueDay, 120, options.DayStartHour);
+        var expected = dueDay.ToDateTime(new TimeOnly(expectedHourUtc, 0), DateTimeKind.Utc);
+        Assert.Equal(expected, SrsLegacyDueDates.Resolve(options, legacyDue, learning, reviewedAt, interval, revision, imported));
+    }
+
     [Fact]
     public void DaysBetween_CountsDayBoundariesNot24hSpans()
     {

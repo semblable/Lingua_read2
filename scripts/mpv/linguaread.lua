@@ -5374,9 +5374,12 @@ do
   mp.commandv("define-section", MOUSE_SELECT_SECTION, mouse_select_cfg, "force")
 end
 
-mp.add_key_binding("Ctrl+l", "open-menu", function()
-  menu.toggle()
-end)
+do
+  -- mpv.net can disable default bindings, including regular Lua key bindings.
+  local bind_menu = mp.get_property_bool("input-default-bindings", true)
+    and mp.add_key_binding or mp.add_forced_key_binding
+  bind_menu("Ctrl+l", "open-menu", menu.toggle)
+end
 
 mp.observe_property("osd-dimensions", "native", function()
   sync_overlay_dimensions()

@@ -46,6 +46,25 @@ public sealed class InstallationStartupTests
     }
 
     [Fact]
+    public void NormalizeHistory_IgnoresRetiredIndicatorOnlyWithPredecessor_AndClassifyReportsUnexpectedMigration()
+    {
+        const string predecessor = "20260425075632_AddUserGoals";
+        const string retired = "20260428103043_AddLibraryUnknownIndicatorSetting";
+        const string unexpected = "20260428103044_Unrecognized";
+
+        var normalized = InstallationStartup.NormalizeHistory([predecessor, retired, unexpected, Baseline]);
+        Assert.Equal([predecessor, unexpected, Baseline], normalized);
+
+        var withoutPredecessor = InstallationStartup.NormalizeHistory([retired]);
+        Assert.Equal([retired], withoutPredecessor);
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            Classify(State([Baseline, unexpected], ["Users"], [LocalMode.OwnerId])));
+        Assert.Contains("migration history", error.Message);
+        Assert.Contains(unexpected, error.Message);
+    }
+
+    [Fact]
     public void Classifier_ResumesPendingTarget_RejectsLostVolumeAndRequiresHostConversion()
     {
         var pending = new InstallationRecord(Installation, Target, AccountMode.SharedLocal, false, "synthetic");
@@ -86,6 +105,45 @@ public sealed class InstallationStartupTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => replacement.StartAsync(wrong, new AccountRuntime()));
         await using var blank = replacement.Context();
         Assert.Empty(await blank.Database.GetAppliedMigrationsAsync());
+    }
+
+    [PostgresStudyFact]
+    public async Task LegacyHistory_PreservesRevertedIndicatorMigration_StillRejectsUnrecognizedRows()
+    {
+        await using var target = await IsolatedTarget.CreateAsync();
+        await using var setup = target.Context();
+        await setup.GetService<IMigrator>().MigrateAsync(Baseline);
+        setup.Users.Add(new User { Id = LocalMode.OwnerId, UserName = "fixture-owner" });
+        await setup.SaveChangesAsync();
+        // The April feature was reverted in source after some databases had applied it.
+        const string retired = "20260428103043_AddLibraryUnknownIndicatorSetting";
+        const string unexpected = "20260428103044_Unrecognized";
+        await setup.Database.ExecuteSqlAsync($"""
+            ALTER TABLE "UserSettings" ADD COLUMN "LibraryUnknownIndicator" varchar(16) NOT NULL DEFAULT 'both';
+            INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+            VALUES ({retired}, '10.0.4'), ({unexpected}, '10.0.4')
+            """);
+
+        var config = target.Configuration("start", null);
+        var before = (await setup.Database.GetAppliedMigrationsAsync()).ToArray();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => target.StartAsync(config, new AccountRuntime()));
+        Assert.Contains("migration history", error.Message);
+        Assert.False(File.Exists(target.RecordFile));
+        Assert.Equal(before, await setup.Database.GetAppliedMigrationsAsync());
+
+        await setup.Database.ExecuteSqlAsync($"""DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" = {unexpected}""");
+        var runtime = new AccountRuntime();
+        await target.StartAsync(config, runtime);
+        Assert.Equal(AccountMode.Legacy, runtime.Mode);
+        Assert.Contains(retired, await setup.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(LocalMode.OwnerId, (await setup.Users.SingleAsync()).Id);
+        var restart = new AccountRuntime();
+        await target.StartAsync(config, restart);
+        Assert.Equal(runtime.InstallationId, restart.InstallationId);
+        await using var sql = new NpgsqlConnection(target.ConnectionString);
+        await sql.OpenAsync();
+        var observed = await InstallationStartup.ObserveAsync(sql, default);
+        Assert.Equal(setup.Database.GetMigrations(), observed.History);
     }
 
     [PostgresStudyFact]

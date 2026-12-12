@@ -21,6 +21,28 @@ internal static class InstallationStartup
     private const string HistoryTable = "__EFMigrationsHistory";
     private const string MarkerTable = "AccountInstallations";
     private const string LegacyBaseline = "20261212095315_AddSrsCardRemoval";
+    // Migrations applied to deployed databases before their feature was reverted in source.
+    // Ignored only when their immediate predecessor is present, leaving __EFMigrationsHistory untouched.
+    private static readonly KeyValuePair<string, string>[] RetiredMigrations =
+    [
+        new("20260428103043_AddLibraryUnknownIndicatorSetting", "20260425075632_AddUserGoals")
+    ];
+
+    internal static List<string> NormalizeHistory(IReadOnlyList<string> rawHistory)
+    {
+        if (rawHistory.Count == 0) return [];
+        var present = rawHistory as HashSet<string> ?? new HashSet<string>(rawHistory, StringComparer.Ordinal);
+        HashSet<string>? ignored = null;
+        foreach (var (retired, prerequisite) in RetiredMigrations)
+        {
+            if (present.Contains(retired) && present.Contains(prerequisite))
+            {
+                ignored ??= new HashSet<string>(StringComparer.Ordinal);
+                ignored.Add(retired);
+            }
+        }
+        return ignored == null ? [.. rawHistory] : rawHistory.Where(id => !ignored.Contains(id)).ToList();
+    }
 
     internal static InstallationDecision Classify(InstallationObservation observed, string[] knownHistory,
         InstallationRecord? host, string target, string? configuredMode, string intent, bool network)
@@ -35,7 +57,18 @@ internal static class InstallationStartup
         if (host?.PendingMode != null)
             throw Mismatch("A host conversion is pending. Re-run the conversion command against the recorded checkpoint.");
         if (!knownHistory.Take(observed.History.Count).SequenceEqual(observed.History))
-            throw Mismatch("The database has unknown or incomplete migration history.");
+        {
+            var extra = observed.History.Except(knownHistory, StringComparer.Ordinal).Take(5).ToArray();
+            var missing = observed.History.Count == 0 ? [] :
+                knownHistory.TakeWhile(m => string.CompareOrdinal(m, observed.History[^1]) <= 0)
+                    .Except(observed.History, StringComparer.Ordinal).Take(5).ToArray();
+            var details = new List<string>();
+            if (extra.Length != 0) details.Add($"Unexpected: {string.Join(", ", extra)}.");
+            if (missing.Length != 0) details.Add($"Missing: {string.Join(", ", missing)}.");
+            throw Mismatch(details.Count == 0
+                ? "The database has unknown or incomplete migration history."
+                : $"The database has unknown or incomplete migration history. {string.Join(' ', details)}");
+        }
 
         var knownLegacy = observed.History.Count != 0 &&
             string.CompareOrdinal(observed.History[^1], LegacyBaseline) <= 0;
@@ -182,7 +215,16 @@ internal static class InstallationStartup
             return;
         }
         if (!all.SetEquals(observed.Tables))
-            throw new InvalidOperationException("Installation check failed before migration. The database tables differ from its history.");
+        {
+            var extra = observed.Tables.Except(all, StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).Take(5).ToArray();
+            var missing = all.Except(observed.Tables, StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).Take(5).ToArray();
+            var details = new List<string>();
+            if (extra.Length != 0) details.Add($"Unexpected: {string.Join(", ", extra)}.");
+            if (missing.Length != 0) details.Add($"Missing: {string.Join(", ", missing)}.");
+            throw new InvalidOperationException(details.Count == 0
+                ? "Installation check failed before migration. The database tables differ from its history."
+                : $"Installation check failed before migration. The database tables differ from its history. {string.Join(' ', details)}");
+        }
     }
 
     internal static async Task VerifyReadyAsync(AppDbContext db, AccountInstallation marker, CancellationToken ct)
@@ -330,9 +372,9 @@ internal static class InstallationStartup
             JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace
             WHERE ns.nspname = current_schema() AND cls.relkind IN ('r', 'p', 'v', 'm', 'f')
             """, reader => reader.GetString(0))).ToHashSet(StringComparer.Ordinal);
-        var history = tables.Contains(HistoryTable) ? await Read("""
+        var history = tables.Contains(HistoryTable) ? NormalizeHistory(await Read("""
             SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId"
-            """, reader => reader.GetString(0)) : [];
+            """, reader => reader.GetString(0))) : [];
         var users = tables.Contains("Users") ? await Read("""
             SELECT "Id" FROM "Users" ORDER BY "Id"
             """, reader => reader.GetGuid(0)) : [];

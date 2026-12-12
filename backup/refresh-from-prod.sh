@@ -58,12 +58,18 @@ flock -n 9 || die "another refresh is already running"
 
 API=""
 API_STOPPED=0
+STAGING_MARKER_PENDING=0
+INSTALL_RECORD_SAVED=0
 on_exit() {
   local code=$?
+  if [ "$INSTALL_RECORD_SAVED" = 1 ] && [ "$API_STOPPED" = 1 ] && [ -n "$API" ] && [ -f "$WORK/installation.json" ]; then
+    docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || true
+  fi
   # prod.backup too, also after a failure: a leftover copy of production's database that ever
   # reached staging's Drive folder would stay there, since no retention rule covers it (backup.sh
   # uploads only db/, logs/ and errors/ from /backups).
-  rm -f "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv" "$WORK/prod.backup"
+  rm -f "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv" "$WORK/prod.backup" \
+    "$WORK/installation.json" "$WORK/installation.pending.json"
   if [ "$API_STOPPED" = 1 ]; then
     log "restarting api after an interrupted refresh"
     docker start "$API" >/dev/null || true
@@ -193,6 +199,36 @@ COMMIT;
 SQL
 log "kept staging's translation keys for $(wc -l < "$WORK/staging-secrets.tsv") user(s) and $(wc -l < "$WORK/staging-ai-keys.tsv") AI provider key(s); Hardcover and Discord cleared"
 
+# Keep staging's installation marker aligned with /app/keys/installation.json on the API container.
+if has_table "$DB" AccountInstallations; then
+  staging_marker=$(psql -X -At -F '|' -d "$DB" -c 'SELECT "Mode", "Id", "Generation", "Ready" FROM "AccountInstallations" WHERE "Slot" = 1')
+  if [ -n "$staging_marker" ]; then
+    IFS='|' read -r staging_mode staging_id staging_gen staging_ready <<< "$staging_marker"
+    [ "$staging_mode" = "legacy-owner" ] \
+      || die "staging is in '$staging_mode' mode; refusing to overwrite it with production's database"
+    if has_table "$NEW_DB" AccountInstallations; then
+      prod_mode=$(psql -X -At -d "$NEW_DB" -c 'SELECT "Mode" FROM "AccountInstallations" WHERE "Slot" = 1')
+      if [ -n "$prod_mode" ] && [ "$prod_mode" != "legacy-owner" ]; then
+        die "production dump is in '$prod_mode' mode; refusing to copy it onto legacy staging"
+      fi
+      if [ -n "$prod_mode" ]; then
+        psql -X -q -v ON_ERROR_STOP=1 -v staging_id="$staging_id" -v staging_gen="$staging_gen" -v staging_ready="$staging_ready" -d "$NEW_DB" <<'SQL'
+UPDATE "AccountInstallations"
+SET "Id" = :'staging_id'::uuid,
+    "Generation" = :'staging_gen'::uuid,
+    "Ready" = :'staging_ready'::boolean
+WHERE "Slot" = 1;
+SQL
+        log "kept staging's AccountInstallations marker"
+      else
+        STAGING_MARKER_PENDING=1
+      fi
+    else
+      STAGING_MARKER_PENDING=1
+    fi
+  fi
+fi
+
 # --- 5. swap the databases while the api is stopped ---------------------------
 project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$HOSTNAME")
 API=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=api" | head -n 1)
@@ -227,6 +263,17 @@ wait_healthy() {
 log "stopping api for the swap"
 docker stop "$API" >/dev/null
 API_STOPPED=1
+if [ "$STAGING_MARKER_PENDING" = 1 ] && docker cp -a "$API:/app/keys/installation.json" "$WORK/installation.json" 2>/dev/null; then
+  rec_owner=$(stat -c '%u:%g' "$WORK/installation.json")
+  sed -E 's/"Ready"[[:space:]]*:[[:space:]]*true/"Ready":false/' "$WORK/installation.json" > "$WORK/installation.pending.json"
+  grep -qE '"Ready"[[:space:]]*:[[:space:]]*false' "$WORK/installation.pending.json" \
+    || die "could not mark staging installation.json pending for pre-account-modes production dump"
+  chmod 600 "$WORK/installation.json" "$WORK/installation.pending.json"
+  chown "$rec_owner" "$WORK/installation.json" "$WORK/installation.pending.json"
+  docker cp -a "$WORK/installation.pending.json" "$API:/app/keys/installation.json"
+  INSTALL_RECORD_SAVED=1
+  log "marked staging installation.json pending so api can migrate the pre-account-modes production dump"
+fi
 swap "$NEW_DB" "$PREV_DB" >/dev/null
 docker start "$API" >/dev/null
 API_STOPPED=0
@@ -236,10 +283,15 @@ if ! wait_healthy; then
   log "api is not healthy on the refreshed database; putting the previous one back"
   docker stop "$API" >/dev/null
   API_STOPPED=1
+  if [ "$INSTALL_RECORD_SAVED" = 1 ] && [ -f "$WORK/installation.json" ]; then
+    docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || true
+    INSTALL_RECORD_SAVED=0
+  fi
   swap "$PREV_DB" "$FAILED_DB" >/dev/null
   docker start "$API" >/dev/null
   API_STOPPED=0
   die "kept the refreshed copy as $FAILED_DB for inspection; staging is back on its previous data"
 fi
+INSTALL_RECORD_SAVED=0
 
 log "=== refresh done in $(( $(date +%s) - started )) s (previous database kept as $PREV_DB) ==="

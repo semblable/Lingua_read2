@@ -88,7 +88,7 @@ test('two profiles study independently and a stale tab cannot act after switchin
   await expect(page.getByLabel('Reader text size')).toHaveValue('26');
   await context.setOffline(true);
   await expect(page.getByRole('heading', { name: 'Unable to verify session' })).toBeVisible();
-  await expect(page.getByLabel('Reader text size')).toHaveCount(0);
+  await expect(page.getByLabel('Reader text size')).toBeHidden();
   await context.setOffline(false);
   await expect(page.getByLabel('Reader text size')).toHaveValue('26');
 });

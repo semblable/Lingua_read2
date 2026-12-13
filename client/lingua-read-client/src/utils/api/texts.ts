@@ -1,4 +1,4 @@
-import { accountHeaders } from '../accountSession';
+import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } from '../accountSession';
 import { fetchApi, uploadWithProgress, API_URL, ApiError, handleUnauthorized } from './client';
 import type { FetchApiOptions, UploadProgressCallback } from './client';
 import type { ResponseOf } from '../fetchApi';
@@ -23,22 +23,41 @@ export const getText = (textId: number | string, options?: FetchApiOptions): Pro
 
 export const getTextSrt = async (textId: number | string, signal?: AbortSignal): Promise<string> => {
   const fullUrl = API_URL + `/texts/${textId}/srt`;
-  const response = await fetch(fullUrl, {
-    headers: { 'X-Requested-With': 'XMLHttpRequest', ...accountHeaders() },
-    credentials: 'include',
-    signal,
-    mode: 'cors'
-  });
-  if (response.status === 401) {
-    handleUnauthorized();
-    throw new Error('Authentication required');
+  const request = withAccountAbort(signal);
+  try {
+    const response = await fetch(fullUrl, {
+      headers: { 'X-Requested-With': 'XMLHttpRequest', ...accountHeaders() },
+      credentials: 'include',
+      ...(request.signal ? { signal: request.signal } : {}),
+      mode: 'cors'
+    }).catch(error => {
+      if (error instanceof TypeError && !request.signal?.aborted && isMultiUser()) {
+        window.dispatchEvent(new Event('linguaread:unavailable'));
+      }
+      throw error;
+    });
+    if (response.status === 502 || response.status === 504) {
+      if (isMultiUser()) window.dispatchEvent(new Event('linguaread:unavailable'));
+    }
+    const body = response.status === 409 && typeof response.json === 'function'
+      ? await response.json().catch(() => undefined)
+      : undefined;
+    checkSessionResponse(response.status, body);
+    if (response.status === 401) {
+      handleUnauthorized();
+      throw new Error('Authentication required');
+    }
+    if (!response.ok) throw new ApiError(`HTTP error! Status: ${response.status}`, response.status, body);
+    const text = await response.text();
+    checkSessionResponse(response.status);
+    return text;
+  } finally {
+    request.release();
   }
-  if (!response.ok) throw new ApiError(`HTTP error! Status: ${response.status}`, response.status);
-  return response.text();
 };
 
 export const getWordLinkingStatus = (textId: number | string): Promise<WordLinkingStatus> => {
-  return fetchApi<WordLinkingStatus>(`/texts/${textId}/word-linking-status`, { suppressAuthRedirect: true });
+  return fetchApi<WordLinkingStatus>(`/texts/${textId}/word-linking-status`, { suppressAuthRedirect: true, background: true });
 };
 
 export const getRecentTexts = (): Promise<RecentTexts> => {

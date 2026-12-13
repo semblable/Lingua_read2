@@ -37,7 +37,7 @@ namespace LinguaReadApi.Controllers
             try
             {
                 var languages = await _languageService.GetAllLanguagesAsync();
-                return Ok(BrowserAccount ? languages.Select(Preset) : languages);
+                return Ok(BrowserAccount ? languages.Select(ToPreset) : languages);
             }
             catch (Exception ex)
             {
@@ -60,7 +60,7 @@ namespace LinguaReadApi.Controllers
                 {
                     return NotFound($"Language with ID {id} not found.");
                 }
-                return Ok(BrowserAccount ? Preset(language) : language);
+                return Ok(BrowserAccount ? ToPreset(language) : language);
             }
             catch (Exception ex)
             {
@@ -94,18 +94,22 @@ namespace LinguaReadApi.Controllers
                 {
                     var db = HttpContext.RequestServices.GetRequiredService<AppDbContext>();
                     var accounts = HttpContext.RequestServices.GetRequiredService<AccountLifecycle>();
+                    var clock = HttpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
                     var ct = HttpContext.RequestAborted;
                     var preset = await AccountLifecycle.AtomicAsync(db, async () =>
                     {
-                        await accounts.RecheckSessionAsync(HttpContext);
-                        var entity = Preset(language);
+                        var (actor, access) = await accounts.RecheckSessionAsync(HttpContext);
+                        if (access.Role != AccountAccess.Operator)
+                            throw AccountLifecycle.Failure(403, "capability_unavailable", "This action requires the installation operator.");
+                        var entity = ToPreset(language);
                         entity.LanguageId = 0;
                         db.Languages.Add(entity);
+                        AccountLifecycle.Audit(db, actor.Id, null, "create-preset", clock.GetUtcNow());
                         await db.SaveChangesAsync(ct);
                         return entity;
                     });
                     (_languageService as LanguageService)?.InvalidateLanguagesCache();
-                    return CreatedAtAction(nameof(GetLanguageById), new { id = preset.LanguageId }, Preset(preset));
+                    return CreatedAtAction(nameof(GetLanguageById), new { id = preset.LanguageId }, ToPreset(preset));
                 }
                 // Ensure LanguageId is 0 for creation
                 language.LanguageId = 0;
@@ -159,11 +163,12 @@ namespace LinguaReadApi.Controllers
             {
                 if (BrowserAccount)
                 {
-                    var result = await ChangeUnusedPresetAsync(id, async (db, existing) =>
+                    var clock = HttpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+                    var result = await ChangeUnusedPresetAsync(id, async (db, actor, existing) =>
                     {
                         var ct = HttpContext.RequestAborted;
                         await db.Entry(existing).Collection(x => x.SentenceSplitExceptions).LoadAsync(ct);
-                        var preset = Preset(language);
+                        var preset = ToPreset(language);
                         existing.Name = preset.Name;
                         existing.Code = preset.Code;
                         existing.ShowRomanization = preset.ShowRomanization;
@@ -181,6 +186,7 @@ namespace LinguaReadApi.Controllers
                             existing.SentenceSplitExceptions.Add(splitException);
                         }
 
+                        AccountLifecycle.Audit(db, actor.Id, null, "update-preset", clock.GetUtcNow());
                         await db.SaveChangesAsync(ct);
                         return NoContent();
                     });
@@ -228,9 +234,11 @@ namespace LinguaReadApi.Controllers
             {
                 if (BrowserAccount)
                 {
-                    var browserResult = await ChangeUnusedPresetAsync(id, async (db, existing) =>
+                    var clock = HttpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+                    var browserResult = await ChangeUnusedPresetAsync(id, async (db, actor, existing) =>
                     {
                         db.Languages.Remove(existing);
+                        AccountLifecycle.Audit(db, actor.Id, null, "delete-preset", clock.GetUtcNow());
                         await db.SaveChangesAsync(HttpContext.RequestAborted);
                         return NoContent();
                     });
@@ -275,14 +283,16 @@ namespace LinguaReadApi.Controllers
             }
         }
 
-        private Task<IActionResult> ChangeUnusedPresetAsync(int id, Func<AppDbContext, Language, Task<IActionResult>> update)
+        private Task<IActionResult> ChangeUnusedPresetAsync(int id, Func<AppDbContext, User, Language, Task<IActionResult>> update)
         {
             var db = HttpContext.RequestServices.GetRequiredService<AppDbContext>();
             var accounts = HttpContext.RequestServices.GetRequiredService<AccountLifecycle>();
             var ct = HttpContext.RequestAborted;
             return AccountLifecycle.AtomicAsync<IActionResult>(db, async () =>
             {
-                await accounts.RecheckSessionAsync(HttpContext);
+                var (actor, access) = await accounts.RecheckSessionAsync(HttpContext);
+                if (access.Role != AccountAccess.Operator)
+                    throw AccountLifecycle.Failure(403, "capability_unavailable", "This action requires the installation operator.");
                 var existing = db.Database.IsNpgsql()
                     ? (await db.Languages.FromSqlInterpolated(
                         $"""SELECT * FROM "Languages" WHERE "LanguageId" = {id} FOR UPDATE""").ToListAsync(ct))
@@ -305,11 +315,11 @@ namespace LinguaReadApi.Controllers
                     await db.SrsDeckStudyEntries.AnyAsync(x => x.LanguageId == id, ct) ||
                     await db.SrsBulkOperations.AnyAsync(x => x.LanguageId == id, ct))
                     return Conflict(new { code = "preset_in_use" });
-                return await update(db, existing);
+                return await update(db, actor, existing);
             });
         }
 
-        private static Language Preset(Language source) => new()
+        internal static Language ToPreset(Language source) => new()
         {
             LanguageId = source.LanguageId,
             Name = source.Name,

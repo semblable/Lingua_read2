@@ -108,67 +108,13 @@ namespace LinguaReadApi.Services
                     while (_channel.Reader.TryRead(out _)) { }
                     using var scope = _serviceProvider.CreateScope();
                     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    var pending = db.Texts.Where(t => t.WordLinkingStatus == "processing" &&
-                        db.AccountAccess.Any(a => a.UserId == t.UserId && a.Enabled && a.Mode == runtime.Mode &&
-                            (a.Role != AccountAccess.Learner || db.AccountInstallations.Any(i => i.LearnerAccessEnabled))));
-                    var batch = await pending.OrderBy(t => t.TextId)
-                        .Select(t => new { t.UserId, t.TextId }).Take(32).ToListAsync(stop);
-                    if (batch.Count == 0)
+                    var processed = await ProcessPendingBatchAsync(db, _statsRecompute, _logger, runtime, stop);
+                    if (processed == 0)
                     {
                         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
                         timeout.CancelAfter(TimeSpan.FromSeconds(15));
                         try { await _channel.Reader.WaitToReadAsync(timeout.Token); }
                         catch (OperationCanceledException) when (!stop.IsCancellationRequested) { }
-                        continue;
-                    }
-                    foreach (var item in batch)
-                    {
-                        string? content = null;
-                        int language = 0;
-                        try
-                        {
-                            await LessonStudyActivity.AtomicAsync(db, item.UserId, async () =>
-                            {
-                                var text = await pending.SingleOrDefaultAsync(t => t.TextId == item.TextId &&
-                                    t.UserId == item.UserId, stop);
-                                if (text == null) return false;
-                                content = text.Content;
-                                language = text.LanguageId;
-                                await WordLinker.LinkAsync(db, item.TextId, content, language, item.UserId, stop);
-                                await pending.Where(t => t.TextId == item.TextId && t.UserId == item.UserId &&
-                                    t.LanguageId == language)
-                                    .ExecuteUpdateAsync(set => set.SetProperty(t => t.WordLinkingStatus, "completed"), stop);
-                                return true;
-                            });
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            _logger.LogError(ex, "Unable to link text {TextId}", item.TextId);
-                            if (content != null)
-                            {
-                                try
-                                {
-                                    await pending.Where(t => t.TextId == item.TextId && t.UserId == item.UserId &&
-                                        t.LanguageId == language)
-                                        .ExecuteUpdateAsync(set => set.SetProperty(t => t.WordLinkingStatus, "failed"), stop);
-                                }
-                                catch (Exception innerEx) when (innerEx is not OperationCanceledException)
-                                {
-                                    _logger.LogError(innerEx, "Failed to update WordLinkingStatus to 'failed' for TextId={TextId}", item.TextId);
-                                }
-                            }
-                        }
-                    }
-                    foreach (var owner in batch.Select(x => x.UserId).Distinct())
-                    {
-                        try
-                        {
-                            await _statsRecompute.RecomputeAllAsync(stop, owner);
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            _logger.LogError(ex, "Failed to recompute stats for owner {UserId}", owner);
-                        }
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -178,6 +124,113 @@ namespace LinguaReadApi.Services
                 }
             }
         }
+
+        internal static async Task<int> ProcessPendingBatchAsync(AppDbContext db, StatsRecomputeService statsRecompute,
+            ILogger logger, AccountRuntime runtime, CancellationToken stop)
+        {
+            var pending = db.Texts.Where(t => t.WordLinkingStatus == "processing" &&
+                db.AccountAccess.Any(a => a.UserId == t.UserId && a.Enabled && a.Mode == runtime.Mode &&
+                    (a.Role != AccountAccess.Learner || db.AccountInstallations.Any(i => i.LearnerAccessEnabled))));
+            var activeUsers = await pending
+                .GroupBy(t => t.UserId)
+                .Select(g => new { UserId = g.Key, FirstTextId = g.Min(t => t.TextId) })
+                .OrderBy(x => x.FirstTextId)
+                .Select(x => x.UserId)
+                .Take(32)
+                .ToListAsync(stop);
+            if (activeUsers.Count == 0) return 0;
+
+            var perUserCap = Math.Max(1, 32 - activeUsers.Count + 1);
+            var queues = new List<Queue<int>>(activeUsers.Count);
+            var ownerByQueue = new List<Guid>(activeUsers.Count);
+            foreach (var userId in activeUsers)
+            {
+                var textIds = await pending
+                    .Where(t => t.UserId == userId)
+                    .OrderBy(t => t.TextId)
+                    .Select(t => t.TextId)
+                    .Take(perUserCap)
+                    .ToListAsync(stop);
+                if (textIds.Count == 0) continue;
+                ownerByQueue.Add(userId);
+                queues.Add(new Queue<int>(textIds));
+            }
+            var batch = new List<(Guid UserId, int TextId)>(32);
+            while (batch.Count < 32)
+            {
+                var addedAny = false;
+                for (var i = 0; i < queues.Count && batch.Count < 32; i++)
+                {
+                    if (queues[i].Count == 0) continue;
+                    batch.Add((ownerByQueue[i], queues[i].Dequeue()));
+                    addedAny = true;
+                }
+                if (!addedAny) break;
+            }
+
+            foreach (var item in batch)
+            {
+                string? content = null;
+                int language = 0;
+                try
+                {
+                    await LessonStudyActivity.AtomicAsync(db, item.UserId, async () =>
+                    {
+                        var text = await pending.SingleOrDefaultAsync(t => t.TextId == item.TextId &&
+                            t.UserId == item.UserId, stop);
+                        if (text == null) return false;
+                        content = text.Content;
+                        language = text.LanguageId;
+                        await WordLinker.LinkAsync(db, item.TextId, content, language, item.UserId, stop);
+                        var updated = await pending.Where(t => t.TextId == item.TextId && t.UserId == item.UserId &&
+                            t.LanguageId == language && t.Content == content)
+                            .ExecuteUpdateAsync(set => set.SetProperty(t => t.WordLinkingStatus, "completed"), stop);
+                        if (updated != 1) throw new StaleWordLinkException();
+                        return true;
+                    });
+                }
+                catch (StaleWordLinkException)
+                {
+                    logger.LogInformation("Skipped stale or paused word-linking batch item for TextId={TextId}", item.TextId);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Unable to link text {TextId}", item.TextId);
+                    if (content != null)
+                    {
+                        try
+                        {
+                            await LessonStudyActivity.AtomicAsync(db, item.UserId, async () =>
+                            {
+                                await pending.Where(t => t.TextId == item.TextId && t.UserId == item.UserId &&
+                                    t.LanguageId == language && t.Content == content &&
+                                    t.WordLinkingStatus == "processing")
+                                    .ExecuteUpdateAsync(set => set.SetProperty(t => t.WordLinkingStatus, "failed"), stop);
+                                return true;
+                            });
+                        }
+                        catch (Exception innerEx) when (innerEx is not OperationCanceledException)
+                        {
+                            logger.LogError(innerEx, "Failed to update WordLinkingStatus to 'failed' for TextId={TextId}", item.TextId);
+                        }
+                    }
+                }
+            }
+            foreach (var owner in batch.Select(x => x.UserId).Distinct())
+            {
+                try
+                {
+                    await statsRecompute.RecomputeAllAsync(stop, owner);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Failed to recompute stats for owner {UserId}", owner);
+                }
+            }
+            return batch.Count;
+        }
+
+        private sealed class StaleWordLinkException : Exception { }
 
         private static Task LinkWordsToText(AppDbContext context, WordLinkingRequest request)
         {

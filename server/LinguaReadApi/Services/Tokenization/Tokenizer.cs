@@ -503,6 +503,12 @@ namespace LinguaReadApi.Services.Tokenization
         public static bool RequiresLookupFallback(string? code) =>
             BaseLanguageCode(code) is "he" or "ar" or "fr" or "it" or "ca" or "ro" or "nl";
 
+        public static bool NeedsNormalizedDatabaseMatch(Language language) =>
+            RequiresNormalizedVocabularyLookup(language.Code) ||
+            RequiresLookupFallback(language.Code) ||
+            BaseLanguageCode(language.Code) is "ru" or "uk" or "lt" or "ur" ||
+            !string.IsNullOrWhiteSpace(language.CharacterSubstitutions);
+
         private static string UnifyArabicLetters(string text, string code) =>
             code == "fa"
                 ? text.Replace('ي', 'ی').Replace('ك', 'ک')

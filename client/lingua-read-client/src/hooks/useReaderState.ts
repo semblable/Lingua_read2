@@ -1,5 +1,6 @@
 import { ensureChineseSegmentation } from '../utils/chineseDictionary';
 import { ensureThaiSegmentation } from '../utils/thaiDictionary';
+import { isMultiUser } from '../utils/accountSession';
 import { useEffect, useRef, useState } from 'react';
 import {
   getText,
@@ -238,7 +239,7 @@ export const useReaderState = ({
         setWords(data.words || []);
         if (data.wordLinkingStatus === 'processing') startWordLinkingPoll();
         let srtPromise: Promise<unknown> | null = null;
-        if (data.isAudioLesson && data.audioFilePath) {
+        if (!isMultiUser() && data.isAudioLesson && data.audioFilePath) {
           if (!isAudioLessonRef.current) setIsAudioLesson(true);
 
           const newAudioSrc = `/${data.audioFilePath}`;

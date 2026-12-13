@@ -88,6 +88,8 @@ internal static class InstallationStartup
             if (marker.Mode == AccountMode.Legacy && !hasOwner &&
                 (marker.Ready || host.Ready || observed.Users.Count != 0))
                 throw Mismatch("The legacy installation must contain exactly the existing seeded owner.");
+            if (marker.Mode != AccountMode.Legacy && !marker.Ready && observed.Users.Count != 0)
+                throw Mismatch("Pending installation contains unexpected user rows.");
             if (host.Ready && !marker.Ready)
                 throw Mismatch("The host record is ready but the database marker requires recovery.");
             return new(marker.Id, marker.Mode, !marker.Ready);
@@ -145,7 +147,8 @@ internal static class InstallationStartup
             if (decision.Mode == AccountMode.Legacy && observed.Marker == null &&
                 observed.Tables.Contains("Tags") && observed.Users.SequenceEqual([LocalMode.OwnerId]))
                 await CheckLegacyTagsAsync(sql, cancellationToken);
-            if (observed.Marker is { Ready: true } ready)
+            if (observed.Marker is { Ready: true } ready &&
+                observed.History.Count > 0 && observed.History[^1] == knownHistory[^1])
                 await VerifyReadyAsync(db, ready, cancellationToken);
 
             var key = ResolveSigningKey(configuration, host, decision.Mode);
@@ -184,6 +187,9 @@ internal static class InstallationStartup
                 // existing single-owner install.
                 DbInitializer.Initialize(services);
             }
+            if (observed.Marker is { Ready: true } upgradedReady &&
+                (observed.History.Count == 0 || observed.History[^1] != knownHistory[^1]))
+                await VerifyReadyAsync(db, upgradedReady, cancellationToken);
             if (!host.Ready) WriteRecord(recordPath, host with { Ready = true });
         }, cancellationToken);
     }
@@ -194,8 +200,8 @@ internal static class InstallationStartup
     {
         await using var check = new NpgsqlCommand("""
             SELECT EXISTS (
-                SELECT 1 FROM "Tags" GROUP BY lower(btrim("Name"))
-                HAVING count(*) > 1 OR length(lower(btrim("Name"))) NOT BETWEEN 1 AND 50
+                SELECT 1 FROM "Tags" GROUP BY lower(regexp_replace("Name", '^[[:space:]]+|[[:space:]]+$', '', 'g'))
+                HAVING count(*) > 1 OR length(lower(regexp_replace("Name", '^[[:space:]]+|[[:space:]]+$', '', 'g'))) NOT BETWEEN 1 AND 50
             )
             """, connection);
         if (await check.ExecuteScalarAsync(ct) is true)
@@ -222,11 +228,11 @@ internal static class InstallationStartup
             .ToHashSet(StringComparer.Ordinal);
         all.Add(HistoryTable);
         var applied = observed.History[^1];
-        if (applied == LegacyBaseline)
+        if (string.CompareOrdinal(applied, LegacyBaseline) <= 0)
         {
             all.RemoveWhere(x => x.StartsWith("Account", StringComparison.Ordinal) || x == "TermsImportReceipts");
         }
-        else if (applied != knownHistory[^1])
+        if (applied != LegacyBaseline && applied != knownHistory[^1])
         {
             // Earlier supported releases legitimately have a subset of the
             // current tables. EF still requires their exact history prefix.

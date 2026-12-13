@@ -43,6 +43,7 @@ export function OperatorPanel() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Account update failed.');
+      await refresh().catch(() => undefined);
     } finally { setBusy(false); }
   }
 

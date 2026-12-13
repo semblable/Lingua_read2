@@ -1,4 +1,4 @@
-import { accountHeaders, checkSessionResponse, isMultiUser } from '../utils/accountSession';
+import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } from '../utils/accountSession';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useContext, useId } from 'react';
 import { Container, Card, Spinner, Alert, Button, Modal, Row, Col, Badge, ProgressBar, OverlayTrigger, Tooltip } from 'react-bootstrap';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -773,14 +773,16 @@ const TextDisplay = () => {
     }
     externalSignal?.addEventListener('abort', abort, { once: true });
     const stopSession = subscribeOfflineEvent('session-ended', abort);
+    const scopedAbort = withAccountAbort(controller.signal);
+    const requestSignal = scopedAbort.signal ?? controller.signal;
     const isStillActive = () =>
-      shouldApply() && offlineSessionRevision() === session && !controller.signal.aborted;
+      shouldApply() && offlineSessionRevision() === session && !requestSignal.aborted;
     const readOwner = wordStatusReconciliationRef.current;
     const readVersion = readOwner.version();
     const request = (path: string, extraHeaders?: Record<string, string>) => fetch(API_URL + path, {
       credentials: 'include',
       headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...extraHeaders, ...accountHeaders() },
-      signal: controller.signal
+      signal: requestSignal
     });
     let unauthorized = false;
     let loadedSuccessfully = false;
@@ -794,7 +796,7 @@ const TextDisplay = () => {
         try {
           response = await request(`/texts/${chapter.textId}/reader-vocabulary${revision}`);
         } catch {
-          if (controller.signal.aborted) return;
+          if (requestSignal.aborted) return;
           /* The legacy URL may still be cached when this request cannot reach the server. */
         }
         if (response && (response.status === 401 || response.status === 409)) {
@@ -869,10 +871,11 @@ const TextDisplay = () => {
       });
       loadedSuccessfully = true;
     } catch (error) {
-      if (!controller.signal.aborted && isStillActive()) {
+      if (!requestSignal.aborted && isStillActive()) {
         console.error('Error fetching reader vocabulary:', error);
       }
     } finally {
+      scopedAbort.release();
       externalSignal?.removeEventListener('abort', abort);
       stopSession();
       if (!unauthorized && isStillActive()) {

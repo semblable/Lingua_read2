@@ -31,7 +31,12 @@ case "$1" in
       *) echo "unscoped docker ps: $*" >&2; exit 1 ;;
     esac
     ;;
-  inspect) echo "${STUB_INSPECT:-/lingua-read-api-1|running|healthy|false}" ;;
+  inspect)
+    case "$*" in
+      *com.docker.compose.project*) echo "${STUB_PROJECT_LABEL:-}" ;;
+      *) echo "${STUB_INSPECT:-/lingua-read-api-1|running|healthy|false}" ;;
+    esac
+    ;;
   logs) echo "info: started"; echo "fail: something broke" ;;
 esac
 EOF
@@ -121,6 +126,31 @@ check "the volume keeps prod-refresh/"                 exists "$B/prod-refresh/p
 check "the volume holds nothing over 7 days old"       none_found "$B/db" "$B/logs" "$B/errors" -type f -mtime +7
 check "the volume has no empty folders left"           none_found "$B/db" "$B/logs" "$B/errors" -mindepth 1 -type d -empty
 check "a clean run sends no failure webhook"           [ ! -s /tmp/webhook.log ]
+check "/tmp/rclone.conf is removed after backup"       [ ! -e /tmp/rclone.conf ]
+dump_file=$(find "$B/db/$month" -name 'db-*.backup' | head -n 1)
+check "db dump has strict 0600 permissions"            [ -n "$dump_file" ] && [ "$(stat -c '%a' "$dump_file")" = "600" ]
+
+# Dynamic Compose project label discovery overrides the default lingua-read filter when set.
+cat > /stubs/docker <<'EOF'
+#!/bin/sh
+case "$1" in
+  inspect) echo "${STUB_PROJECT_LABEL:-}" ;;
+  ps)
+    case "$*" in
+      *label=com.docker.compose.project=custom-stack*) echo custom-stack-api-1 ;;
+      *) echo "unexpected project filter: $*" >&2; exit 1 ;;
+    esac
+    ;;
+  logs) echo "info: ok" ;;
+esac
+EOF
+chmod +x /stubs/docker
+set +e
+STUB_PROJECT_LABEL=custom-stack BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-custom-proj.log 2>&1
+custom_proj_status=$?
+set -e
+check "backup.sh uses dynamic Compose project label when available" [ "$custom_proj_status" -eq 0 ]
+check "custom project logs were collected"                          found "$B/logs/$month" -name 'custom-stack-api-1-*.log'
 
 # A broken Docker socket (e.g. dockerd restarted under live-restore) must not prevent
 # the database dump and media from reaching Drive, and should notify the webhook.
@@ -139,9 +169,13 @@ check "backup.sh still exits 0 when docker ps fails"   [ "$no_docker_status" -eq
 check "dump still uploads when docker ps fails"        found "$DRIVE/db/$month" -name 'db-*.backup'
 check "webhook warns when docker ps fails"             grep -qF 'docker ps failed' /tmp/webhook.log
 
-# A fatal error (e.g. pg_dump failure) must exit non-zero and ping the failure webhook.
+# A fatal error (e.g. pg_dump failure) must exit non-zero, remove partial dump + rclone creds, and ping the failure webhook.
 cat > /stubs/pg_dump <<'EOF'
 #!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = -f ]; then echo partial > "$2"; exit 1; fi
+  shift
+done
 exit 1
 EOF
 : > /tmp/webhook.log
@@ -150,6 +184,8 @@ BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u PO
 fail_status=$?
 set -e
 check "backup.sh exits non-zero when pg_dump fails"    [ "$fail_status" -ne 0 ]
+check "partial dump file is cleaned up on failure"     none_found "$B/db" -name '*.partial'
+check "/tmp/rclone.conf is absent after failure"       [ ! -e /tmp/rclone.conf ]
 check "webhook alerts when backup.sh fails"            grep -qF 'FAILED (exit' /tmp/webhook.log
 
 # --- notify.sh ------------------------------------------------------------------
@@ -171,7 +207,12 @@ cat > /stubs/docker <<'EOF'
 [ -z "$STUB_DOCKER_DOWN" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
 case "$1" in
   ps)      echo abc123 ;;
-  inspect) echo "${STUB_INSPECT:-abc123|/lingua-read-api-1|running|healthy|false|0|0}" ;;
+  inspect)
+    case "$*" in
+      *com.docker.compose.project*) echo "${STUB_PROJECT_LABEL:-}" ;;
+      *) echo "${STUB_INSPECT:-abc123|/lingua-read-api-1|running|healthy|false|0|0}" ;;
+    esac
+    ;;
   events)  [ -z "$STUB_EVENTS" ] || printf '%s\n' "$STUB_EVENTS" ;;
 esac
 EOF

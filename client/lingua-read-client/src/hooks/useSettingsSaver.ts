@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { accountSession, isMultiUser } from '../utils/accountSession';
 import { updateUserSettings } from '../utils/api';
 import type { UpdateUserSettingsInput } from '../utils/api/settings';
 import type { Settings, SettingKey } from '../contexts/SettingsContext';
@@ -19,6 +20,7 @@ export const SETTINGS_SAVE_DELAY_MS = 400;
  */
 export function useSettingsSaver(updateSetting: UpdateSetting): (patch: Partial<Settings>) => void {
   const pendingRef = useRef<Partial<Settings>>({});
+  const sessionRef = useRef<{ multiUser: boolean; context: string | null } | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runningRef = useRef(false);
   const keepaliveRef = useRef(false);
@@ -35,12 +37,23 @@ export function useSettingsSaver(updateSetting: UpdateSetting): (patch: Partial<
     runningRef.current = true;
     try {
       while (Object.keys(pendingRef.current).length > 0) {
+        const expected = sessionRef.current;
+        if (expected && (expected.multiUser !== isMultiUser() || (accountSession()?.sessionContext ?? null) !== expected.context)) {
+          pendingRef.current = {};
+          sessionRef.current = null;
+          return;
+        }
         const patch = pendingRef.current;
         pendingRef.current = {};
         try {
           await updateUserSettings(patch as UpdateUserSettingsInput, { keepalive: keepaliveRef.current });
         } catch (err) {
           console.error('[Save Settings] Failed to save settings via API:', err);
+          if (expected && (expected.multiUser !== isMultiUser() || (accountSession()?.sessionContext ?? null) !== expected.context)) {
+            pendingRef.current = {};
+            sessionRef.current = null;
+            return;
+          }
           // Keep it for the next attempt, under anything changed since.
           const hasNewerChanges = Object.keys(pendingRef.current).length > 0;
           pendingRef.current = { ...patch, ...pendingRef.current };
@@ -57,8 +70,9 @@ export function useSettingsSaver(updateSetting: UpdateSetting): (patch: Partial<
   }, []);
 
   const saveSettings = useCallback((patch: Partial<Settings>) => {
-    const apply = <K extends SettingKey>(key: K, value: Settings[K]) => updateSetting(key, value);
+    const apply = <K extends SettingKey>(key: K, value: Settings[typeof key]) => updateSetting(key, value);
     (Object.keys(patch) as SettingKey[]).forEach((key) => apply(key, patch[key] as Settings[typeof key]));
+    sessionRef.current = { multiUser: isMultiUser(), context: accountSession()?.sessionContext ?? null };
     pendingRef.current = { ...pendingRef.current, ...patch };
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => { void flush(); }, SETTINGS_SAVE_DELAY_MS);

@@ -70,6 +70,7 @@ namespace LinguaReadApi.Services.Srs
         /// </summary>
         public static SrsCardReview? ApplyStatusRules(Word word, SrsCardReview? card, bool hasSentence, UserSettings? settings)
         {
+            if (card?.IsRemoved == true) return null;
             switch (word.Status)
             {
                 case StatusIgnored:

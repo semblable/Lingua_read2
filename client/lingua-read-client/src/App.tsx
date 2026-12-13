@@ -173,7 +173,7 @@ function App() {
     const handleStorage = (event: StorageEvent) => {
       if (event.key === modeKey && isAccountMode(event.newValue)) {
         lockOfflineSession();
-        void checkAuth();
+        window.location.replace('/');
         return;
       }
       if (event.key === SIGNED_OUT_KEY && event.newValue === '1') {

@@ -43,6 +43,7 @@ public sealed class AccountRuntime
         if (!IsNewMode) return;
 
         if (configuration.GetValue<bool>("Auth:LocalMode") || configuration.GetValue<bool>("Auth:LocalProxy") ||
+            configuration.GetValue<bool>("LINGUAREAD_LOCAL_MODE") ||
             new[] { "Auth:InitialPassword", "Auth:SetupToken", "Auth:RecoveryToken", "Admin:AllowedUserIds",
                 "LINGUAREAD_PASSWORD", "LINGUAREAD_SETUP_TOKEN", "LINGUAREAD_RECOVERY_TOKEN" }
                 .Any(key => AccountMode.Read(configuration, key) != null))

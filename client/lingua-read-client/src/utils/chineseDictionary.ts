@@ -1,4 +1,4 @@
-import { accountHeaders, checkSessionResponse } from './accountSession';
+import { accountAbortSignal, accountHeaders, checkSessionResponse } from './accountSession';
 import { API_URL } from './api/client';
 import { CHINESE_DICTIONARY_SHA256 } from './chineseSegmenter';
 import { initializeChineseSegmentation } from './chineseRuntime';
@@ -29,7 +29,7 @@ export const ensureChineseSegmentation = (): Promise<void> => {
       try { initializeChineseSegmentation(await validatedText(cached)); return; }
       catch { try { await cache?.delete(url); } catch { cache = null; } }
     }
-    const response = await fetch(url, { credentials: 'include', headers: accountHeaders() });
+    const response = await fetch(url, { credentials: 'include', headers: accountHeaders(), signal: accountAbortSignal() });
     if (!response.ok) {
       const body = response.status === 409 && typeof response.json === 'function'
         ? await (typeof response.clone === 'function' ? response.clone() : response).json().catch(() => undefined)

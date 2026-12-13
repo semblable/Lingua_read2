@@ -20,28 +20,33 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
   return result as T;
 }
 
+let unconfirmedContext: string | null = null;
+
 export async function signOutAccount(retry = false) {
   let context: string | null | undefined;
   try {
-    context = retry ? localStorage.getItem(lockedContext) : accountSession()?.sessionContext;
+    context = retry ? (unconfirmedContext ?? localStorage.getItem(lockedContext)) : accountSession()?.sessionContext;
   } catch {
-    context = retry ? null : accountSession()?.sessionContext;
+    context = retry ? unconfirmedContext : accountSession()?.sessionContext;
   }
   if (!context) return;
-  try { localStorage.setItem(lockedContext, context); } catch { /* continue logout */ }
+  unconfirmedContext = context;
+  try { localStorage.setItem(lockedContext, context); } catch { /* keep in-memory fallback */ }
   invalidateAccount();
-  try { announceChange(); } catch { /* continue logout */ }
+  announceChange();
   try {
     const response = await fetch(API_URL + '/auth/logout', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { ...protocol, 'X-LinguaRead-Context': context, 'X-Requested-With': 'XMLHttpRequest' }
     });
     if (response.ok || response.status === 401 || response.status === 409) {
+      unconfirmedContext = null;
       try {
         if (localStorage.getItem(lockedContext) === context) localStorage.removeItem(lockedContext);
       } catch { /* continue logout */ }
+      window.location.replace('/');
+      return;
     }
-  } catch { /* keep lockedContext for retry after reload */ } finally {
-    window.location.replace('/');
-  }
+  } catch { /* keep lockedContext and unconfirmedContext for retry */ }
+  window.dispatchEvent(new Event('linguaread:logout-unconfirmed'));
 }

@@ -44,18 +44,25 @@ namespace LinguaReadApi.Controllers
         };
 
         private readonly StatsRecomputeService _statsRecompute;
+        private readonly IWebHostEnvironment? _env;
 
-        public TextsController(AppDbContext context, ILogger<TextsController> logger, IUserActivityService userActivityService, WordLinkingChannel wordLinkingChannel, StatsRecomputeService statsRecompute) // Inject services
+        public TextsController(AppDbContext context, ILogger<TextsController> logger, IUserActivityService userActivityService, WordLinkingChannel wordLinkingChannel, StatsRecomputeService statsRecompute, IWebHostEnvironment? env = null) // Inject services
         {
             _context = context;
             _logger = logger;
             _userActivityService = userActivityService; // Assign service
             _wordLinkingChannel = wordLinkingChannel;
             _statsRecompute = statsRecompute;
+            _env = env;
         }
 
         /// <summary>Where uploaded media lives; tests point it at a temp directory. Null is the app's wwwroot.</summary>
         internal string? WebRoot { get; init; }
+        private string EffectiveWebRoot => WebRoot ?? (!string.IsNullOrEmpty(_env?.WebRootPath)
+            ? _env.WebRootPath
+            : _env != null
+                ? Path.Combine(_env.ContentRootPath, "wwwroot")
+                : Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"));
 
         // GET: api/texts
         [HttpGet]
@@ -845,7 +852,7 @@ namespace LinguaReadApi.Controllers
             {
                 // --- 1. Save Audio File ---
                 var audioFileName = $"{Guid.NewGuid()}_{UploadFileName.Get(createAudioLessonDto.AudioFile.FileName)}";
-                var userAudioDir = Path.Combine(WebRoot ?? "wwwroot", "audio_lessons", userId.ToString()); // Consider configuration for base path
+                var userAudioDir = Path.Combine(EffectiveWebRoot, "audio_lessons", userId.ToString()); // Consider configuration for base path
                 Directory.CreateDirectory(userAudioDir); // Ensure directory exists
                 var fullAudioPath = Path.Combine(userAudioDir, audioFileName);
 
@@ -923,7 +930,7 @@ namespace LinguaReadApi.Controllers
         }
 
         private void TryDeleteAudioFile(string? relativeAudioPath)
-            => BookAssetStorage.DeleteAudioLessonFile(relativeAudioPath, _logger, WebRoot);
+            => BookAssetStorage.DeleteAudioLessonFile(relativeAudioPath, _logger, EffectiveWebRoot);
 
         internal static string ParseSrt(string srtContent)
             => string.Join("\n", ParseSrtCues(srtContent).SelectMany(cue => cue));
@@ -1043,7 +1050,7 @@ namespace LinguaReadApi.Controllers
                     {
                         // --- 1. Save Audio File ---
                         var audioFileName = $"{Guid.NewGuid()}_{UploadFileName.Get(mp3Info.File.FileName)}";
-                        var userAudioDir = Path.Combine(WebRoot ?? "wwwroot", "audio_lessons", userId.ToString());
+                        var userAudioDir = Path.Combine(EffectiveWebRoot, "audio_lessons", userId.ToString());
                         Directory.CreateDirectory(userAudioDir);
                         var fullAudioPath = Path.Combine(userAudioDir, audioFileName);
 
@@ -1365,6 +1372,10 @@ namespace LinguaReadApi.Controllers
             // profile: changing language must never silently reinterpret its spans.
             if (languageChanged)
             {
+                 if (text.BookId.HasValue)
+                 {
+                     return BadRequest("A book chapter must keep its book's language.");
+                 }
                  var language = await _context.Languages.FindAsync(updateTextDto.LanguageId!.Value);
                  if (language == null)
                  {
@@ -1386,6 +1397,10 @@ namespace LinguaReadApi.Controllers
                 {
                     var current = await _context.Texts.FirstOrDefaultAsync(t => t.TextId == id && t.UserId == userId);
                     if (current == null) return NotFound();
+                    if (updateTextDto.LanguageId.HasValue && updateTextDto.LanguageId.Value != current.LanguageId && current.BookId.HasValue)
+                    {
+                        return BadRequest("A book chapter must keep its book's language.");
+                    }
                     if (!current.IsAudioLesson)
                     {
                         // Even a lesson with no server progress can have reads queued offline.
@@ -1474,7 +1489,7 @@ namespace LinguaReadApi.Controllers
             }
 
             // A news article's lead photo; best-effort, after the commit.
-            BookAssetStorage.DeleteNewsImages(userId, [id], _logger, WebRoot);
+            BookAssetStorage.DeleteNewsImages(userId, [id], _logger, EffectiveWebRoot);
 
             return NoContent(); // Standard response for successful DELETE
         }

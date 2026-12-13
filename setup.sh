@@ -51,5 +51,5 @@ fi
 
 echo ""
 echo "=== Setup complete! ==="
-echo "Run 'docker compose up -d' to start everything including the backup service."
-echo "Test a manual backup: docker compose run --rm backup /backup.sh"
+echo "Run 'docker compose -f docker-compose.yml --profile backup up -d' to start everything including the backup service."
+echo "Test a manual backup: docker compose -f docker-compose.yml --profile backup run --rm backup /backup.sh"

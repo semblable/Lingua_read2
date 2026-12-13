@@ -158,7 +158,8 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
                 await Reject(context, StatusCodes.Status403Forbidden, "capability_unavailable");
                 return;
             }
-            if (access == AccountEndpointAccess.Study && request.Headers[AccountSessions.ActivityHeader] == "1" &&
+            if (access is AccountEndpointAccess.Study or AccountEndpointAccess.Operator or AccountEndpointAccess.ProfileOwner &&
+                request.Headers[AccountSessions.ActivityHeader] == "1" &&
                 !request.Path.StartsWithSegments("/api/internal") &&
                 !await sessions.TouchAsync(verified!, context.RequestAborted))
             {

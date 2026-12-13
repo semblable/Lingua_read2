@@ -772,8 +772,11 @@ static async Task<bool> CallerOwnsProtectedContentAsync(HttpContext context)
     // Defense-in-depth: verify the resolved candidate path stays strictly inside wwwroot/{prefix}/{ownerSegment}/.
     try
     {
-        var contentRoot = context.RequestServices.GetRequiredService<IWebHostEnvironment>().ContentRootPath;
-        var prefixRoot = Path.GetFullPath(Path.Combine(contentRoot, "wwwroot", matchedPrefix));
+        var hostEnv = context.RequestServices.GetRequiredService<IWebHostEnvironment>();
+        var webRoot = !string.IsNullOrEmpty(hostEnv.WebRootPath)
+            ? hostEnv.WebRootPath
+            : Path.Combine(hostEnv.ContentRootPath, "wwwroot");
+        var prefixRoot = Path.GetFullPath(Path.Combine(webRoot, matchedPrefix));
         var prefixRootWithSep = EnsureTrailingSeparator(prefixRoot);
         var ownerRoot = Path.GetFullPath(Path.Combine(prefixRoot, ownerSegment));
         var ownerRootWithSep = EnsureTrailingSeparator(ownerRoot);
@@ -802,10 +805,22 @@ static async Task<bool> CallerOwnsProtectedContentAsync(HttpContext context)
     if (matchedPrefix == "epub_assets" &&
         context.RequestServices.GetRequiredService<AccountRuntime>().IsNewMode)
     {
-        if (segments.Length < 3 || !int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out bookId))
+        if (segments.Length != 3 ||
+            segments[2].EndsWith(".svg", StringComparison.OrdinalIgnoreCase) ||
+            !int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out bookId))
             return false;
         var db = context.RequestServices.GetRequiredService<AppDbContext>();
-        return await db.Books.AnyAsync(b => b.BookId == bookId && b.UserId == userId);
+        var book = await db.Books.AsNoTracking()
+            .Where(b => b.BookId == bookId && b.UserId == userId)
+            .Select(b => new { b.CoverImagePath })
+            .SingleOrDefaultAsync();
+        if (book == null) return false;
+        var expectedRelative = $"epub_assets/{segments[0]}/{bookId}/{segments[2]}";
+        if (string.Equals(book.CoverImagePath?.TrimStart('/'), expectedRelative, StringComparison.Ordinal))
+            return true;
+        return await db.Texts.AsNoTracking()
+            .Where(t => t.BookId == bookId && t.UserId == userId && t.StructuredContent != null)
+            .AnyAsync(t => t.StructuredContent!.Contains(expectedRelative));
     }
 
     return true;
@@ -859,7 +874,10 @@ app.Use(async (context, next) =>
 // trims the leading slashes and would serve it without authentication.
 foreach (var prefix in protectedStaticPrefixes)
 {
-    var directory = Path.Combine(builder.Environment.ContentRootPath, "wwwroot", prefix.TrimStart('/'));
+    var webRoot = !string.IsNullOrEmpty(builder.Environment.WebRootPath)
+        ? builder.Environment.WebRootPath
+        : Path.Combine(builder.Environment.ContentRootPath, "wwwroot");
+    var directory = Path.Combine(webRoot, prefix.TrimStart('/'));
     Directory.CreateDirectory(directory); // PhysicalFileProvider requires the root to exist
     app.UseStaticFiles(new StaticFileOptions
     {
@@ -904,7 +922,19 @@ app.MapControllers();
 var uploadAuthorization = app.MapGroup("/api/internal/upload")
     .ExcludeFromDescription()
     .RequireAuthorization();
-uploadAuthorization.MapPost("/session", () => Results.NoContent());
+uploadAuthorization.MapPost("/session", async (HttpContext context, AccountRuntime runtime) =>
+{
+    if (runtime.IsNewMode &&
+        context.Request.Headers.TryGetValue("X-Upload-Content-Length", out var rawLength) &&
+        !string.IsNullOrWhiteSpace(rawLength) &&
+        (!long.TryParse(rawLength.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var length) ||
+         length > 33L * 1024 * 1024))
+    {
+        await AccountEndpointGate.Reject(context, StatusCodes.Status403Forbidden, "upload_limit_exceeded");
+        return Results.Empty;
+    }
+    return Results.NoContent();
+});
 uploadAuthorization.MapPost("/audio", () => Results.NoContent());
 uploadAuthorization.MapPost("/admin", () => Results.NoContent())
     .RequireAuthorization(AdminOnlyRequirement.PolicyName);

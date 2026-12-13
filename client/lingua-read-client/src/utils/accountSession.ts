@@ -16,12 +16,16 @@ export type AccountStatus = {
 
 export const protocol = { 'X-LinguaRead-Protocol': '1' };
 export const sessionEvent = 'linguaReadSessionChanged';
+export const credentialsChangedEvent = 'linguaReadCredentialsChanged';
 export const lockedContext = 'linguaReadUnconfirmedLogout';
 export const modeKey = 'linguaReadAccountMode';
+const accountChannelName = 'lingua-read:account-events';
+const activityWindowMs = 15_000;
 let status: AccountStatus | undefined;
 let closed = false;
-let activity = false;
+let lastActivityAt = 0;
 let requests: AbortController | undefined;
+let channel: BroadcastChannel | null | undefined;
 export const accountSession = () => status;
 export const isMultiUser = () => status !== undefined;
 export const isAccountMode = (mode: string | null): mode is AccountMode => mode === 'shared-local' || mode === 'online';
@@ -31,7 +35,7 @@ export function legacyOfflineRetired(): boolean {
   catch { return false; } // Legacy installations can still study online with storage disabled.
 }
 export const can = (name: string) => status?.capabilities?.includes(name) === true;
-export const noteActivity = () => { activity = true; };
+export const noteActivity = () => { lastActivityAt = Date.now(); };
 
 export function bindAccount(next: AccountStatus) {
   if (closed || (status && status.sessionContext !== next.sessionContext)) {
@@ -69,8 +73,36 @@ export function withAccountAbort(caller?: AbortSignal | null) {
   } };
 }
 
+function getAccountChannel(): BroadcastChannel | null {
+  if (channel !== undefined) return channel;
+  try {
+    channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(accountChannelName) : null;
+  } catch {
+    channel = null;
+  }
+  return channel;
+}
+
 export function announceChange() {
-  localStorage.setItem(sessionEvent, crypto.randomUUID());
+  try { localStorage.setItem(sessionEvent, crypto.randomUUID()); } catch { /* fallback to BroadcastChannel */ }
+  try { getAccountChannel()?.postMessage({ type: 'session-changed' }); } catch { /* ignore */ }
+}
+
+export function announceCredentialsChanged() {
+  try { localStorage.setItem(credentialsChangedEvent, crypto.randomUUID()); } catch { /* fallback to BroadcastChannel */ }
+  try { getAccountChannel()?.postMessage({ type: 'credentials-changed' }); } catch { /* ignore */ }
+}
+
+export function subscribeAccountEvents(onEvent: (type: 'session-changed' | 'credentials-changed') => void): () => void {
+  const ch = getAccountChannel();
+  if (!ch) return () => {};
+  const handler = (event: MessageEvent<{ type?: unknown }>) => {
+    if (event.data?.type === 'session-changed' || event.data?.type === 'credentials-changed') {
+      onEvent(event.data.type);
+    }
+  };
+  ch.addEventListener('message', handler);
+  return () => ch.removeEventListener('message', handler);
 }
 
 export function accountHeaders(foreground = false): Record<string, string> {
@@ -78,9 +110,9 @@ export function accountHeaders(foreground = false): Record<string, string> {
   if (closed) throw new Error('Session ended. Changes were not sent.');
   const headers: Record<string, string> = { ...protocol };
   if (status.sessionContext) headers['X-LinguaRead-Context'] = status.sessionContext;
-  if (activity && foreground && !document.hidden) {
+  if (foreground && !document.hidden && lastActivityAt > 0 && Date.now() - lastActivityAt <= activityWindowMs) {
     headers['X-LinguaRead-Activity'] = '1';
-    activity = false;
+    lastActivityAt = 0;
   }
   return headers;
 }

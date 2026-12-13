@@ -49,6 +49,29 @@ export function offlineAccountFromStatus(status: AuthStatus): void {
 let authRevision = 0;
 let statusRequest: Promise<void> | null = null;
 let logoutRequest: Promise<void> | null = null;
+let legacyBooted = false;
+
+export function resetInMemoryStudyStores(): void {
+  useLibraryStore.setState({
+    contentsFolderId: undefined,
+    currentFolder: null,
+    breadcrumbs: [],
+    folders: [],
+    books: [],
+    texts: [],
+    allFolders: [],
+    loading: false,
+    error: null,
+    selectedItems: [],
+    lastClickedItem: null
+  });
+  useCurrentTextStore.setState({ text: null, loading: false, error: null });
+  useWordModalStore.setState({ isOpen: false, word: null, translation: '' });
+}
+
+export function resetLegacyBootForTests(): void {
+  legacyBooted = false;
+}
 
 export function beginInPlaceSignIn(): number {
   statusRequest = null;
@@ -100,6 +123,14 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
             if (data.account.sessionContext !== accountSession()?.sessionContext) invalidateAccount();
             return;
           }
+          if (legacyBooted) {
+            set({ isLoading: true, isAuthenticated: false, user: null, offlineAccess: false, localMode: false });
+            notifyOfflineEvent('session-ended');
+            resetInMemoryStudyStores();
+            try { localStorage.setItem(modeKey, data.account.accountMode); } catch { /* ignore */ }
+            window.location.replace('/');
+            return;
+          }
           if (get().isAuthenticated) {
             set({ isLoading: true, isAuthenticated: false, user: null, offlineAccess: false, localMode: false });
             notifyOfflineEvent('session-ended');
@@ -112,6 +143,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
           return;
         }
         if (isMultiUser()) return invalidateAccount();
+        legacyBooted = true;
         storage.setItem(modeKey, 'legacy-owner');
         set({ statusError: undefined });
         if (data.authenticated && (!isLocallySignedOut() || data.localMode)) {
@@ -142,6 +174,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         if (isMultiUser()) return invalidateAccount();
         const account = error instanceof AuthStatusUnavailable && storage.getItem(modeKey) === 'legacy-owner'
           && !isLocallySignedOut() ? readOfflineAccount() : null;
+        if (account) legacyBooted = true;
         if (!account && keepReader && get().isAuthenticated && !get().offlineAccess && error instanceof AuthStatusUnavailable) {
           set({ isLoading: false });
           notifyOfflineEvent('auth-required');
@@ -251,6 +284,8 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 export function lockOfflineSession(): void {
   ++authRevision;
   statusRequest = null;
+  notifyOfflineEvent('session-ended');
+  resetInMemoryStudyStores();
   useAuthStore.setState({ isAuthenticated: false, isLoading: false, user: null, localMode: false, offlineAccess: false, statusError: undefined });
 }
 

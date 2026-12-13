@@ -45,7 +45,10 @@ RESTARTS_FILE=$STATE_DIR/restarts   # "<container id> <restart count>" from the 
 LAST_RUN_FILE=$STATE_DIR/last-run   # epoch of the previous check: start of the OOM event window
 mkdir -p "$STATE_DIR"
 env_label="${BACKUP_ENV:-unknown}"
-project="${COMPOSE_PROJECT_NAME:-lingua-read}"
+project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${HOSTNAME:-}" 2>/dev/null || true)
+case "$project" in
+  ''|'<no value>'|*[!a-zA-Z0-9._-]*) project="${COMPOSE_PROJECT_NAME:-lingua-read}" ;;
+esac
 now_ts=$(date -u +%s)
 
 declare -A pending=() alerted=() prev_restarts=() msg=() is_event=()

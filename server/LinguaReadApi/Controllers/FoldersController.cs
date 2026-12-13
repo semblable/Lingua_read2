@@ -7,6 +7,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Utilities;
@@ -21,15 +22,23 @@ namespace LinguaReadApi.Controllers
     {
         private readonly AppDbContext _context;
         private readonly ILogger<FoldersController> _logger;
+        private readonly IWebHostEnvironment? _env;
 
-        public FoldersController(AppDbContext context, ILogger<FoldersController> logger)
+        public FoldersController(AppDbContext context, ILogger<FoldersController> logger, IWebHostEnvironment? env = null)
         {
             _context = context;
             _logger = logger;
+            _env = env;
         }
 
         /// <summary>Where uploaded media lives; tests point it at a temp directory. Null is the app's wwwroot.</summary>
         internal string? WebRoot { get; init; }
+        private string EffectiveWebRoot => WebRoot ?? (!string.IsNullOrEmpty(_env?.WebRootPath)
+            ? _env.WebRootPath
+            : _env != null
+                ? Path.Combine(_env.ContentRootPath, "wwwroot")
+                : Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"));
+        private bool PilotSession => ControllerContext.HttpContext?.User.Identity?.AuthenticationType == AccountSessions.Scheme;
 
         // GET: api/folders
         [HttpGet]
@@ -435,9 +444,9 @@ namespace LinguaReadApi.Controllers
             var userId = GetUserId();
 
             // Parse comma-separated IDs, ignoring any non-integer values
-            var textIdList = textIds?.Split(',').Select(s => int.TryParse(s, out var id) ? (int?)id : null).Where(id => id.HasValue).Select(id => id!.Value).ToList() ?? new List<int>();
-            var bookIdList = bookIds?.Split(',').Select(s => int.TryParse(s, out var id) ? (int?)id : null).Where(id => id.HasValue).Select(id => id!.Value).ToList() ?? new List<int>();
-            var folderIdList = folderIds?.Split(',').Select(s => int.TryParse(s, out var id) ? (int?)id : null).Where(id => id.HasValue).Select(id => id!.Value).ToList() ?? new List<int>();
+            var textIdList = textIds?.Split(',').Select(s => int.TryParse(s, out var id) ? (int?)id : null).Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList() ?? new List<int>();
+            var bookIdList = bookIds?.Split(',').Select(s => int.TryParse(s, out var id) ? (int?)id : null).Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList() ?? new List<int>();
+            var folderIdList = folderIds?.Split(',').Select(s => int.TryParse(s, out var id) ? (int?)id : null).Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList() ?? new List<int>();
 
             // Media paths are collected before the delete so they can be removed from disk once the
             // database change has committed. Without this the Library grid — the usual way books are
@@ -446,12 +455,24 @@ namespace LinguaReadApi.Controllers
             var bookIdsToDelete = new List<int>();
             var textIdsToDelete = new List<int>();
 
-            // Delete texts (and their TextWords via cascade)
-            if (textIdList.Any())
+            var texts = textIdList.Any()
+                ? await _context.Texts.Where(t => textIdList.Contains(t.TextId) && t.UserId == userId).ToListAsync()
+                : [];
+            var books = bookIdList.Any()
+                ? await _context.Books.Where(b => bookIdList.Contains(b.BookId) && b.UserId == userId).ToListAsync()
+                : [];
+            var foldersToDelete = folderIdList.Any()
+                ? await _context.Folders.Where(f => folderIdList.Contains(f.FolderId) && f.UserId == userId).ToListAsync()
+                : [];
+            if (PilotSession && (texts.Count != textIdList.Count || books.Count != bookIdList.Count ||
+                foldersToDelete.Count != folderIdList.Count))
             {
-                var texts = await _context.Texts
-                    .Where(t => textIdList.Contains(t.TextId) && t.UserId == userId)
-                    .ToListAsync();
+                return NotFound();
+            }
+
+            // Delete texts (and their TextWords via cascade)
+            if (texts.Any())
+            {
                 audioFilePathsToDelete.AddRange(texts
                     .Where(t => t.IsAudioLesson && !string.IsNullOrEmpty(t.AudioFilePath))
                     .Select(t => t.AudioFilePath!));
@@ -460,11 +481,8 @@ namespace LinguaReadApi.Controllers
             }
 
             // Delete books (and their texts via cascade)
-            if (bookIdList.Any())
+            if (books.Any())
             {
-                var books = await _context.Books
-                    .Where(b => bookIdList.Contains(b.BookId) && b.UserId == userId)
-                    .ToListAsync();
                 bookIdsToDelete.AddRange(books.Select(b => b.BookId));
 
                 // A book's lessons go with it via cascade, so their audio files have to go too.
@@ -481,11 +499,10 @@ namespace LinguaReadApi.Controllers
             // Delete folders (move contents to parent first)
             if (folderIdList.Any())
             {
+                var folderById = foldersToDelete.ToDictionary(f => f.FolderId);
                 foreach (var fId in folderIdList)
                 {
-                    var folder = await _context.Folders
-                        .FirstOrDefaultAsync(f => f.FolderId == fId && f.UserId == userId);
-                    if (folder == null) continue;
+                    if (!folderById.TryGetValue(fId, out var folder)) continue;
 
                     await ReparentFolderContents(userId, folder);
 
@@ -498,16 +515,16 @@ namespace LinguaReadApi.Controllers
             // Best-effort, after the commit: a disk failure here must not undo the delete.
             foreach (var bookId in bookIdsToDelete)
             {
-                BookAssetStorage.DeleteBookAssets(userId, bookId, _logger, WebRoot);
+                BookAssetStorage.DeleteBookAssets(userId, bookId, _logger, EffectiveWebRoot);
             }
             // A lesson can be listed both directly and via its book; deleting twice would log a
             // spurious "not found on disk" warning for the second pass.
             foreach (var audioPath in audioFilePathsToDelete.Distinct())
             {
-                BookAssetStorage.DeleteAudioLessonFile(audioPath, _logger, WebRoot);
+                BookAssetStorage.DeleteAudioLessonFile(audioPath, _logger, EffectiveWebRoot);
             }
             // News articles' lead photos. A book's own texts are never news articles.
-            BookAssetStorage.DeleteNewsImages(userId, textIdsToDelete, _logger, WebRoot);
+            BookAssetStorage.DeleteNewsImages(userId, textIdsToDelete, _logger, EffectiveWebRoot);
 
             return NoContent();
         }
@@ -522,66 +539,60 @@ namespace LinguaReadApi.Controllers
             if (dto.TargetFolderId.HasValue && !await _context.UserOwnsFolderAsync(userId, dto.TargetFolderId.Value))
                 return BadRequest("Target folder not found");
 
+            var requestedTextIds = dto.TextIds?.Distinct().ToList() ?? [];
+            var requestedBookIds = dto.BookIds?.Distinct().ToList() ?? [];
+            var requestedFolderIds = dto.FolderIds?.Distinct().ToList() ?? [];
+
+            var texts = requestedTextIds.Count > 0
+                ? await _context.Texts.Where(t => requestedTextIds.Contains(t.TextId) && t.UserId == userId && t.BookId == null).ToListAsync()
+                : [];
+            var books = requestedBookIds.Count > 0
+                ? await _context.Books.Where(b => requestedBookIds.Contains(b.BookId) && b.UserId == userId).ToListAsync()
+                : [];
+            var folders = requestedFolderIds.Count > 0
+                ? await _context.Folders.Where(f => requestedFolderIds.Contains(f.FolderId) && f.UserId == userId).ToListAsync()
+                : [];
+
+            if (PilotSession && (texts.Count != requestedTextIds.Count || books.Count != requestedBookIds.Count ||
+                folders.Count != requestedFolderIds.Count))
+                return NotFound();
+
+            if (requestedFolderIds.Count > 0 && dto.TargetFolderId.HasValue)
+            {
+                foreach (var fId in requestedFolderIds)
+                {
+                    if (fId == dto.TargetFolderId.Value) continue;
+                    if (await WouldCreateCycle(fId, dto.TargetFolderId.Value, userId))
+                        return BadRequest($"Cannot move a folder into its own descendant");
+                }
+            }
+
             // Everything moved goes after what is already in the target, in one running order: each
             // type reading the target's maximum on its own would hand out the same numbers again,
             // since nothing is saved until the end.
             var maxSort = await GetMaxSortOrderInFolder(userId, dto.TargetFolderId);
 
             // Move texts
-            if (dto.TextIds?.Any() == true)
+            foreach (var text in texts)
             {
-                // Book parts live in their book, never directly in a folder.
-                var texts = await _context.Texts
-                    .Where(t => dto.TextIds.Contains(t.TextId) && t.UserId == userId && t.BookId == null)
-                    .ToListAsync();
-
-                foreach (var text in texts)
-                {
-                    text.FolderId = dto.TargetFolderId;
-                    text.SortOrder = ++maxSort;
-                }
+                text.FolderId = dto.TargetFolderId;
+                text.SortOrder = ++maxSort;
             }
 
             // Move books
-            if (dto.BookIds?.Any() == true)
+            foreach (var book in books)
             {
-                var books = await _context.Books
-                    .Where(b => dto.BookIds.Contains(b.BookId) && b.UserId == userId)
-                    .ToListAsync();
-
-                foreach (var book in books)
-                {
-                    book.FolderId = dto.TargetFolderId;
-                    book.SortOrder = ++maxSort;
-                }
+                book.FolderId = dto.TargetFolderId;
+                book.SortOrder = ++maxSort;
             }
 
             // Move folders
-            if (dto.FolderIds?.Any() == true)
+            foreach (var folder in folders)
             {
-                if (dto.TargetFolderId.HasValue)
-                {
-                    foreach (var fId in dto.FolderIds)
-                    {
-                        if (fId == dto.TargetFolderId.Value) continue;
-                        if (await WouldCreateCycle(fId, dto.TargetFolderId.Value, userId))
-                            return BadRequest($"Cannot move a folder into its own descendant");
-                    }
-                }
-
-                var folders = await _context.Folders
-                    .Where(f => dto.FolderIds.Contains(f.FolderId) && f.UserId == userId)
-                    .ToListAsync();
-
-                // Moved folders go after what is already there, like moved books and texts, instead
-                // of keeping a sort order from their old parent that may clash with the new one's.
-                foreach (var folder in folders)
-                {
-                    // Prevent moving folder into itself
-                    if (folder.FolderId == dto.TargetFolderId) continue;
-                    folder.ParentFolderId = dto.TargetFolderId;
-                    folder.SortOrder = ++maxSort;
-                }
+                // Prevent moving folder into itself
+                if (folder.FolderId == dto.TargetFolderId) continue;
+                folder.ParentFolderId = dto.TargetFolderId;
+                folder.SortOrder = ++maxSort;
             }
 
             await _context.SaveChangesAsync();
@@ -609,35 +620,28 @@ namespace LinguaReadApi.Controllers
             var bookOrders = OrdersFor("book");
             var textOrders = OrdersFor("text");
 
-            if (folderOrders.Count > 0)
-            {
-                var folderIds = folderOrders.Keys.ToList();
-                var folders = await _context.Folders
-                    .Where(f => folderIds.Contains(f.FolderId) && f.UserId == userId && f.ParentFolderId == dto.FolderId)
-                    .ToListAsync();
-                foreach (var folder in folders)
-                    folder.SortOrder = folderOrders[folder.FolderId];
-            }
+            var folders = folderOrders.Count > 0
+                ? await _context.Folders.Where(f => folderOrders.Keys.Contains(f.FolderId) && f.UserId == userId && f.ParentFolderId == dto.FolderId).ToListAsync()
+                : [];
+            var books = bookOrders.Count > 0
+                ? await _context.Books.Where(b => bookOrders.Keys.Contains(b.BookId) && b.UserId == userId && b.FolderId == dto.FolderId).ToListAsync()
+                : [];
+            var texts = textOrders.Count > 0
+                ? await _context.Texts.Where(t => textOrders.Keys.Contains(t.TextId) && t.UserId == userId && t.FolderId == dto.FolderId && t.BookId == null).ToListAsync()
+                : [];
 
-            if (bookOrders.Count > 0)
-            {
-                var bookIds = bookOrders.Keys.ToList();
-                var books = await _context.Books
-                    .Where(b => bookIds.Contains(b.BookId) && b.UserId == userId && b.FolderId == dto.FolderId)
-                    .ToListAsync();
-                foreach (var book in books)
-                    book.SortOrder = bookOrders[book.BookId];
-            }
+            if (PilotSession && (folders.Count != folderOrders.Count || books.Count != bookOrders.Count ||
+                texts.Count != textOrders.Count))
+                return NotFound();
 
-            if (textOrders.Count > 0)
-            {
-                var textIds = textOrders.Keys.ToList();
-                var texts = await _context.Texts
-                    .Where(t => textIds.Contains(t.TextId) && t.UserId == userId && t.FolderId == dto.FolderId && t.BookId == null)
-                    .ToListAsync();
-                foreach (var text in texts)
-                    text.SortOrder = textOrders[text.TextId];
-            }
+            foreach (var folder in folders)
+                folder.SortOrder = folderOrders[folder.FolderId];
+
+            foreach (var book in books)
+                book.SortOrder = bookOrders[book.BookId];
+
+            foreach (var text in texts)
+                text.SortOrder = textOrders[text.TextId];
 
             await _context.SaveChangesAsync();
             return NoContent();

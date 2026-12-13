@@ -1,3 +1,4 @@
+import { accountSession, isMultiUser } from '../accountSession';
 import { fetchApi } from './client';
 import type { ResponseOf, RequestBodyOf } from '../fetchApi';
 import { srsTimeQuery } from '../timezone';
@@ -35,7 +36,12 @@ export const updateUserSettings = (
   // keepalive lets the request finish while the page unloads.
   options: { keepalive?: boolean } = {}
 ): Promise<UserSettings> => {
+  const capturedMultiUser = isMultiUser();
+  const capturedContext = accountSession()?.sessionContext ?? null;
   const request = settingsUpdateTail.catch(() => undefined).then(async () => {
+    if (capturedMultiUser !== isMultiUser() || (accountSession()?.sessionContext ?? null) !== capturedContext) {
+      throw new Error('Session ended. Changes were not sent.');
+    }
     try {
       // A change to the SRS retention, maximum interval or weights reschedules the
       // user's cards, which fall due at the start of a local day.

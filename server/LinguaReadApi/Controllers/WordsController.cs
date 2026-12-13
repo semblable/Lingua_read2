@@ -969,8 +969,7 @@ namespace LinguaReadApi.Controllers
             bool includeAllMatches = false)
         {
             var query = context.Words.Where(w => w.UserId == userId && w.LanguageId == language.LanguageId);
-            if (Tokenizer.RequiresNormalizedVocabularyLookup(language.Code)
-                || Tokenizer.RequiresLookupFallback(language.Code))
+            if (Tokenizer.NeedsNormalizedDatabaseMatch(language))
             {
                 // Probe lightweight projections first, then track only matching words.
                 // Match normalized exact terms only, including French apostrophes.

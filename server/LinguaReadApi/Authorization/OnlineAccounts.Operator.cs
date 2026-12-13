@@ -37,7 +37,7 @@ public sealed partial class OnlineAccounts
     internal async Task<LearnerInvitation> InviteAsync(HttpContext context, string? email, Guid? reissue)
     {
         accounts.Throttle(context, "issue-invitation", RequireSession(context).User.Id.ToString("N"), 25, 20);
-        var (result, message) = await AtomicAsync(db, async () =>
+        var (result, message, enrollmentId, createdDigest, actorId) = await AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             var actor = await RequireOperatorAsync(context);
@@ -65,10 +65,27 @@ public sealed partial class OnlineAccounts
             Audit(db, actor.Id, enrollment.Id, reissue.HasValue ? "reissue-invitation" : "issue-invitation", now);
             await db.SaveChangesAsync(ct);
             return (new LearnerInvitation(enrollment.Id, enrollment.Address, enrollment.ExpiresAt, "pending"),
-                Link(enrollment.Address, "Your LinguaRead invitation", "enroll", token));
+                Link(enrollment.Address, "Your LinguaRead invitation", "enroll", token),
+                enrollment.Id, DigestOrNull(token)!, actor.Id);
         });
-        await DeliverAsync(message, context.RequestAborted);
-        return result;
+        if (await mail.SendAsync(message, CancellationToken.None)) return result;
+        await AtomicAsync(db, async () =>
+        {
+            var installation = await accounts.InstallationAsync(CancellationToken.None);
+            var enrollment = await db.AccountEnrollments.FindAsync([enrollmentId], CancellationToken.None);
+            var createdGrant = await db.AccountGrants.FindAsync([createdDigest], CancellationToken.None);
+            if (enrollment is not { Activated: false, ClosedAt: null } ||
+                createdGrant is not { Consumed: false, ClosedAt: null } ||
+                createdGrant.Generation != installation.Generation)
+                return false;
+
+            var now = clock.GetUtcNow();
+            createdGrant.ClosedAt = now;
+            Audit(db, actorId, enrollmentId, reissue.HasValue ? "reissue-invitation" : "issue-invitation", now, "delivery_failed");
+            await db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        });
+        throw Failure(503, "mail_unavailable", "Delivery failed. Request a fresh link.");
     }
 
     internal Task<bool> CancelInvitationAsync(HttpContext context, Guid id) => AtomicAsync(db, async () =>

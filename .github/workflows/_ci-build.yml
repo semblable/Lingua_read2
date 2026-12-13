@@ -325,7 +325,7 @@ jobs:
   build_api:
     name: Build API image
     runs-on: ubuntu-latest
-    needs: [ ci_dotnet, ci_app_smoke ]
+    needs: [ ci_dotnet, ci_app_smoke, ci_infra ]
     timeout-minutes: 25
     outputs:
       image_tag: ${{ steps.image_tag.outputs.value }}
@@ -379,7 +379,7 @@ jobs:
   build_nginx:
     name: Build web image (nginx + client)
     runs-on: ubuntu-latest
-    needs: [ ci_client, ci_app_smoke ]
+    needs: [ ci_client, ci_app_smoke, ci_infra ]
     timeout-minutes: 25
     outputs:
       image_tag: ${{ steps.image_tag.outputs.value }}
@@ -431,7 +431,7 @@ jobs:
   build_backup:
     name: Build backup image
     runs-on: ubuntu-latest
-    needs: [ ci_dotnet, ci_client ]
+    needs: [ ci_dotnet, ci_client, ci_infra ]
     timeout-minutes: 25
     outputs:
       image_tag: ${{ steps.image_tag.outputs.value }}

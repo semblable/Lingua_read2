@@ -86,8 +86,8 @@ docker compose -p linguaread-pilot -f docker-compose.yml ps
 
 Open exactly `http://localhost:8080`. Use a browser that accepts Secure
 cookies on localhost. After the first successful start, set
-`LINGUAREAD_DEPLOYMENT_INTENT=start` and recreate the API with the same project
-and volumes. Keep the data-protection keys volume, including its private
+`LINGUAREAD_DEPLOYMENT_INTENT=start` and recreate `api` and `nginx` with the same project
+and volumes (`docker compose -p linguaread-pilot -f docker-compose.yml up -d --force-recreate api nginx`). Keep the data-protection keys volume, including its private
 `installation.json`, with its matching database. A missing record, unexpected
 database or mismatched mode can stop startup. Inspect the target and recover
 the matching volumes. Never fix a failed upgrade by initializing a new target.

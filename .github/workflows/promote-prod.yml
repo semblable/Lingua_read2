@@ -4,13 +4,13 @@ name: Promote to Production
 # by digest retag, never a rebuild — then deploys, git-tags the release,
 # and fast-forwards `main` so main always mirrors production.
 #
-# Rollback = dispatch this workflow again with an older sha- tag.
+# Rollback = dispatch this workflow again with an older compatible sha- tag (pre-multi-user rollbacks require an offline checkpoint restore).
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag to promote (sha-XXXXXXX). Empty = last successful staging run. Enter an older tag to ROLL BACK."
+        description: "Image tag to promote (sha-XXXXXXX). Empty = last successful staging run. Enter an older compatible tag to ROLL BACK (pre-multi-user requires checkpoint restore)."
         required: false
         default: ""
 

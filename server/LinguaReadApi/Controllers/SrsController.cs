@@ -427,13 +427,20 @@ namespace LinguaReadApi.Controllers
                 return Conflict(new { Message = "This sentence has already been mined for this word." });
 
             // TextId comes from the client and is persisted on the phrase, so it has to be one of
-            // the caller's texts — the word ownership check above says nothing about it.
+            // the caller's texts in the same language — the word ownership check above says nothing about it.
+            string? resolvedTextTitle = dto.TextTitle;
             if (dto.TextId.HasValue)
             {
-                var textBelongsToUser = await _context.Texts
-                    .AnyAsync(t => t.TextId == dto.TextId.Value && t.UserId == userId);
-                if (!textBelongsToUser)
+                var sourceText = await _context.Texts
+                    .AsNoTracking()
+                    .Where(t => t.TextId == dto.TextId.Value && t.UserId == userId)
+                    .Select(t => new { t.LanguageId, t.Title })
+                    .FirstOrDefaultAsync();
+                if (sourceText == null)
                     return NotFound("Text not found.");
+                if (sourceText.LanguageId != word.LanguageId)
+                    return BadRequest("Source text must match the word's language.");
+                resolvedTextTitle = sourceText.Title;
             }
 
             // Create the phrase
@@ -443,7 +450,7 @@ namespace LinguaReadApi.Controllers
                 UserId = userId,
                 Sentence = dto.Sentence,
                 TextId = dto.TextId,
-                TextTitle = dto.TextTitle,
+                TextTitle = resolvedTextTitle,
                 CreatedAt = UtcNow
             };
             _context.SrsPhrases.Add(phrase);

@@ -81,7 +81,10 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
 
     private bool MediaFull(Guid owner)
     {
-        var root = Path.Combine(host.ContentRootPath, "wwwroot", "epub_assets", owner.ToString());
+        var webRoot = !string.IsNullOrEmpty(host.WebRootPath)
+            ? host.WebRootPath
+            : Path.Combine(host.ContentRootPath, "wwwroot");
+        var root = Path.Combine(webRoot, "epub_assets", owner.ToString());
         if (!Directory.Exists(root)) return false;
         long bytes = 0;
         var fileOptions = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };

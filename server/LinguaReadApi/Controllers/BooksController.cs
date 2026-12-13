@@ -37,15 +37,21 @@ namespace LinguaReadApi.Controllers
         private static readonly DateTime LessonStudyHistoryIntroducedAt = new(2026, 11, 19, 19, 3, 42, DateTimeKind.Utc);
         private readonly WordLinkingChannel? _wordLinkingChannel;
         private readonly ChapterDetectionService _chapterDetectionService;
+        private readonly IWebHostEnvironment? _env;
         /// <summary>Where uploaded audiobook media lives; tests use an isolated temp directory.</summary>
         internal string? WebRoot { get; init; }
+        private string EffectiveWebRoot => WebRoot ?? (!string.IsNullOrEmpty(_env?.WebRootPath)
+            ? _env.WebRootPath
+            : _env != null
+                ? Path.Combine(_env.ContentRootPath, "wwwroot")
+                : Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"));
         private static readonly JsonSerializerOptions StructuredContentJsonOptions = new(JsonSerializerDefaults.Web)
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase
         };
 
         public BooksController(AppDbContext context, ILogger<BooksController> logger, ChapterDetectionService chapterDetectionService, IHardcoverService? hardcoverService = null, WordLinkingChannel? wordLinkingChannel = null,
-            HardcoverSyncChannel? hardcoverSyncChannel = null, HardcoverOperationLock? hardcoverOperationLock = null)
+            HardcoverSyncChannel? hardcoverSyncChannel = null, HardcoverOperationLock? hardcoverOperationLock = null, IWebHostEnvironment? env = null)
         {
             _context = context;
             _logger = logger;
@@ -54,6 +60,7 @@ namespace LinguaReadApi.Controllers
             _hardcoverSyncChannel = hardcoverSyncChannel;
             _hardcoverOperationLock = hardcoverOperationLock;
             _wordLinkingChannel = wordLinkingChannel;
+            _env = env;
         }
 
         /// <summary>
@@ -252,6 +259,11 @@ namespace LinguaReadApi.Controllers
                 return BadRequest("SegmentationProfile must match the selected language (jieba-v1 for Chinese, tinysegmenter-ja-v1 for Japanese, thai-dict-v1 for Thai).");
             }
 
+            if (PilotSession && Encoding.UTF8.GetByteCount(createBookDto.Content ?? string.Empty) > 8 * 1024 * 1024)
+            {
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, new { message = "File exceeds the study import limit." });
+            }
+
             if (createBookDto.FolderId.HasValue && !await _context.UserOwnsFolderAsync(userId, createBookDto.FolderId.Value))
             {
                 return BadRequest("Folder not found");
@@ -269,6 +281,7 @@ namespace LinguaReadApi.Controllers
                 {
                     _context.ChangeTracker.Clear();
                     await using var transaction = await _context.Database.BeginTransactionAsync();
+                    await LessonStudyActivity.LockAsync(_context, userId);
 
                     // 1. Create Book entity (don't save yet)
                     book = new Book
@@ -543,16 +556,20 @@ namespace LinguaReadApi.Controllers
             EpubBook? epubBook = null;
             string sourceFileStem = Path.GetFileNameWithoutExtension(uploadedFileName);
 
+            using var processingTimeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
+            processingTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+            var processingCt = processingTimeout.Token;
+
             // --- File Processing ---
             try
             {
-                if (PilotSession && !IsWithinImportLimits(uploadDto.File, fileExtension))
+                if (PilotSession && !await IsWithinImportLimitsAsync(uploadDto.File, fileExtension, processingCt))
                     return BadRequest("Book exceeds the pilot import limits or is not a valid EPUB.");
                 using var stream = uploadDto.File.OpenReadStream();
 
                 if (fileExtension == ".epub")
                 {
-                    epubBook = await VersOne.Epub.EpubReader.ReadBookAsync(stream);
+                    epubBook = await VersOne.Epub.EpubReader.ReadBookAsync(stream).WaitAsync(processingCt);
                     bookTitle = uploadDto.TitleOverride ?? epubBook.Title ?? sourceFileStem;
                     var normalizedDescription = NormalizeEpubHtmlToText(epubBook.Description ?? string.Empty);
                     bookDescription = string.IsNullOrWhiteSpace(normalizedDescription)
@@ -564,9 +581,17 @@ namespace LinguaReadApi.Controllers
                     bookTitle = uploadDto.TitleOverride ?? sourceFileStem;
                     using (var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
                     {
-                        bookContent = await reader.ReadToEndAsync();
+                        bookContent = await reader.ReadToEndAsync(processingCt);
                     }
                 }
+            }
+            catch (OperationCanceledException) when (processingTimeout.IsCancellationRequested && !HttpContext.RequestAborted.IsCancellationRequested)
+            {
+                return StatusCode(StatusCodes.Status408RequestTimeout, "Book processing timed out.");
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return BadRequest("Book content could not be processed within the allowed time.");
             }
             catch (Exception ex)
             {
@@ -596,7 +621,13 @@ namespace LinguaReadApi.Controllers
                 CreatedAt = DateTime.UtcNow
             };
 
-            // 2. Process Tags
+            // All metadata, tags and chapters commit together. Dispose rolls back
+            // on parsing/storage failures, without a compensating database write.
+            await using var transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync() : null;
+            await LessonStudyActivity.LockAsync(_context, userId);
+
+            // 2. Process Tags inside the user lock so concurrent uploads never collide on IX_Tags_UserId_NormalizedName.
             var tagsToAssociate = new List<Tag>();
             var newTagsToCreate = new List<Tag>();
             if (uploadDto.Tags != null && uploadDto.Tags.Any())
@@ -626,16 +657,10 @@ namespace LinguaReadApi.Controllers
                             tagsToAssociate.Add(newTag);
                         } else {
                              _logger.LogWarning("Skipping tag '{TagName}' during upload because it exceeds the maximum length of 50 characters.", tagName);
-                             // Optionally add to ModelState or return BadRequest
                         }
                     }
                 }
             }
-
-            // All metadata, tags and chapters commit together. Dispose rolls back
-            // on parsing/storage failures, without a compensating database write.
-            await using var transaction = _context.Database.IsRelational()
-                ? await _context.Database.BeginTransactionAsync() : null;
 
             // 3. Add Book and New Tags
             _context.Books.Add(book);
@@ -685,15 +710,16 @@ namespace LinguaReadApi.Controllers
                 {
                     var artifactKeys = BuildEpubArtifactKeys(book.Title, sourceFileStem);
                     var relativeAssetRoot = Path.Combine("epub_assets", userId.ToString(), book.BookId.ToString()).Replace('\\', '/');
-                    var absoluteAssetRoot = Path.Combine(WebRoot ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"), "epub_assets", userId.ToString(), book.BookId.ToString());
+                    var absoluteAssetRoot = Path.Combine(EffectiveWebRoot, "epub_assets", userId.ToString(), book.BookId.ToString());
                     Directory.CreateDirectory(absoluteAssetRoot);
 
-                    var extractionContext = new EpubExtractionContext(epubBook, absoluteAssetRoot, relativeAssetRoot);
+                    var extractionContext = new EpubExtractionContext(epubBook, absoluteAssetRoot, relativeAssetRoot, allowSvg: !PilotSession, cancellationToken: processingCt);
                     var extractedBlocks = new List<ReaderContentBlock>();
                     string? coverImagePath = SaveEpubCoverImage(extractionContext);
 
                     foreach (EpubLocalTextContentFile textFile in epubBook.ReadingOrder)
                     {
+                        processingCt.ThrowIfCancellationRequested();
                         var fileBlocks = ExtractStructuredBlocksFromHtml(textFile, artifactKeys, extractionContext).ToList();
                         foreach (var b in fileBlocks)
                         {
@@ -817,6 +843,16 @@ namespace LinguaReadApi.Controllers
                 if (transaction != null) await transaction.CommitAsync();
                 return CreatedAtAction(nameof(GetBook), new { id = book.BookId }, bookDto);
             }
+            catch (OperationCanceledException) when (processingTimeout.IsCancellationRequested && !HttpContext.RequestAborted.IsCancellationRequested)
+            {
+                if (!commitStarted) CleanupBookAssets(userId, book.BookId);
+                return StatusCode(StatusCodes.Status408RequestTimeout, "Book processing timed out.");
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                if (!commitStarted) CleanupBookAssets(userId, book.BookId);
+                return BadRequest("Book content could not be processed within the allowed time.");
+            }
             catch (Exception ex)
             {
                  _logger.LogError(ex, "Error splitting or saving text parts during upload");
@@ -826,7 +862,10 @@ namespace LinguaReadApi.Controllers
 
         }
 
-        internal static bool IsWithinImportLimits(IFormFile file, string extension)
+        internal static bool IsWithinImportLimits(IFormFile file, string extension) =>
+            IsWithinImportLimitsAsync(file, extension, CancellationToken.None).GetAwaiter().GetResult();
+
+        internal static async Task<bool> IsWithinImportLimitsAsync(IFormFile file, string extension, CancellationToken cancellationToken)
         {
             const long mb = 1024 * 1024;
             const long maxEntryBytes = 16 * mb;
@@ -842,6 +881,7 @@ namespace LinguaReadApi.Controllers
                 long total = 0;
                 foreach (var entry in archive.Entries)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (entry.Length < 0 || entry.Length > maxEntryBytes || total + entry.Length > maxTotalBytes)
                     {
                         return false;
@@ -850,7 +890,7 @@ namespace LinguaReadApi.Controllers
                     using var entryStream = entry.Open();
                     long entryBytes = 0;
                     int bytesRead;
-                    while ((bytesRead = entryStream.Read(buffer, 0, buffer.Length)) > 0)
+                    while ((bytesRead = await entryStream.ReadAsync(buffer, cancellationToken)) > 0)
                     {
                         entryBytes += bytesRead;
                         total += bytesRead;
@@ -894,23 +934,28 @@ namespace LinguaReadApi.Controllers
             // extracted images and leftover files don't accumulate under wwwroot.
             string? absoluteTempDir = null;
 
+            using var processingTimeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
+            processingTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+            var processingCt = processingTimeout.Token;
+
             try
             {
-                if (PilotSession && !IsWithinImportLimits(uploadDto.File, fileExtension))
+                if (PilotSession && !await IsWithinImportLimitsAsync(uploadDto.File, fileExtension, processingCt))
                     return BadRequest("Book exceeds the pilot import limits or is not a valid EPUB.");
                 using var stream = uploadDto.File.OpenReadStream();
                 if (fileExtension == ".epub")
                 {
-                    epubBook = await EpubReader.ReadBookAsync(stream);
+                    epubBook = await EpubReader.ReadBookAsync(stream).WaitAsync(processingCt);
                     var artifactKeys = BuildEpubArtifactKeys(uploadDto.TitleOverride ?? epubBook.Title, Path.GetFileNameWithoutExtension(UploadFileName.Get(uploadDto.File.FileName)));
 
                     absoluteTempDir = Path.Combine(Path.GetTempPath(), "lingua-preview", Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(absoluteTempDir);
-                    var extractionContext = new EpubExtractionContext(epubBook, absoluteTempDir, "preview_assets");
+                    var extractionContext = new EpubExtractionContext(epubBook, absoluteTempDir, "preview_assets", allowSvg: !PilotSession, cancellationToken: processingCt);
 
                     var extractedBlocks = new List<ReaderContentBlock>();
                     foreach (EpubLocalTextContentFile textFile in epubBook.ReadingOrder)
                     {
+                        processingCt.ThrowIfCancellationRequested();
                         var fileBlocks = ExtractStructuredBlocksFromHtml(textFile, artifactKeys, extractionContext).ToList();
                         foreach (var b in fileBlocks)
                         {
@@ -924,11 +969,19 @@ namespace LinguaReadApi.Controllers
                 else
                 {
                     using var reader = new StreamReader(stream, Encoding.UTF8, true);
-                    content = await reader.ReadToEndAsync();
+                    content = await reader.ReadToEndAsync(processingCt);
                 }
 
                 var preview = GetSplitPreview(content, epubBlocks, epubBook, uploadDto.SplitMethod, uploadDto.MaxSegmentSize, uploadDto.SubSplitOversized);
                 return Ok(preview);
+            }
+            catch (OperationCanceledException) when (processingTimeout.IsCancellationRequested && !HttpContext.RequestAborted.IsCancellationRequested)
+            {
+                return StatusCode(StatusCodes.Status408RequestTimeout, "Book processing timed out.");
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return BadRequest("Book content could not be processed within the allowed time.");
             }
             catch (Exception ex)
             {
@@ -952,6 +1005,10 @@ namespace LinguaReadApi.Controllers
             if (string.IsNullOrWhiteSpace(createBookDto.Content))
             {
                 return BadRequest("No text content provided.");
+            }
+            if (PilotSession && Encoding.UTF8.GetByteCount(createBookDto.Content) > 8 * 1024 * 1024)
+            {
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, new { message = "File exceeds the study import limit." });
             }
 
             var preview = GetSplitPreview(createBookDto.Content, null, null, createBookDto.SplitMethod, createBookDto.MaxSegmentSize, createBookDto.SubSplitOversized);
@@ -1198,7 +1255,7 @@ namespace LinguaReadApi.Controllers
 
             // 2. Store audiobook files under wwwroot/audiobooks/{bookId}.
             var relativeBookAudioPath = Path.Combine("audiobooks", bookId.ToString());
-            var absoluteBookAudioPath = Path.Combine(WebRoot ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"), relativeBookAudioPath);
+            var absoluteBookAudioPath = Path.Combine(EffectiveWebRoot, relativeBookAudioPath);
 
             // Ensure the directory exists
             Directory.CreateDirectory(absoluteBookAudioPath);
@@ -1425,9 +1482,7 @@ namespace LinguaReadApi.Controllers
                 return Enumerable.Empty<ReaderContentBlock>();
             }
 
-            var normalizedHtml = textFile.Content;
-            normalizedHtml = ImportRegex.HtmlComment.Replace(normalizedHtml, string.Empty);
-            normalizedHtml = ImportRegex.NonContentElement.Replace(normalizedHtml, string.Empty);
+            var normalizedHtml = StripCommentsAndElements(textFile.Content, ["script", "style", "head", "nav"], extractionContext.CancellationToken);
 
             var blocks = new List<ReaderContentBlock>();
             var textBuffer = new StringBuilder();
@@ -1441,6 +1496,7 @@ namespace LinguaReadApi.Controllers
 
             foreach (Match match in tokenMatches)
             {
+                extractionContext.CancellationToken.ThrowIfCancellationRequested();
                 var token = match.Value;
                 if (string.IsNullOrEmpty(token))
                 {
@@ -1707,6 +1763,10 @@ namespace LinguaReadApi.Controllers
             // The archive path's extension is attacker-controlled (a manifest can call "x.html" an
             // image), so it only survives if it's an image extension.
             var extension = ImageFileExtension.From(imageFile.FilePath, imageFile.ContentMimeType);
+            if (!extractionContext.AllowSvg && string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
             var fileName = $"img_{extractionContext.NextImageIndex:D4}{extension}";
             extractionContext.NextImageIndex++;
 
@@ -1791,6 +1851,10 @@ namespace LinguaReadApi.Controllers
             if (extractionContext.Book.Content.Cover != null && extractionContext.Book.Content.Cover.Content.Length > 0)
             {
                 var extension = ImageFileExtension.From(extractionContext.Book.Content.Cover.FilePath, extractionContext.Book.Content.Cover.ContentMimeType);
+                if (!extractionContext.AllowSvg && string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
                 var relativePath = $"{extractionContext.RelativeAssetRoot}/cover{extension}";
                 var absolutePath = Path.Combine(extractionContext.AbsoluteAssetRoot, $"cover{extension}");
                 System.IO.File.WriteAllBytes(absolutePath, extractionContext.Book.Content.Cover.Content);
@@ -2009,7 +2073,11 @@ namespace LinguaReadApi.Controllers
 
         private static string ExtractHtmlAttribute(string tag, string attributeName)
         {
-            var match = Regex.Match(tag, $@"\b{attributeName}\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)'|(?<value>[^\s>]+))", RegexOptions.IgnoreCase);
+            var match = Regex.Match(
+                tag,
+                $@"\b{attributeName}\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)'|(?<value>[^\s>]+))",
+                RegexOptions.IgnoreCase,
+                ImportRegex.Timeout);
             return match.Success ? match.Groups["value"].Value : string.Empty;
         }
 
@@ -2064,11 +2132,153 @@ namespace LinguaReadApi.Controllers
 
         private void CleanupBookAssets(Guid userId, int bookId)
         {
-            var assetDirectory = Path.Combine(WebRoot ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"), "epub_assets", userId.ToString(), bookId.ToString());
+            var assetDirectory = Path.Combine(EffectiveWebRoot, "epub_assets", userId.ToString(), bookId.ToString());
             if (Directory.Exists(assetDirectory))
             {
                 Directory.Delete(assetDirectory, recursive: true);
             }
+        }
+
+        private static string StripCommentsAndElements(string html, string[] elements, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrEmpty(html)) return string.Empty;
+
+            var sb = new StringBuilder(html.Length);
+            var index = 0;
+            var cachedGtFrom = -1;
+            var cachedGt = -1;
+            var cachedCloseSearchStart = new int[elements.Length];
+            var cachedCloseStart = new int[elements.Length];
+            var cachedCloseEnd = new int[elements.Length];
+            var cachedCloseExhaustedFrom = new int[elements.Length];
+            Array.Fill(cachedCloseExhaustedFrom, int.MaxValue);
+
+            while (index < html.Length)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var tagStart = html.IndexOf('<', index);
+                if (tagStart < 0)
+                {
+                    sb.Append(html, index, html.Length - index);
+                    break;
+                }
+
+                if (tagStart > index)
+                {
+                    sb.Append(html, index, tagStart - index);
+                }
+
+                if (html.AsSpan(tagStart).StartsWith("<!--", StringComparison.Ordinal))
+                {
+                    var endComment = html.IndexOf("-->", tagStart + 4, StringComparison.Ordinal);
+                    if (endComment < 0)
+                    {
+                        // Unclosed comment: stop stripping safely in O(N) instead of backtracking.
+                        sb.Append(html, tagStart, html.Length - tagStart);
+                        break;
+                    }
+                    index = endComment + 3;
+                    continue;
+                }
+
+                var matchedIndex = -1;
+                for (var e = 0; e < elements.Length; e++)
+                {
+                    var element = elements[e];
+                    if (tagStart + 1 + element.Length <= html.Length &&
+                        html.AsSpan(tagStart + 1, element.Length).Equals(element, StringComparison.OrdinalIgnoreCase) &&
+                        (tagStart + 1 + element.Length == html.Length ||
+                         char.IsWhiteSpace(html[tagStart + 1 + element.Length]) ||
+                         html[tagStart + 1 + element.Length] is '>' or '/'))
+                    {
+                        matchedIndex = e;
+                        break;
+                    }
+                }
+
+                if (matchedIndex >= 0)
+                {
+                    var matchedElement = elements[matchedIndex];
+                    var openSearchFrom = tagStart + 1 + matchedElement.Length;
+                    int openTagEnd;
+                    if (cachedGtFrom >= 0 && openSearchFrom >= cachedGtFrom && (cachedGt < 0 || openSearchFrom <= cachedGt))
+                    {
+                        openTagEnd = cachedGt;
+                    }
+                    else
+                    {
+                        openTagEnd = html.IndexOf('>', openSearchFrom);
+                        cachedGtFrom = openSearchFrom;
+                        cachedGt = openTagEnd;
+                    }
+
+                    if (openTagEnd < 0)
+                    {
+                        sb.Append(html, tagStart, html.Length - tagStart);
+                        break;
+                    }
+
+                    var searchStart = openTagEnd + 1;
+                    var closeEnd = -1;
+                    if (searchStart < cachedCloseExhaustedFrom[matchedIndex])
+                    {
+                        if (cachedCloseEnd[matchedIndex] > 0 &&
+                            searchStart >= cachedCloseSearchStart[matchedIndex] &&
+                            searchStart <= cachedCloseStart[matchedIndex])
+                        {
+                            closeEnd = cachedCloseEnd[matchedIndex];
+                        }
+                        else
+                        {
+                            var closePrefix = $"</{matchedElement}";
+                            var searchFrom = searchStart;
+                            var foundCloseStart = -1;
+                            while (searchFrom < html.Length)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                var closeStart = html.IndexOf(closePrefix, searchFrom, StringComparison.OrdinalIgnoreCase);
+                                if (closeStart < 0) break;
+                                var afterName = closeStart + closePrefix.Length;
+                                while (afterName < html.Length && char.IsWhiteSpace(html[afterName])) afterName++;
+                                if (afterName < html.Length && html[afterName] == '>')
+                                {
+                                    foundCloseStart = closeStart;
+                                    closeEnd = afterName + 1;
+                                    break;
+                                }
+                                searchFrom = closeStart + closePrefix.Length;
+                            }
+
+                            if (closeEnd > 0)
+                            {
+                                cachedCloseSearchStart[matchedIndex] = searchStart;
+                                cachedCloseStart[matchedIndex] = foundCloseStart;
+                                cachedCloseEnd[matchedIndex] = closeEnd;
+                            }
+                            else
+                            {
+                                cachedCloseExhaustedFrom[matchedIndex] = Math.Min(cachedCloseExhaustedFrom[matchedIndex], searchStart);
+                            }
+                        }
+                    }
+
+                    if (closeEnd < 0)
+                    {
+                        // Unclosed tag: skip just '<' while memoizing future close/gt lookups in O(N).
+                        sb.Append('<');
+                        index = tagStart + 1;
+                        continue;
+                    }
+
+                    index = closeEnd;
+                    continue;
+                }
+
+                sb.Append('<');
+                index = tagStart + 1;
+            }
+
+            return sb.ToString();
         }
 
         private static string NormalizeEpubHtmlToText(string htmlContent)
@@ -2078,10 +2288,7 @@ namespace LinguaReadApi.Controllers
                 return string.Empty;
             }
 
-            var normalizedHtml = htmlContent;
-
-            normalizedHtml = ImportRegex.HtmlComment.Replace(normalizedHtml, string.Empty);
-            normalizedHtml = ImportRegex.ScriptOrStyleElement.Replace(normalizedHtml, string.Empty);
+            var normalizedHtml = StripCommentsAndElements(htmlContent, ["script", "style"]);
             normalizedHtml = ImportRegex.RubyAnnotationElement.Replace(normalizedHtml, string.Empty);
             normalizedHtml = ImportRegex.BrTagAnywhere.Replace(normalizedHtml, "\n");
             normalizedHtml = ImportRegex.DescriptionBlockClose.Replace(normalizedHtml, "\n\n");
@@ -2879,121 +3086,105 @@ namespace LinguaReadApi.Controllers
             }
 
             var userId = GetUserId();
-            // 1. Fetch Book with current Tags
-            var book = await _context.Books
-                .Include(b => b.BookTags) // Include existing tags
-                    .ThenInclude(bt => bt.Tag)
-                .Where(b => b.BookId == id && b.UserId == userId)
-                .FirstOrDefaultAsync();
-
-            if (book == null)
-            {
-                return NotFound();
-            }
-
-            // 2. Update basic properties
-            book.Title = updateBookDto.Title;
-            book.Description = updateBookDto.Description ?? book.Description; // Update description if provided
-
-            // 3. Process Incoming Tags
-            var desiredTags = new List<Tag>();
-            var newTagsToCreate = new List<Tag>();
-            var desiredTagNamesLower = new List<string>();
-
-            if (updateBookDto.Tags != null) // Allow clearing tags if Tags is null or empty
-            {
-                desiredTagNamesLower = updateBookDto.Tags
-                    .Where(t => !string.IsNullOrWhiteSpace(t))
-                    .Select(t => t.Trim().ToLowerInvariant())
-                    .Distinct()
-                    .ToList();
-
-                if (desiredTagNamesLower.Any())
-                {
-                    var existingTags = await _context.Tags
-                        .Where(t => t.UserId == userId && desiredTagNamesLower.Contains(t.NormalizedName))
-                        .ToListAsync();
-
-                    desiredTags.AddRange(existingTags);
-
-                    var existingTagNamesLower = existingTags.Select(t => t.NormalizedName).ToList();
-                    var tagsToCreateNames = desiredTagNamesLower.Except(existingTagNamesLower).ToList();
-
-                    foreach (var tagName in tagsToCreateNames)
-                    {
-                        if (tagName.Length <= 50) // Check length constraint
-                        {
-                            var newTag = new Tag { UserId = userId, Name = tagName, NormalizedName = tagName }; // Consider casing strategy
-                            newTagsToCreate.Add(newTag);
-                            desiredTags.Add(newTag); // Add to list for association later
-                        }
-                        else
-                        {
-                            _logger.LogWarning("Skipping tag '{TagName}' during update because it exceeds the maximum length of 50 characters.", tagName);
-                            // Optionally add to ModelState or return BadRequest
-                        }
-                    }
-                }
-            }
-
-            // Add newly identified tags to the context
-            if (newTagsToCreate.Any())
-            {
-                _context.Tags.AddRange(newTagsToCreate);
-                // Note: We rely on SaveChangesAsync later to get IDs for these new tags
-            }
-
-            // 4. Synchronize BookTag Associations
-
-            // Get IDs of tags that *should* be associated (after potential creation)
-            // We need to handle the case where new tags haven't been saved yet.
-            // Let's refine this: compare based on names first.
-
-            var currentTagsLower = book.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.NormalizedName).ToList();
-
-            // Associations to remove: Current tags not in the desired list
-            var tagsToRemove = book.BookTags
-                .Where(bt => bt.Tag.UserId != userId || !desiredTagNamesLower.Contains(bt.Tag.NormalizedName))
-                .ToList();
-
-            if (tagsToRemove.Any())
-            {
-                _context.BookTags.RemoveRange(tagsToRemove);
-            }
-
-            // Names of tags to add: Desired tags not currently associated
-            var tagNamesToAdd = desiredTagNamesLower.Except(currentTagsLower).ToList();
-
-            // We need the Tag entities (existing or newly created) for these names
-            // var tagsToAdd = desiredTags.Where(t => tagNamesToAdd.Contains(t.Name.ToLowerInvariant())).ToList();
-
-
-            // 5. Save Changes (Gets IDs for new Tags, applies removals)
             try
             {
-                // Save changes including new Tags before creating new BookTags
-                await _context.SaveChangesAsync();
-
-                // Now create new BookTag associations using the potentially newly generated TagIds
-                if (tagNamesToAdd.Any())
+                return await LessonStudyActivity.AtomicAsync<IActionResult>(_context, userId, async () =>
                 {
-                     // Re-fetch the desired tags now that they have IDs
-                     var finalTagsToAdd = await _context.Tags
-                         .Where(t => t.UserId == userId && tagNamesToAdd.Contains(t.NormalizedName))
-                         .ToListAsync();
+                    // 1. Fetch Book with current Tags inside the user lock
+                    var book = await _context.Books
+                        .Include(b => b.BookTags)
+                            .ThenInclude(bt => bt.Tag)
+                        .Where(b => b.BookId == id && b.UserId == userId)
+                        .FirstOrDefaultAsync();
 
-                     foreach (var tag in finalTagsToAdd)
-                     {
-                         // Double-check if association already exists (shouldn't due to prior removal logic, but safe)
-                         if (!book.BookTags.Any(bt => bt.TagId == tag.TagId))
-                         {
-                              _context.BookTags.Add(new BookTag { BookId = book.BookId, TagId = tag.TagId });
-                         }
-                     }
-                     // Save the new associations
-                     await _context.SaveChangesAsync();
-                }
+                    if (book == null)
+                    {
+                        return NotFound();
+                    }
 
+                    // 2. Update basic properties
+                    book.Title = updateBookDto.Title;
+                    book.Description = updateBookDto.Description ?? book.Description;
+
+                    // 3. Process Incoming Tags
+                    var desiredTags = new List<Tag>();
+                    var newTagsToCreate = new List<Tag>();
+                    var desiredTagNamesLower = new List<string>();
+
+                    if (updateBookDto.Tags != null)
+                    {
+                        desiredTagNamesLower = updateBookDto.Tags
+                            .Where(t => !string.IsNullOrWhiteSpace(t))
+                            .Select(t => t.Trim().ToLowerInvariant())
+                            .Distinct()
+                            .ToList();
+
+                        if (desiredTagNamesLower.Any())
+                        {
+                            var existingTags = await _context.Tags
+                                .Where(t => t.UserId == userId && desiredTagNamesLower.Contains(t.NormalizedName))
+                                .ToListAsync();
+
+                            desiredTags.AddRange(existingTags);
+
+                            var existingTagNamesLower = existingTags.Select(t => t.NormalizedName).ToList();
+                            var tagsToCreateNames = desiredTagNamesLower.Except(existingTagNamesLower).ToList();
+
+                            foreach (var tagName in tagsToCreateNames)
+                            {
+                                if (tagName.Length <= 50)
+                                {
+                                    var newTag = new Tag { UserId = userId, Name = tagName, NormalizedName = tagName };
+                                    newTagsToCreate.Add(newTag);
+                                    desiredTags.Add(newTag);
+                                }
+                                else
+                                {
+                                    _logger.LogWarning("Skipping tag '{TagName}' during update because it exceeds the maximum length of 50 characters.", tagName);
+                                }
+                            }
+                        }
+                    }
+
+                    if (newTagsToCreate.Any())
+                    {
+                        _context.Tags.AddRange(newTagsToCreate);
+                    }
+
+                    // 4. Synchronize BookTag Associations
+                    var currentTagsLower = book.BookTags.Where(bt => bt.Tag.UserId == userId).Select(bt => bt.Tag.NormalizedName).ToList();
+                    var tagsToRemove = book.BookTags
+                        .Where(bt => bt.Tag.UserId != userId || !desiredTagNamesLower.Contains(bt.Tag.NormalizedName))
+                        .ToList();
+
+                    if (tagsToRemove.Any())
+                    {
+                        _context.BookTags.RemoveRange(tagsToRemove);
+                    }
+
+                    var tagNamesToAdd = desiredTagNamesLower.Except(currentTagsLower).ToList();
+
+                    // 5. Save Changes inside the transaction
+                    await _context.SaveChangesAsync();
+
+                    if (tagNamesToAdd.Any())
+                    {
+                        var finalTagsToAdd = await _context.Tags
+                            .Where(t => t.UserId == userId && tagNamesToAdd.Contains(t.NormalizedName))
+                            .ToListAsync();
+
+                        foreach (var tag in finalTagsToAdd)
+                        {
+                            if (!book.BookTags.Any(bt => bt.TagId == tag.TagId))
+                            {
+                                _context.BookTags.Add(new BookTag { BookId = book.BookId, TagId = tag.TagId });
+                            }
+                        }
+                        await _context.SaveChangesAsync();
+                    }
+
+                    return NoContent();
+                });
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -3001,20 +3192,13 @@ namespace LinguaReadApi.Controllers
                 {
                     return NotFound();
                 }
-                else
-                {
-                    throw;
-                }
+                throw;
             }
-            catch (DbUpdateException ex) // Catch potential issues during save
+            catch (DbUpdateException ex)
             {
-                // Log error, return appropriate status code
                 _logger.LogError(ex, "Error updating book tags");
                 return StatusCode(StatusCodes.Status500InternalServerError, "An error occurred while updating tags.");
             }
-
-
-            return NoContent();
         }
 
         // DELETE: api/books/5
@@ -3053,9 +3237,9 @@ namespace LinguaReadApi.Controllers
 
             // Clean up the book's media from disk — audiobook tracks, extracted EPUB assets and the
             // Hardcover cover. Runs after the DB delete committed and never fails the request.
-            BookAssetStorage.DeleteBookAssets(userId, id, _logger, WebRoot);
+            BookAssetStorage.DeleteBookAssets(userId, id, _logger, EffectiveWebRoot);
             foreach (var path in lessonAudioPaths)
-                BookAssetStorage.DeleteAudioLessonFile(path, _logger, WebRoot);
+                BookAssetStorage.DeleteAudioLessonFile(path, _logger, EffectiveWebRoot);
 
             return NoContent();
         }
@@ -3153,70 +3337,74 @@ namespace LinguaReadApi.Controllers
         /// </summary>
         private static class ImportRegex
         {
+            public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
             private const RegexOptions Hot = RegexOptions.Compiled;
 
-            public static readonly Regex HtmlComment = new(@"<!--.*?-->", Hot | RegexOptions.Singleline);
-            public static readonly Regex ScriptOrStyleElement = new(@"<(script|style)\b[^>]*>.*?</\1>", Hot | RegexOptions.Singleline | RegexOptions.IgnoreCase);
-            // Chapter extraction also drops <head> and <nav>. <head> holds the document <title>
-            // (often a placeholder like "ebook"), which would otherwise leak into every file as a
-            // paragraph. <nav> is the EPUB 3 table of contents / landmarks: publishers often put
-            // that document in the spine, and its link list is not reading material.
-            public static readonly Regex NonContentElement = new(@"<(script|style|head|nav)\b[^>]*>.*?</\1\s*>", Hot | RegexOptions.Singleline | RegexOptions.IgnoreCase);
-            public static readonly Regex HtmlToken = new(@"<img\b[^>]*>|</?[^>]+>|[^<]+", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex RubyAnnotationOpen = new(@"^<(rt|rp)\b(?![^>]*/>)", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex RubyAnnotationClose = new(@"^</(rt|rp)\s*>$", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex RubyContainerOpen = new(@"^<rtc\b(?![^>]*/>)", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex RubyContainerClose = new(@"^</rtc\s*>$", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex RubyBaseOrBoundaryTag = new(@"^(?:</?ruby\b|</?rb\b)", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex BrTag = new(@"^<br\s*/?>$", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex ImgTag = new(@"^<img\b", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex HeadingOpen = new(@"^<h[1-6]\b", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex HeadingClose = new(@"^</h[1-6]\s*>$", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex FigcaptionOpen = new(@"^<figcaption\b", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex FigcaptionClose = new(@"^</figcaption\s*>$", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex BlockOpen = new(@"^<(p|div|section|article|aside|header|footer|nav|figure|blockquote|pre|li|tr)\b", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex BlockClose = new(@"^</(p|div|section|article|aside|header|footer|nav|figure|blockquote|pre|li|tr)\s*>$", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex HrTag = new(@"^<hr\b", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex CellOpen = new(@"^<(td|th)\b", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex CellClose = new(@"^</(td|th)\s*>$", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex CaptionInlineTag = new(@"^</?(span|em|strong|b|i|small|a)\b", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex PageBreakStyle = new(@"(?:page-break-before\s*:\s*always|break-before\s*:\s*(?:page|always))", Hot | RegexOptions.IgnoreCase);
-            public static readonly Regex SentenceChunk = new(@"[^.!?…]+(?:[.!?…]+(?:""|”|'|’)?|$)", Hot);
-            public static readonly Regex HorizontalWhitespace = new(@"[ \t\f\v]+", Hot);
-            public static readonly Regex SpacesAroundNewline = new(@" *\n *", Hot);
-            public static readonly Regex ExcessNewlines = new(@"\n{3,}", Hot);
-            public static readonly Regex ParagraphBreak = new(@"\r?\n\s*\r?\n+", Hot);
-            public static readonly Regex SentenceBreak = new(@"(?<=[.!?])\s+", Hot);
+            public static readonly Regex HtmlToken = new(@"<img\b[^>]*>|</?[^>]+>|[^<]+", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex RubyAnnotationOpen = new(@"^<(rt|rp)\b(?![^>]*/>)", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex RubyAnnotationClose = new(@"^</(rt|rp)\s*>$", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex RubyContainerOpen = new(@"^<rtc\b(?![^>]*/>)", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex RubyContainerClose = new(@"^</rtc\s*>$", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex RubyBaseOrBoundaryTag = new(@"^(?:</?ruby\b|</?rb\b)", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex BrTag = new(@"^<br\s*/?>$", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex ImgTag = new(@"^<img\b", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex HeadingOpen = new(@"^<h[1-6]\b", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex HeadingClose = new(@"^</h[1-6]\s*>$", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex FigcaptionOpen = new(@"^<figcaption\b", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex FigcaptionClose = new(@"^</figcaption\s*>$", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex BlockOpen = new(@"^<(p|div|section|article|aside|header|footer|nav|figure|blockquote|pre|li|tr)\b", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex BlockClose = new(@"^</(p|div|section|article|aside|header|footer|nav|figure|blockquote|pre|li|tr)\s*>$", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex HrTag = new(@"^<hr\b", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex CellOpen = new(@"^<(td|th)\b", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex CellClose = new(@"^</(td|th)\s*>$", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex CaptionInlineTag = new(@"^</?(span|em|strong|b|i|small|a)\b", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex PageBreakStyle = new(@"(?:page-break-before\s*:\s*always|break-before\s*:\s*(?:page|always))", Hot | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex SentenceChunk = new(@"[^.!?…]+(?:[.!?…]+(?:""|”|'|’)?|$)", Hot, Timeout);
+            public static readonly Regex HorizontalWhitespace = new(@"[ \t\f\v]+", Hot, Timeout);
+            public static readonly Regex SpacesAroundNewline = new(@" *\n *", Hot, Timeout);
+            public static readonly Regex ExcessNewlines = new(@"\n{3,}", Hot, Timeout);
+            public static readonly Regex ParagraphBreak = new(@"\r?\n\s*\r?\n+", Hot, Timeout);
+            public static readonly Regex SentenceBreak = new(@"(?<=[.!?])\s+", Hot, Timeout);
 
             // Book description (NormalizeEpubHtmlToText): once per upload.
-            public static readonly Regex RubyAnnotationElement = new(@"<(?:rtc\b[^>]*>.*?(?:</rtc\s*>|(?=</?(?:ruby|rb|rtc|p|div|h[1-6]|li|td|th|blockquote)\b))|(?:rt|rp)\b[^>]*>.*?(?:</(?:rt|rp)\s*>|(?=</?(?:ruby|rb|rt|rp|rtc|p|div|h[1-6]|li|td|th|blockquote)\b)))", Hot | RegexOptions.Singleline | RegexOptions.IgnoreCase);
-            public static readonly Regex BrTagAnywhere = new(@"<br\s*/?>", RegexOptions.IgnoreCase);
-            public static readonly Regex DescriptionBlockClose = new(@"</(p|div|section|article|aside|header|footer|nav|figure|figcaption|blockquote|pre|li|h[1-6])\s*>", RegexOptions.IgnoreCase);
-            public static readonly Regex TrClose = new(@"</(tr)\s*>", RegexOptions.IgnoreCase);
-            public static readonly Regex HrTagAnywhere = new(@"<(hr)\b[^>]*>", RegexOptions.IgnoreCase);
-            public static readonly Regex CellOpenAnywhere = new(@"<(td|th)\b[^>]*>", RegexOptions.IgnoreCase);
-            public static readonly Regex CellCloseAnywhere = new(@"</(td|th)\s*>", RegexOptions.IgnoreCase);
-            public static readonly Regex AnyTag = new(@"<[^>]*>");
+            public static readonly Regex RubyAnnotationElement = new(@"<(?:rtc\b[^>]*>.*?(?:</rtc\s*>|(?=</?(?:ruby|rb|rtc|p|div|h[1-6]|li|td|th|blockquote)\b))|(?:rt|rp)\b[^>]*>.*?(?:</(?:rt|rp)\s*>|(?=</?(?:ruby|rb|rt|rp|rtc|p|div|h[1-6]|li|td|th|blockquote)\b)))", Hot | RegexOptions.Singleline | RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex BrTagAnywhere = new(@"<br\s*/?>", RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex DescriptionBlockClose = new(@"</(p|div|section|article|aside|header|footer|nav|figure|figcaption|blockquote|pre|li|h[1-6])\s*>", RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex TrClose = new(@"</(tr)\s*>", RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex HrTagAnywhere = new(@"<(hr)\b[^>]*>", RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex CellOpenAnywhere = new(@"<(td|th)\b[^>]*>", RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex CellCloseAnywhere = new(@"</(td|th)\s*>", RegexOptions.IgnoreCase, Timeout);
+            public static readonly Regex AnyTag = new(@"<[^>]*>", RegexOptions.None, Timeout);
 
             // Artifact keys (title / file stem variants): a handful of short strings per upload.
-            public static readonly Regex ArtifactTrailingSuffix = new(@"(?:_|-)(?:\d+|[a-f0-9]{6,}|part\d+|page\d+|copy)$");
-            public static readonly Regex ArtifactAfterFormatToken = new(@"^(.+?_(?:epub|pdf|mobi|azw3))(?:_.+)$");
-            public static readonly Regex ArtifactCommonSuffix = new(@"(?:_|-)?(?:epub|pdf|mobi|azw3|book|novel)$");
-            public static readonly Regex UnderscoreRun = new(@"_+");
+            public static readonly Regex ArtifactTrailingSuffix = new(@"(?:_|-)(?:\d+|[a-f0-9]{6,}|part\d+|page\d+|copy)$", RegexOptions.None, Timeout);
+            public static readonly Regex ArtifactAfterFormatToken = new(@"^(.+?_(?:epub|pdf|mobi|azw3))(?:_.+)$", RegexOptions.None, Timeout);
+            public static readonly Regex ArtifactCommonSuffix = new(@"(?:_|-)?(?:epub|pdf|mobi|azw3|book|novel)$", RegexOptions.None, Timeout);
+            public static readonly Regex UnderscoreRun = new(@"_+", RegexOptions.None, Timeout);
         }
 
         private sealed class EpubExtractionContext
         {
             public EpubExtractionContext(EpubBook book, string absoluteAssetRoot, string relativeAssetRoot)
+                : this(book, absoluteAssetRoot, relativeAssetRoot, true, default)
+            {
+            }
+
+            public EpubExtractionContext(EpubBook book, string absoluteAssetRoot, string relativeAssetRoot,
+                bool allowSvg = true, CancellationToken cancellationToken = default)
             {
                 Book = book;
                 AbsoluteAssetRoot = absoluteAssetRoot;
                 RelativeAssetRoot = relativeAssetRoot;
+                AllowSvg = allowSvg;
+                CancellationToken = cancellationToken;
             }
 
             public EpubBook Book { get; }
             public string AbsoluteAssetRoot { get; }
             public string RelativeAssetRoot { get; }
+            public bool AllowSvg { get; }
+            public CancellationToken CancellationToken { get; }
             public int NextImageIndex { get; set; } = 1;
             public Dictionary<string, string> SavedImages { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -3240,7 +3428,7 @@ namespace LinguaReadApi.Controllers
                             }
                         }
                         catch { /* EPUB may not have CSS */ }
-                        _pageBreakClasses = ChapterDetectionService.BuildPageBreakClasses(cssTexts);
+                        _pageBreakClasses = ChapterDetectionService.BuildPageBreakClasses(cssTexts, CancellationToken);
                     }
                     return _pageBreakClasses;
                 }

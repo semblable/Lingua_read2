@@ -143,6 +143,7 @@ export const uploadWithProgress = (
 export type FetchApiOptions = Omit<RequestInit, 'headers'> & {
   headers?: Record<string, string>;
   suppressAuthRedirect?: boolean;
+  background?: boolean;
 };
 
 export class ApiError extends Error {
@@ -216,7 +217,7 @@ export const fetchApi = async <T = unknown>(
   endpoint: string,
   options: FetchApiOptions = {}
 ): Promise<T> => {
-  const { suppressAuthRedirect, ...requestOptions } = options;
+  const { suppressAuthRedirect, background, ...requestOptions } = options;
   if (!endpoint.startsWith('/')) {
     endpoint = '/' + endpoint;
   }
@@ -236,7 +237,7 @@ export const fetchApi = async <T = unknown>(
     const requestConfig: RequestInit = {
       ...requestOptions,
       ...(request.signal ? { signal: request.signal } : {}),
-      headers: { ...headers, ...accountHeaders(true) },
+      headers: { ...headers, ...accountHeaders(!background) },
       credentials: 'include',
       mode: 'cors'
     };
@@ -348,7 +349,8 @@ export const fetchApiDownload = async (
     endpoint = '/' + endpoint;
   }
 
-  const request = withAccountAbort(options.signal);
+  const { background = false, ...fetchOptions } = options;
+  const request = withAccountAbort(fetchOptions.signal);
   try {
     const headers: Record<string, string> = {
       Accept: 'application/octet-stream',
@@ -356,9 +358,9 @@ export const fetchApiDownload = async (
     };
 
     const requestConfig: RequestInit = {
-      ...options,
+      ...fetchOptions,
       ...(request.signal ? { signal: request.signal } : {}),
-      headers: { ...headers, ...accountHeaders(true) },
+      headers: { ...headers, ...accountHeaders(!background) },
       credentials: 'include',
       mode: 'cors'
     };

@@ -704,6 +704,46 @@ provides them. Treat full-library migration and scheduling as separate work.
 · [Lute CSV](https://luteorg.github.io/lute-manual/usage/terms/link-parent-child-statuses.html)
 · [LingQ CSV](https://www.lingq.com/blog/lingq-7/)
 
+## Independent review hardening (post-5f592f03)
+
+An independent multi-area defensive review at commit `5f592f03` hardened the
+following paths without altering the mode contracts, permission tables,
+ownership boundaries or release gates above:
+
+- **Authentication, email and host lifecycle:** Rejected
+  `LINGUAREAD_LOCAL_MODE=true` in new modes; omitted `InstallationId` from
+  anonymous `/api/auth/status`; extended idle-activity sliding to study,
+  operator and profile-owner endpoints (excluding `/api/internal`); enforced
+  ASCII local parts plus punycode canonicalization on email claims; added
+  bounded retries in `RecoveryMailQueue`; compensated failed SMTP deliveries for
+  email-change and invite creation (`503`); cleared legacy password/lockout
+  state across `convert` (`online`) and `recover-operator`; and restricted
+  `presets-add` to absolute sanitized JSON files.
+- **Browser isolation and offline safety:** Prevented unconfirmed offline
+  logout and startup outage `Retry` reloads from clearing recovery grant links;
+  preserved queued audio work across `403 capability_unavailable`; scoped
+  in-flight vocabulary, reader settings and dictionary requests with account
+  context and abort signals; tightened `SessionGuard` input blocking and DOM
+  hidden-state syncing; added `BroadcastChannel` fallback when `localStorage`
+  quotas throw; and restricted rendered EPUB assets to safe raster image types.
+- **Study isolation, migrations, backup and edge hardening:** Guarded
+  `/epub_assets/` serving and stripped `.svg` EPUB assets in pilot modes;
+  bounded EPUB HTML/CSS stripping to linear time with cancellation/timeout
+  handling; enforced caller `DefaultLanguageId` checks, chapter language
+  immutability, cross-language SRS mining checks, batch folder ownership checks
+  and fair round-robin word linking; rejected pre-baseline stray account tables
+  and POSIX whitespace tag collisions before schema mutation; aligned nginx rate
+  limiting (`auth_password` vs `auth_account`) and 33 MiB internal upload
+  enforcement; hardened `backup.sh` / `refresh-from-prod.sh` / `health-watch.sh`
+  (umask `077`, atomic partial dumps, crash-loop checks); and added synthetic
+  regression tests for server, Postgres, client and Docker backup paths.
+- **Remaining open external and operational gates:** Staging/production TLS
+  validation, real external SMTP delivery and wall-clock next-day study remain
+  open for `online`; target workstation LAN-denial verification remains open for
+  `shared-local`; production environment/workflow records and physical phone
+  verification in `DEPLOYMENT_EVIDENCE.md` remain pending; and CI execution of
+  `verification/cutover.py` and `verification/restore.py` remains follow-up work.
+
 ## Estimation and later work
 
 Estimate local release after the inventory, zero-profile boot and upgrade

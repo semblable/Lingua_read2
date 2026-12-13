@@ -1,11 +1,12 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
-import { accountSession, announceChange, bindAccount, can, invalidateAccount, lockedContext, noteActivity, sessionEvent } from '../utils/accountSession';
+import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
 import { authStatus, AuthStatusUnavailable } from '../utils/api/auth';
 import { getAllLanguages, updateUserSettings } from '../utils/api';
 import type { Language } from '../utils/api/languages';
 import { SettingsContext } from '../contexts/SettingsContext';
+import { useAuthStore } from '../utils/store';
 import { OperatorPanel } from './OperatorPanel';
 
 import { grantAction, grantToken, hasGrant } from '../utils/accountLinks';
@@ -16,7 +17,7 @@ const titles = {
   'forgot-password': 'Forgot password?', 'reset-password': 'Reset password', 'verify-email': 'Confirm email change'
 };
 type Action = keyof typeof titles;
-const credentialsChanged = 'linguaReadCredentialsChanged';
+const credentialsChanged = credentialsChangedEvent;
 const message = (error: unknown) => error instanceof Error ? error.message : 'Unable to reach LinguaRead. Please retry.';
 const frame = (children: React.ReactNode) => <main className="container py-5" style={{ maxWidth: 520 }}>
   <p className="fw-semibold text-center fs-4">LinguaRead</p>
@@ -81,13 +82,15 @@ export function AccountGate({ error }: { error?: string }) {
         if (['bootstrap','enroll','forgot-password'].includes(action)) {
           setNotice('If eligible, you will receive an email with the next step. Check your inbox.');
         } else {
-          if (action === 'verify-email' || action === 'reset-password') {
+          if (action === 'verify' || action === 'verify-email' || action === 'reset-password') {
             // A proof may belong to a different person from the current cookie.
             // Revalidate other tabs without locking an unrelated reader out.
-            try { localStorage.setItem(credentialsChanged, crypto.randomUUID()); } catch { /* recheck on focus */ }
+            if (action === 'verify-email' || action === 'reset-password') {
+              announceCredentialsChanged();
+            }
             const current = await authStatus().catch(() => undefined);
-            if (current?.account?.isAuthenticated && current.account.sessionContext === account?.sessionContext) {
-              setPreservedSession(true);
+            if (current?.account?.isAuthenticated) {
+              setPreservedSession(current.account.sessionContext === account?.sessionContext);
               setNotice('Account updated. This browser is still signed in to a different account.');
               return;
             }
@@ -106,7 +109,7 @@ export function AccountGate({ error }: { error?: string }) {
   if (error) return frame(<>
     <h1 className="h4">Unable to open LinguaRead</h1>
     <Alert variant="warning">{error}</Alert>
-    <Button onClick={() => location.reload()}>Retry</Button>
+    <Button onClick={() => hasGrant() ? void useAuthStore.getState().checkAuth() : location.reload()}>Retry</Button>
     {error.includes('Sign-out') && <Button variant="link" onClick={() => void signOutAccount(true)}>Retry sign-out</Button>}
   </>);
   if (notice) return frame(<><p role="status">{notice}</p><a href="/">Return to LinguaRead</a>
@@ -117,15 +120,21 @@ export function AccountGate({ error }: { error?: string }) {
   return frame(<>
     <h1 className="h4 mb-3">{titles[action]}</h1>
     {problem && <Alert variant="danger">{problem}
-      {hasGrant() && <div>Request a new link or contact the operator. <a href="/">Return to sign-in</a></div>}
+      {hasGrant() && <div>Request a new link or contact the operator. <a href="/">{account?.isAuthenticated ? 'Return to LinguaRead' : 'Return to sign-in'}</a></div>}
     </Alert>}
     {recipient && <p>For <strong>{recipient}</strong></p>}
-    {action === 'verify' && problem && <Button variant="link" onClick={() => {
+    {action === 'verify' && problem && <Button variant="link" disabled={busy} onClick={() => {
+      if (busy) return;
+      setBusy(true);
       void accountRequest('/auth/online/resend', { token: grantToken })
         .then(() => setNotice('Check your email for a new verification link.'))
-        .catch(err => setProblem(message(err)));
+        .catch(err => setProblem(message(err)))
+        .finally(() => setBusy(false));
     }}>Resend verification</Button>}
-    <fieldset disabled={busy || (!local && hasGrant() && action !== 'bootstrap' && !recipient)}>
+    {action === 'reset-password' && problem && <Button variant="link" disabled={busy} onClick={() => change('forgot-password')}>
+      Request a new reset link
+    </Button>}
+    <fieldset disabled={busy || (!local && hasGrant() && action !== 'bootstrap' && action !== 'forgot-password' && !recipient)}>
       {action === 'picker' ? <>
         {!profiles && !problem && <p role="status">Loading profiles…</p>}
         {profiles?.length === 0 && <p>Start your own library, vocabulary and review history on this computer.</p>}
@@ -169,9 +178,21 @@ export function AccountGate({ error }: { error?: string }) {
 
 export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [locked, setLocked] = useState(false);
-  const [checking, setChecking] = useState(false);
+  const [unconfirmedLogout, setUnconfirmedLogout] = useState(false);
+  const [checking, setChecking] = useState(() => typeof document !== 'undefined' && document.hidden);
   const [offlineCheck, setOfflineCheck] = useState(false);
   const [retryingOffline, setRetryingOffline] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const blockInputRef = useRef(checking);
+
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.hidden = checking || offlineCheck;
+  }, [checking, offlineCheck]);
+
+  useEffect(() => {
+    blockInputRef.current = checking && !offlineCheck && !locked;
+  }, [checking, offlineCheck, locked]);
+
   useEffect(() => {
     let alive = true;
     let request = 0;
@@ -185,14 +206,20 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       return deadlines.some(d => d <= Date.now());
     };
     const lock = () => { setLocked(true); };
+    const logoutUnconfirmed = () => { blockInputRef.current = false; setUnconfirmedLogout(true); setLocked(true); };
     const unavailable = () => {
+      blockInputRef.current = false;
       setChecking(true);
       setOfflineCheck(true);
       setRetryingOffline(false);
     };
     const recheck = async () => {
       const current = ++request;
-      if (document.hidden) return;
+      if (document.hidden) {
+        if (contentRef.current) contentRef.current.hidden = true;
+        setChecking(true);
+        return;
+      }
       try {
         const result = await authStatus();
         if (!alive || request !== current) return;
@@ -200,6 +227,8 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
           return invalidateAccount();
         bindAccount(result.account);
         schedule(result.account);
+        blockInputRef.current = false;
+        if (contentRef.current) contentRef.current.hidden = false;
         setOfflineCheck(false);
         setRetryingOffline(false);
         setChecking(false);
@@ -218,23 +247,34 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       const targetAt = Math.min(earliestDeadline, Date.now() + 300000);
       clearTimeout(timeout);
       timeout = window.setTimeout(() => {
-        if (deadlineExpired()) setChecking(true);
+        if (deadlineExpired()) {
+          if (contentRef.current) contentRef.current.hidden = true;
+          setChecking(true);
+        }
         void recheck();
       }, Math.max(1000, targetAt - Date.now()));
     }
-    const hide = () => { ++request; setChecking(true); };
+    const hide = () => {
+      ++request;
+      blockInputRef.current = true;
+      if (contentRef.current) contentRef.current.hidden = true;
+      setChecking(true);
+    };
     const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted) setChecking(true);
+      if (e.persisted) hide();
       if (!document.hidden) void recheck();
     };
     const onVisibilityChange = () => {
       if (document.hidden) hide();
-      else void recheck();
+      else {
+        hide();
+        void recheck();
+      }
     };
     const onOffline = () => { ++request; unavailable(); };
     const silentWake = () => {
       if (document.hidden) return;
-      if (deadlineExpired()) setChecking(true);
+      if (deadlineExpired()) hide();
       void recheck();
     };
     const manualRecheck = () => { void recheck(); };
@@ -245,22 +285,47 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         if (!document.hidden) void recheck();
       }
     };
-    const events = { 'linguaread:locked': lock, 'linguaread:recheck': manualRecheck, 'linguaread:unavailable': onOffline, storage,
+    const stopChannel = subscribeAccountEvents(type => {
+      if (type === 'session-changed') invalidateAccount();
+      else if (type === 'credentials-changed') {
+        hide();
+        if (!document.hidden) void recheck();
+      }
+    });
+    const blockInteraction = (event: Event) => {
+      if (blockInputRef.current) {
+        event.stopImmediatePropagation();
+      }
+    };
+    const events = { 'linguaread:locked': lock, 'linguaread:logout-unconfirmed': logoutUnconfirmed,
+      'linguaread:recheck': manualRecheck, 'linguaread:unavailable': onOffline, storage,
       pagehide: hide, pageshow: onPageShow, focus: silentWake, online: silentWake, offline: onOffline,
       pointerdown: noteActivity, keydown: noteActivity };
+    window.addEventListener('keydown', blockInteraction, true);
+    window.addEventListener('pointerdown', blockInteraction, true);
     for (const [name, handler] of Object.entries(events)) window.addEventListener(name, handler as EventListener);
     document.addEventListener('visibilitychange', onVisibilityChange);
-    schedule(accountSession()!);
+    if (document.hidden) void recheck();
+    else schedule(accountSession()!);
     return () => {
       alive = false;
       clearTimeout(timeout);
+      stopChannel();
+      window.removeEventListener('keydown', blockInteraction, true);
+      window.removeEventListener('pointerdown', blockInteraction, true);
       for (const [name, handler] of Object.entries(events)) window.removeEventListener(name, handler as EventListener);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
-  if (locked) return frame(<><h1 className="h4">Study session closed</h1>
-    <p>Check any unconfirmed edits when you return. Offline edits are unavailable.</p>
-    <a className="btn btn-primary" href="/">Continue</a></>);
+  if (locked) return frame(<>
+    <h1 className="h4">{unconfirmedLogout ? 'Sign-out unconfirmed' : 'Study session closed'}</h1>
+    <p>{unconfirmedLogout
+      ? 'Sign-out could not be confirmed. Your reader is hidden, but the session may still be active on the server. Reconnect and retry sign-out.'
+      : 'Check any unconfirmed edits when you return. Offline edits are unavailable.'}</p>
+    {unconfirmedLogout
+      ? <Button onClick={() => void signOutAccount(true)}>Retry sign-out</Button>
+      : <a className="btn btn-primary" href="/">Continue</a>}
+  </>);
   return <>
     {offlineCheck && frame(<>
       <h1 className="h4">Unable to verify session</h1>
@@ -270,7 +335,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         window.dispatchEvent(new Event('linguaread:recheck'));
       }}>{retryingOffline ? 'Checking…' : 'Retry'}</Button>
     </>)}
-    {!offlineCheck && <div hidden={checking}>{children}</div>}
+    <div ref={contentRef} hidden={checking || offlineCheck}>{children}</div>
   </>;
 }
 

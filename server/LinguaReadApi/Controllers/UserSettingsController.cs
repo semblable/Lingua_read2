@@ -225,10 +225,29 @@ namespace LinguaReadApi.Controllers
             if (IsProfileSession)
             {
                 updateDto = StudySettingsFields.Update(updateDto);
-                if (updateDto.DefaultLanguageId is { } languageId && languageId != 0 &&
-                    !await _context.Languages.AnyAsync(x => x.LanguageId == languageId))
-                    return BadRequest(new { code = "preset_missing" });
+                if (updateDto.DefaultLanguageId is { } languageId && languageId != 0)
+                {
+                    return await LessonStudyActivity.AtomicAsync<ActionResult<UserSettingsDto>>(_context, userId, async () =>
+                    {
+                        var exists = _context.Database.IsNpgsql()
+                            ? (await _context.Languages.FromSqlInterpolated(
+                                $"""SELECT * FROM "Languages" WHERE "LanguageId" = {languageId} FOR KEY SHARE""").ToListAsync()).Count > 0
+                            : await _context.Languages.AnyAsync(x => x.LanguageId == languageId);
+                        if (!exists)
+                            return BadRequest(new { code = "preset_missing" });
+                        return await SaveUserSettingsAsync(userId, updateDto, timezoneOffsetMinutes);
+                    });
+                }
             }
+
+            return await SaveUserSettingsAsync(userId, updateDto, timezoneOffsetMinutes);
+        }
+
+        private async Task<ActionResult<UserSettingsDto>> SaveUserSettingsAsync(
+            Guid userId,
+            UpdateUserSettingsDto updateDto,
+            int timezoneOffsetMinutes)
+        {
             
             var settings = await _context.UserSettings
                 .FirstOrDefaultAsync(s => s.UserId == userId);

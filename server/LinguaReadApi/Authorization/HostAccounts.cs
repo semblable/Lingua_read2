@@ -84,6 +84,8 @@ internal static class HostAccounts
                         Console.WriteLine($"{preset.LanguageId} {preset.Code} {preset.Name}");
                     return;
                 case ["presets-add", _, var path] when marker.Mode == AccountMode.SharedLocal:
+                    if (!Path.IsPathFullyQualified(path))
+                        throw new InvalidOperationException("Supply an absolute path to the preset JSON file.");
                     await using (var input = File.OpenRead(path))
                     {
                         var preset = await JsonSerializer.DeserializeAsync<Language>(input,
@@ -91,7 +93,16 @@ internal static class HostAccounts
                             ?? throw new InvalidOperationException("The preset file is empty.");
                         if (preset.LanguageId != 0 || string.IsNullOrWhiteSpace(preset.Name) || string.IsNullOrWhiteSpace(preset.Code))
                             throw new InvalidOperationException("A new preset needs a name, language code and no existing ID.");
-                        var created = await services.GetRequiredService<ILanguageService>().CreateLanguageAsync(preset);
+                        var sanitized = LinguaReadApi.Controllers.LanguagesController.ToPreset(preset);
+                        sanitized.LanguageId = 0;
+                        var created = await AtomicAsync(db, async () =>
+                        {
+                            db.Languages.Add(sanitized);
+                            Audit(db, null, null, "presets-add", clock.GetUtcNow());
+                            await db.SaveChangesAsync(ct);
+                            return sanitized;
+                        });
+                        (services.GetRequiredService<ILanguageService>() as LanguageService)?.InvalidateLanguagesCache();
                         Console.WriteLine($"Created preset {created.LanguageId} {created.Code}.");
                     }
                     return;
@@ -165,7 +176,7 @@ internal static class HostAccounts
             user.AccessFailedCount = 0;
             user.LockoutEnd = null;
             user.LockoutEnabled = true;
-            if (unlock) user.PasswordHash = null;
+            if (unlock || mode == AccountMode.Online) user.PasswordHash = null;
             var local = mode == AccountMode.SharedLocal;
             db.AccountAccess.Add(new AccountAccess
             {
@@ -218,6 +229,9 @@ internal static class HostAccounts
                 user.Email = null;
                 user.NormalizedEmail = null;
                 user.EmailConfirmed = false;
+                user.PasswordHash = null;
+                user.AccessFailedCount = 0;
+                user.LockoutEnd = null;
             }
             var proof = OnlineAccounts.MakeGrant(db, installation, recoveryId == null ? OnlineAccounts.Bootstrap :
                 OnlineAccounts.RecoverOperator, installation.Id, null, now.AddMinutes(30));

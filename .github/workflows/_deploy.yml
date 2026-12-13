@@ -121,9 +121,13 @@ jobs:
             chmod 600 .env
 
             # Ensure TLS certs exist for the SSL Nginx config.
-            # If real certs are not provisioned yet, generate a temporary self-signed pair.
+            # Production requires real provisioned certificates; staging may generate temporary self-signed certs.
             mkdir -p certs
             if [ ! -s certs/fullchain.pem ] || [ ! -s certs/privkey.pem ]; then
+              if [ "${{ inputs.environment }}" = "production" ]; then
+                echo "::error::Production TLS certs missing at ./certs/fullchain.pem or ./certs/privkey.pem; refusing self-signed fallback."
+                exit 1
+              fi
               echo "TLS certs missing at ./certs; generating self-signed certs (temporary)"
               if ! command -v openssl >/dev/null 2>&1; then
                 sudo apt-get update
@@ -145,24 +149,30 @@ jobs:
             echo "$GHCR_TOKEN" | $DOCKER login ghcr.io -u "$GHCR_ACTOR" --password-stdin
 
             # Staging's nightly refresh-from-prod runs inside the backup container, which this deploy
-            # recreates below; killing it mid-run leaves production's media next to the old
-            # database until the next night. Give a running refresh up to 5 minutes to finish (this
-            # SSH step times out at 10). One still running after that is safe to interrupt: its
-            # database swap is a single transaction, so it just runs again the next night.
-            # `|| true`: no backup container (first deploy, or no rclone.conf) means nothing to wait for.
+            # recreates below. Never interrupt a running refresh or deploy over an unresolved
+            # cutover marker (/backups/prod-refresh/cutover).
             if [ -n "$(dc --profile backup ps -q backup 2>/dev/null || true)" ]; then
-              for i in $(seq 1 30); do
+              if dc --profile backup exec -T backup test -f /backups/prod-refresh/cutover 2>/dev/null; then
+                echo "::error::Unresolved staging refresh cutover marker (/backups/prod-refresh/cutover); recover staging before deploying."
+                exit 1
+              fi
+              for i in $(seq 1 45); do
                 if ! dc --profile backup exec -T backup pgrep -f refresh-from-prod.sh >/dev/null 2>&1; then
                   break
                 fi
                 if [ "$i" = 1 ]; then
-                  echo "Waiting for the running staging refresh to finish (up to 5 min)..."
+                  echo "Waiting for the running staging refresh to finish (up to 7.5 min)..."
                 fi
-                if [ "$i" = 30 ]; then
-                  echo "::warning::The staging refresh is still running after 5 minutes; deploying anyway (it runs again tonight)."
+                if [ "$i" = 45 ]; then
+                  echo "::error::The staging refresh is still running; refusing to interrupt cutover/rollback. Re-run deploy once refresh completes."
+                  exit 1
                 fi
                 sleep 10
               done
+              if dc --profile backup exec -T backup test -f /backups/prod-refresh/cutover 2>/dev/null; then
+                echo "::error::Unresolved staging refresh cutover marker (/backups/prod-refresh/cutover); recover staging before deploying."
+                exit 1
+              fi
             fi
 
             # Safety snapshot before rolling the stack (protects against bad migrations
@@ -212,6 +222,19 @@ jobs:
             # Pull db too so postgres:18 minor releases are applied (guarded by the dump above).
             dc pull db api nginx
             dc up -d db
+            # Refuse to start a pre-multi-user API image against a database that already has AccountInstallations.
+            for i in $(seq 1 15); do
+              if dc exec -T db sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            if [ "$(dc exec -T db sh -c 'psql -X -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT to_regclass('\''public.\"AccountInstallations\"'\'') IS NOT NULL"' 2>/dev/null || echo f)" = "t" ]; then
+              if ! dc run --rm --no-deps --entrypoint sh api -c 'grep -qaF "20261212202735_AddAccountModes" /app/LinguaReadApi.dll'; then
+                echo "::error::Target API image predates multi-user AccountInstallations schema; rolling back across account-mode boundaries requires an offline checkpoint restore."
+                exit 1
+              fi
+            fi
             dc up -d --force-recreate api
             api_container_id=$(dc ps -q api)
             if [ -z "$api_container_id" ]; then
@@ -323,19 +346,25 @@ jobs:
         if: ${{ vars.SMOKE_URL != '' }}
         run: |
           set -euo pipefail
-          echo "Smoke-checking ${{ vars.SMOKE_URL }} (-k tolerates self-signed staging certs)"
-          curl -fskS --retry 3 --retry-all-errors --max-time 10 "${{ vars.SMOKE_URL }}/healthz" >/dev/null
-          curl -fskS --retry 3 --retry-all-errors --max-time 10 "${{ vars.SMOKE_URL }}/api/Health/ready" >/dev/null
-          curl -fskSI --retry 3 --retry-all-errors --max-time 10 "${{ vars.SMOKE_URL }}/api/Health/ready" >/dev/null
+          tls_flag=""
+          if [ "${{ inputs.environment }}" != "production" ]; then
+            tls_flag="-k"
+            echo "Smoke-checking ${{ vars.SMOKE_URL }} (-k tolerates self-signed staging certs)"
+          else
+            echo "Smoke-checking ${{ vars.SMOKE_URL }} (strict TLS certificate verification)"
+          fi
+          curl -fsS $tls_flag --retry 3 --retry-all-errors --max-time 10 "${{ vars.SMOKE_URL }}/healthz" >/dev/null
+          curl -fsS $tls_flag --retry 3 --retry-all-errors --max-time 10 "${{ vars.SMOKE_URL }}/api/Health/ready" >/dev/null
+          curl -fsSI $tls_flag --retry 3 --retry-all-errors --max-time 10 "${{ vars.SMOKE_URL }}/api/Health/ready" >/dev/null
 
           # Compression regression gates (see server ResponseCompression + nginx gzip_static):
           # API JSON must arrive Brotli/gzip-encoded through the edge…
-          api_headers=$(curl -fskSL --retry 3 --retry-all-errors --max-time 10 \
+          api_headers=$(curl -fsSL $tls_flag --retry 3 --retry-all-errors --max-time 10 \
             -H 'Accept-Encoding: br, gzip' -D - -o /dev/null "${{ vars.SMOKE_URL }}/api/Health")
           echo "$api_headers" | grep -iq '^content-encoding: *\(br\|gzip\)' \
             || { echo "FAIL: /api/Health response is not compressed"; exit 1; }
           # …and the SPA shell must be gzip-served by nginx.
-          html_headers=$(curl -fskSL --retry 3 --retry-all-errors --max-time 10 \
+          html_headers=$(curl -fsSL $tls_flag --retry 3 --retry-all-errors --max-time 10 \
             -H 'Accept-Encoding: gzip' -D - -o /dev/null "${{ vars.SMOKE_URL }}/")
           echo "$html_headers" | grep -iq '^content-encoding: *gzip' \
             || { echo "FAIL: index.html is not gzip-served"; exit 1; }

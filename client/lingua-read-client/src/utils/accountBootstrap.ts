@@ -4,6 +4,36 @@ import { clearAllDownloadedLessons } from './offline/audioLessons';
 import { OFFLINE_ACCOUNT_KEY } from './storage';
 
 const PUBLIC_DICTIONARY_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1']);
+const RETIRED_LOCAL_KEYS = new Set([
+  'cachedSettings',
+  'linguaReadBookmarks',
+  'linguaReadLastBookmark',
+  'linguaReadBookmarksImported',
+  'linguaReadLastAuthUserId',
+  'linguaReadTtsVoices',
+  'linguaReadSignedOut',
+  'linguaReadLegacyInstallation'
+]);
+
+function clearRetiredLegacyStorage() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (RETIRED_LOCAL_KEYS.has(key) ||
+          key.startsWith('linguaReadSentenceProgress:') ||
+          key.startsWith('language-focus:') ||
+          (key.startsWith('audioPos:') && !key.startsWith('audioPos:pending:'))) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch { /* ignore blocked storage */ }
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith('lesson-study:')) {
+        sessionStorage.removeItem(key);
+      }
+    }
+  } catch { /* ignore blocked storage */ }
+}
 
 // No general ownership metadata exists on the original IndexedDB queue. Leave
 // ambiguous work untouched and keep this browser out of shared use until the
@@ -37,11 +67,16 @@ export async function prepareAccountBrowser(account: AccountStatus) {
     await Promise.all(names.filter(isRetiredCache).map(name => caches.delete(name)));
     if ((await caches.keys()).some(isRetiredCache)) throw new Error('Unable to retire old reader caches.');
   }
-  if (account.sessionContext && localStorage.getItem(lockedContext) === account.sessionContext) {
-    throw new Error('Sign-out could not be confirmed. Reconnect and retry sign-out.');
+  const pendingLogout = localStorage.getItem(lockedContext);
+  if (pendingLogout) {
+    if (account.isAuthenticated && account.sessionContext === pendingLogout) {
+      throw new Error('Sign-out could not be confirmed. Reconnect and retry sign-out.');
+    }
+    localStorage.removeItem(lockedContext);
   }
   if (hasPendingWork) {
     throw new Error('This browser contains unsynced work from legacy study. Keep its storage intact for owner recovery. Use another browser profile for now.');
   }
+  clearRetiredLegacyStorage();
   bindAccount(account);
 }

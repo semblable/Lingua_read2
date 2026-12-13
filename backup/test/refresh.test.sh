@@ -53,6 +53,19 @@ case "$1" in
   inspect)
     case "$3" in
       *com.docker.compose.project*) echo fixture ;;
+      *RestartCount*State.Status*|*State.Status*RestartCount*)
+        starts=$(cat /starts)
+        if [ "${CRASH_LOOP_ON_START:-0}" = 1 ] && [ "$starts" = 1 ]; then
+          echo "running|starting|2"
+        elif [ "${FAIL_FIRST_START:-0}" = 1 ] && [ "$starts" = 1 ]; then
+          echo "running|unhealthy|0"
+        else
+          echo "running|healthy|0"
+        fi
+        ;;
+      *'{{.RestartCount}}'*)
+        echo "${STUB_RESTART_COUNT:-0}"
+        ;;
       *State.Running*) echo true ;;
       *State.Health*)
         if [ "${FAIL_FIRST_START:-0}" = 1 ] && [ "$(cat /starts)" = 1 ]; then
@@ -75,6 +88,10 @@ case "$1" in
     ;;
   stop) echo stop >> /api-events ;;
   start)
+    if [ "${FAIL_DOCKER_START:-0}" = 1 ] && [ -f /backups/prod-refresh/cutover ]; then
+      echo "simulated docker start failure" >&2
+      exit 1
+    fi
     echo start >> /api-events
     echo "$(( $(cat /starts) + 1 ))" > /starts
     ;;
@@ -111,6 +128,7 @@ assert "converted staging is rejected" refuses 'staging must be a ready legacy-o
 psql_db stage -c "UPDATE \"AccountInstallations\" SET \"Mode\" = 'legacy-owner'" >/dev/null
 backup_fixture
 assert "online source archive is rejected" refuses 'production dump must contain a ready legacy-owner marker'
+assert "rejected online archive drops stage_refresh database" test "$(psql_db postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'stage_refresh'")" = 0
 assert "refusals never stop staging" test ! -s /api-events
 assert "refusals leave staging media in place" test -f /srv/media/epub_assets/staging.txt
 assert "refusals leave live staging rows in place" test "$(stage_word)" = stage-word
@@ -142,3 +160,65 @@ assert "rollback exercised pending host record" grep -qx false /record-writes
 assert "rollback restores previous media" test -f /srv/media/epub_assets/prod.txt
 assert "rollback removes candidate media" test ! -e /srv/media/epub_assets/older.txt
 assert "completed rollback clears durable cutover marker" test ! -e /backups/prod-refresh/cutover
+
+# Basename dump sorting: an older dump inside a lexicographically greater path (z-old/) must NOT
+# shadow the newer production dump, and an idle DB session on stage is terminated during swap.
+unset FAIL_FIRST_START
+mkdir -p /drive/db/z-old /drive/db/2026/12
+echo older-z-dump > /drive/db/z-old/db-20250101-000000.backup
+psql_db production_fixture -c "UPDATE \"Words\" SET \"Fixture\" = 'basename-sort-word'" >/dev/null
+archive="/drive/db/2026/12/db-$(date -u +%Y%m%d-%H%M%S).backup"
+backup_fixture
+psql -d stage -c 'SELECT pg_sleep(30);' >/dev/null 2>&1 &
+idle_pid=$!
+sleep 0.5
+assert "basename sort picks newest dump over lexicographic folder and swap terminates idle connections" \
+  bash -c '/refresh-from-prod.sh > /refresh.log 2>&1'
+wait "$idle_pid" 2>/dev/null || true
+assert "basename sort imported newest archive" test "$(stage_word)" = basename-sort-word
+rm -rf /drive/db/z-old
+
+# Restore marked schema on staging and production_fixture after the pre-marker rollback test,
+# then verify crash-looping api fast-abort & failed rollback alert.
+for d in stage production_fixture; do
+  psql_db "$d" >/dev/null <<SQL
+CREATE TABLE IF NOT EXISTS "AccountInstallations" ("Slot" integer PRIMARY KEY, "Mode" text, "Id" uuid, "Generation" uuid, "Ready" boolean);
+CREATE TABLE IF NOT EXISTS "AccountAccess" ("UserId" uuid PRIMARY KEY);
+SQL
+done
+cp /valid-record.json /api-record.json
+psql_db stage -c "DELETE FROM \"AccountInstallations\"; INSERT INTO \"AccountInstallations\" VALUES (1, 'legacy-owner', '$STAGE_ID', '$STAGE_GENERATION', true)" >/dev/null
+psql_db production_fixture -c "DELETE FROM \"AccountInstallations\"; INSERT INTO \"AccountInstallations\" VALUES (1, 'legacy-owner', '$PROD_ID', '$PROD_GENERATION', true)" >/dev/null
+
+# Crash-looping api (status running + health starting + RestartCount > start_restarts) aborts fast
+# and triggers rollback.
+sleep 1
+psql_db production_fixture -c "UPDATE \"Words\" SET \"Fixture\" = 'crashloop-word'" >/dev/null
+archive="/drive/db/2026/12/db-$(date -u +%Y%m%d-%H%M%S).backup"
+backup_fixture
+echo 0 > /starts
+export STUB_RESTART_COUNT=0
+export CRASH_LOOP_ON_START=1
+assert "crash-looping api triggers fast rollback" refuses 'api is not healthy on the refreshed database'
+unset CRASH_LOOP_ON_START
+assert "crash-loop rollback restores previous database" test "$(stage_word)" = basename-sort-word
+assert "crash-loop rollback clears cutover marker" test ! -e /backups/prod-refresh/cutover
+
+# Failed rollback sends an urgent webhook alert and keeps durable cutover marker.
+cat > /stubs/curl <<'SH'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = -d ]; then printf '%s\n' "$2" >> /tmp/refresh-webhook.log; shift 2; continue; fi
+  shift
+done
+exit 0
+SH
+chmod 700 /stubs/curl
+: > /tmp/refresh-webhook.log
+echo 0 > /starts
+export FAIL_FIRST_START=1
+export FAIL_DOCKER_START=1
+export BACKUP_WEBHOOK_URL="http://webhook.test/report"
+assert "failed rollback exits non-zero" refuses 'rollback could not finish'
+assert "failed rollback sends urgent webhook" grep -qF 'ROLLBACK FAILED' /tmp/refresh-webhook.log
+assert "failed rollback preserves cutover marker" test -f /backups/prod-refresh/cutover

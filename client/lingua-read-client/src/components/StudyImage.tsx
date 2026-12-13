@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } from '../utils/accountSession';
 
+const SAFE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
+
 // Native img requests cannot send the context header. Only load an EPUB
 // resource from the current origin and retain it for the mounted image.
 export function StudyImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) {
@@ -34,7 +36,8 @@ export function StudyImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLI
           ? await response.json().catch(() => undefined)
           : undefined;
         checkSessionResponse(response.status, body);
-        if (!response.ok || !response.headers.get('Content-Type')?.startsWith('image/')) {
+        const mime = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() ?? '';
+        if (!response.ok || !SAFE_IMAGE_TYPES.has(mime)) {
           reportError();
           return;
         }

@@ -280,7 +280,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
         var initiatingUser = RequireSession(context).User;
         accounts.Throttle(context, "start-email-change", initiatingUser.Id.ToString("N"), 10, 4);
         accounts.VerifyCurrentPassword(initiatingUser, request.CurrentPassword);
-        var output = await AtomicAsync(db, async () =>
+        var (output, userId, addressKey, createdDigest) = await AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             var (user, _) = await accounts.RecheckSessionAsync(context);
@@ -299,9 +299,28 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             var token = MakeGrant(db, installation, VerifyAddress, user.Id, address.Key, expires);
             Audit(db, user.Id, user.Id, "request-email-change", now);
             await db.SaveChangesAsync(ct);
-            return Link(address.Value, "Confirm your new LinguaRead email address", "verify-email", token);
+            return (Link(address.Value, "Confirm your new LinguaRead email address", "verify-email", token),
+                user.Id, address.Key, DigestOrNull(token)!);
         });
-        await DeliverAsync(output, context.RequestAborted);
+        if (await mail.SendAsync(output, CancellationToken.None)) return;
+        await AtomicAsync(db, async () =>
+        {
+            var installation = await accounts.InstallationAsync(CancellationToken.None);
+            var createdGrant = await db.AccountGrants.FindAsync([createdDigest], CancellationToken.None);
+            if (createdGrant is not { Consumed: false, ClosedAt: null } ||
+                createdGrant.Generation != installation.Generation)
+                return false;
+
+            var now = clock.GetUtcNow();
+            createdGrant.ClosedAt = now;
+            var claim = await db.AccountEmailClaims.FindAsync([addressKey], CancellationToken.None);
+            if (claim is { Purpose: AccountEmailClaim.EmailChange } && claim.HolderId == userId)
+                db.AccountEmailClaims.Remove(claim);
+            Audit(db, userId, userId, "request-email-change", now, "delivery_failed");
+            await db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        });
+        throw Failure(503, "mail_unavailable", "Delivery failed. Request a fresh link.");
     }
 
     internal async Task ConfirmEmailChangeAsync(HttpContext context, string token)

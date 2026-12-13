@@ -65,6 +65,7 @@ flock -n 9 || die "another refresh is already running"
 
 API=""
 STAGING_MARKER_PENDING=0
+NEW_DB_CREATED=0
 selected_media=()
 on_exit() {
   local code=$?
@@ -74,6 +75,7 @@ on_exit() {
       rm -f "$WORK/cutover"
     else
       log "rollback could not finish; preserve $WORK/cutover and its recovery files and keep staging offline"
+      notify "🚨 LinguaRead staging refresh ROLLBACK FAILED — staging is OFFLINE; preserve $WORK/cutover and recover manually."
     fi
   fi
   # prod.backup too, also after a failure: a leftover copy of production's database that ever
@@ -81,6 +83,9 @@ on_exit() {
   # uploads only db/, logs/ and errors/ from /backups).
   rm -f "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv" "$WORK/staging-password.tsv" "$WORK/prod.backup"
   if [ ! -f "$WORK/cutover" ]; then
+    if [ "$NEW_DB_CREATED" = 1 ]; then
+      psql_admin -c "DROP DATABASE IF EXISTS \"$NEW_DB\" WITH (FORCE)" >/dev/null 2>&1 || true
+    fi
     rm -rf "$WORK/incoming" "$WORK/before"
     rm -f "$WORK/media-snapshot-ready" "$WORK/cutover.pending" \
       "$WORK/installation.json" "$WORK/installation.pending.json" "$WORK/installation.stopped.json"
@@ -151,7 +156,8 @@ original_oid=$(db_oid "$DB")
 # --- 1. latest production dump ---------------------------------------------
 listing=$(rc lsf -R --files-only --include 'db-*.backup' "$SOURCE/db")   || die "can't list production dumps under $SOURCE/db"
 latest=$(printf '%s\n' "$listing" |
-  sed -nE '/(^|\/)db-[0-9]{8}-[0-9]{6}\.backup$/p' | sort | tail -n 1)
+  sed -nE '/(^|\/)db-[0-9]{8}-[0-9]{6}\.backup$/p' |
+  awk -F/ '{print $NF "\t" $0}' | LC_ALL=C sort | tail -n 1 | cut -f2-)
 [ -n "$latest" ] || die "no production dump found under $SOURCE/db"
 stamp=$(basename "$latest" .backup)
 stamp=${stamp#db-}
@@ -166,6 +172,7 @@ rc copyto "$SOURCE/db/$latest" "$WORK/prod.backup"
 pg_restore --list "$WORK/prod.backup" >/dev/null || die "downloaded dump is not a readable pg_dump archive"
 
 # --- 2. restore into a side database and check the archive -------------------
+NEW_DB_CREATED=1
 psql_admin -c "DROP DATABASE IF EXISTS \"$NEW_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$NEW_DB\""
 pg_restore --no-owner --no-acl --single-transaction --exit-on-error -d "$NEW_DB" "$WORK/prod.backup"
 legacy_owner "$NEW_DB" || die "production dump does not contain exactly the expected legacy owner"
@@ -291,7 +298,7 @@ SQL
 swap() {
   psql_admin -c "DROP DATABASE IF EXISTS \"$2\" WITH (FORCE)" || return 1
   psql_admin <<SQL
-SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$DB' AND pid <> pg_backend_pid();
+SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity WHERE datname IN ('$DB', '$1') AND pid <> pg_backend_pid();
 BEGIN;
 ALTER DATABASE "$DB" RENAME TO "$2";
 ALTER DATABASE "$1" RENAME TO "$DB";
@@ -299,14 +306,31 @@ COMMIT;
 SQL
 }
 
+restart_count() {
+  local count
+  count=$(docker inspect --format '{{.RestartCount}}' "$API" 2>/dev/null || echo 0)
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  echo "$count"
+}
+
 wait_healthy() {
-  local status
+  local start_restarts=${1:-0}
+  local info state health restarts
   for _ in $(seq 1 120); do
-    status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$API") \
+    info=$(docker inspect --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}' "$API") \
       || return 1
-    case "$status" in
-      healthy|running) return 0 ;;
-      unhealthy|exited|dead) return 1 ;;
+    IFS='|' read -r state health restarts <<< "$info"
+    case "$restarts" in ''|*[!0-9]*) restarts="$start_restarts" ;; esac
+    if [ "$restarts" -gt "$start_restarts" ]; then
+      return 1
+    fi
+    case "$state" in
+      restarting|exited|dead) return 1 ;;
+    esac
+    case "$health" in
+      healthy) return 0 ;;
+      unhealthy) return 1 ;;
+      none) [ "$state" = "running" ] && return 0 ;;
     esac
     sleep 5
   done
@@ -314,7 +338,7 @@ wait_healthy() {
 }
 
 rollback() {
-  local current_oid
+  local current_oid start_restarts
   docker stop "$API" >/dev/null || return 1
   current_oid=$(db_oid "$DB") || return 1
   if [ "$current_oid" = "$incoming_oid" ]; then
@@ -331,8 +355,9 @@ rollback() {
   if [ -e "$WORK/installation.pending.json" ]; then
     docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || return 1
   fi
+  start_restarts=$(restart_count)
   docker start "$API" >/dev/null || return 1
-  wait_healthy
+  wait_healthy "$start_restarts"
 }
 
 # Leave a durable stop marker for an abrupt container or host interruption.
@@ -370,9 +395,11 @@ if [ "$STAGING_MARKER_PENDING" = 1 ]; then
   log "marked staging installation.json pending so api can migrate the pre-account-modes production dump"
 fi
 swap "$NEW_DB" "$PREV_DB" >/dev/null
+NEW_DB_CREATED=0
+start_restarts=$(restart_count)
 docker start "$API" >/dev/null
 log "api started on the refreshed database (it applies staging's pending migrations now)"
-wait_healthy || die "api is not healthy on the refreshed database"
+wait_healthy "$start_restarts" || die "api is not healthy on the refreshed database"
 rm -f "$WORK/cutover"
 
 log "=== refresh done in $(( $(date +%s) - started )) s (previous database kept as $PREV_DB) ==="

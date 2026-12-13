@@ -45,10 +45,11 @@ namespace LinguaReadApi.Services
         // IsRegularChapterTitle once per chapter title.
         private static readonly Regex StandaloneRomanRegex = new Regex(@"^\s*[IVXLCDMivxlcdm]+\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex PureNumericOrRomanRegex = new Regex(@"^\s*(?:[0-9]+|[IVXLCDMivxlcdm]+)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        private static readonly Regex PageBreakRuleRegex = new Regex(
-            @"([^{}]+)\{[^}]*(?:page-break-before\s*:\s*always|break-before\s*:\s*(?:page|always))[^}]*\}",
-            RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        private static readonly Regex ClassInSelectorRegex = new Regex(@"\.([a-zA-Z_][\w-]*)", RegexOptions.Compiled);
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
+        private static readonly Regex PageBreakDeclarationRegex = new(
+            @"(?:page-break-before\s*:\s*always|break-before\s*:\s*(?:page|always))",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+        private static readonly Regex ClassInSelectorRegex = new(@"\.([a-zA-Z_][\w-]*)", RegexOptions.Compiled, RegexTimeout);
 
         // Plain Text Heading Detection
         public List<DetectedChapter> DetectChaptersFromTextHeadings(string content)
@@ -351,25 +352,58 @@ namespace LinguaReadApi.Services
         /// page-break-before:always, break-before:page, or break-before:always.
         /// Returns class names (without the dot) that trigger a chapter break.
         /// </summary>
-        public static HashSet<string> BuildPageBreakClasses(IEnumerable<string> cssTexts)
+        private static readonly char[] BraceChars = ['{', '}'];
+
+        public static HashSet<string> BuildPageBreakClasses(IEnumerable<string> cssTexts) =>
+            BuildPageBreakClasses(cssTexts, CancellationToken.None);
+
+        public static HashSet<string> BuildPageBreakClasses(IEnumerable<string> cssTexts, CancellationToken cancellationToken)
         {
             var classes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (cssTexts == null) return classes;
 
-            // Match CSS rule blocks: selectors { ... page-break-before: always ... }
-            var ruleRegex = PageBreakRuleRegex;
-            var classInSelectorRegex = ClassInSelectorRegex;
-
             foreach (var css in cssTexts)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(css)) continue;
 
-                foreach (Match ruleMatch in ruleRegex.Matches(css))
+                var selectorStart = 0;
+                var index = 0;
+                while (index < css.Length)
                 {
-                    var selectorPart = ruleMatch.Groups[1].Value;
-                    foreach (Match classMatch in classInSelectorRegex.Matches(selectorPart))
+                    var openBrace = css.IndexOf('{', index);
+                    if (openBrace < 0) break;
+
+                    while (openBrace >= 0)
                     {
-                        classes.Add(classMatch.Groups[1].Value);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var nextBrace = css.IndexOfAny(BraceChars, openBrace + 1);
+                        if (nextBrace < 0)
+                        {
+                            index = css.Length;
+                            break;
+                        }
+                        if (css[nextBrace] == '{')
+                        {
+                            selectorStart = openBrace + 1;
+                            openBrace = nextBrace;
+                            continue;
+                        }
+
+                        var closeBrace = nextBrace;
+                        var declaration = css.AsSpan(openBrace + 1, closeBrace - openBrace - 1);
+                        if (PageBreakDeclarationRegex.IsMatch(declaration))
+                        {
+                            var selectorPart = css.Substring(selectorStart, openBrace - selectorStart);
+                            foreach (Match classMatch in ClassInSelectorRegex.Matches(selectorPart))
+                            {
+                                classes.Add(classMatch.Groups[1].Value);
+                            }
+                        }
+
+                        selectorStart = closeBrace + 1;
+                        index = closeBrace + 1;
+                        break;
                     }
                 }
             }

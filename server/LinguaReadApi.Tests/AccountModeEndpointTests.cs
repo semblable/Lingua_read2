@@ -665,12 +665,16 @@ public partial class AccountModeEndpointTests
         private readonly WebApplicationFactory<Program> _factory;
         private readonly Guid _installation = Guid.NewGuid();
 
-        public Fixture(string mode, string? connection = null, bool useTrustedProxy = false, InstallationRecord? existing = null)
+        public Fixture(string mode, string? connection = null, bool useTrustedProxy = false, InstallationRecord? existing = null, string? webRootPath = null)
         {
             if (existing != null) _installation = existing.Id;
             var dbName = Guid.NewGuid().ToString();
             _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
             {
+                if (!string.IsNullOrEmpty(webRootPath))
+                {
+                    builder.UseWebRoot(webRootPath);
+                }
                 builder.UseEnvironment("Testing");
                 builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
                 {
@@ -723,6 +727,8 @@ public partial class AccountModeEndpointTests
 
         public IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints =>
             _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints;
+
+        public IServiceProvider Services => _factory.Services;
 
         public HttpClient Client() => _factory.CreateClient(new WebApplicationFactoryClientOptions
         {

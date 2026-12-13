@@ -46,8 +46,7 @@ public sealed class AccountLifecycle(
         if (VerifiedAccountSession.Get(context) is { } verified) return verified.Status();
         var installation = await InstallationAsync(context.RequestAborted);
         var awaitingOperator = runtime.Mode == AccountMode.Online && !installation.BootstrapClosed;
-        return new(runtime.Mode, awaitingOperator ? "operator-enrollment" : "ready", awaitingOperator, false,
-            InstallationId: installation.Id);
+        return new(runtime.Mode, awaitingOperator ? "operator-enrollment" : "ready", awaitingOperator, false);
     }
 
     internal Task<ProfileSummary> CreateProfileAsync(HttpContext context, CreateProfileRequest request)

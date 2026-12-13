@@ -425,12 +425,15 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       succeeded++;
     } catch (err) {
       if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
-      if (err && typeof err === 'object' && 'body' in err &&
-        (err.body as { code?: string } | null)?.code === 'obsolete_client') {
-        // The server may finish conversion while a legacy replay is in flight.
-        // Leave the edit available for recovery even before the next status read.
-        failed++;
-        break;
+      if (err && typeof err === 'object' && 'body' in err) {
+        const errorCode = (err.body as { code?: string } | null)?.code;
+        if (errorCode === 'obsolete_client' || errorCode === 'capability_unavailable') {
+          // The server may finish conversion while a legacy replay is in flight
+          // (audio/listening ops hit the route allowlist and receive capability_unavailable).
+          // Leave the edit available for recovery even before the next status read.
+          failed++;
+          break;
+        }
       }
       const kind = classifyError(err);
       if (op.type === 'wordCreate' || op.type === 'wordStatusUpdate') {

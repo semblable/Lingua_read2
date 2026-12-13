@@ -1,5 +1,6 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+umask 077
 
 # Optional healthchecks.io-style heartbeat (set HEALTHCHECK_URL in .env; empty = disabled) and
 # optional Discord/report webhook (set BACKUP_WEBHOOK_URL in .env; POSTs {"content": "..."} on failure).
@@ -10,8 +11,13 @@ hc() { [ -n "$HC_URL" ] && curl -fsS -m 10 --retry 3 "$HC_URL$1" >/dev/null 2>&1
 # notify MESSAGE: posts to BACKUP_WEBHOOK_URL (no-op while unset).
 # shellcheck source=backup/notify.sh
 . /notify.sh
+DUMP_PARTIAL=""
 on_exit() {
   code=$1
+  rm -f /tmp/rclone.conf
+  if [ -n "$DUMP_PARTIAL" ]; then
+    rm -f "$DUMP_PARTIAL"
+  fi
   if [ "$code" -ne 0 ]; then
     hc /fail
     notify "❌ LinguaRead backup (${BACKUP_ENV:-unknown}) FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')."
@@ -34,16 +40,25 @@ echo "=== Backup started: $TIMESTAMP ==="
 
 # 1. Database backup
 echo "[db] Dumping..."
+DUMP_FINAL="$BACKUP_DIR/db/$YEAR/$MONTH/db-$TIMESTAMP.backup"
+DUMP_PARTIAL="$DUMP_FINAL.partial"
 PGPASSWORD="$POSTGRES_PASSWORD" pg_dump \
   -h db -U "$POSTGRES_USER" "$POSTGRES_DB" \
-  -Fc -f "$BACKUP_DIR/db/$YEAR/$MONTH/db-$TIMESTAMP.backup"
+  -Fc -f "$DUMP_PARTIAL"
+[ -s "$DUMP_PARTIAL" ] || { echo "[db] ERROR: pg_dump produced an empty archive" >&2; exit 1; }
+mv -f "$DUMP_PARTIAL" "$DUMP_FINAL"
+DUMP_PARTIAL=""
 echo "[db] Saved: db/$YEAR/$MONTH/db-$TIMESTAMP.backup"
 
 # 2. Collect last 24h of logs from this project's compose containers + extract errors.
-# Scoped to `lingua-read` so other compose stacks on the host (e.g. adguardhome) aren't swept up,
+# Scoped to this compose project so other stacks on the host aren't swept up,
 # and non-fatal so a dead Docker socket never aborts the DB and media upload below.
 echo "[logs] Collecting..."
-CONTAINERS=$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-lingua-read}" --format "{{.Names}}") || {
+PROJECT_LABEL=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${HOSTNAME:-}" 2>/dev/null || true)
+case "$PROJECT_LABEL" in
+  ''|'<no value>'|*[!a-zA-Z0-9._-]*) PROJECT_LABEL="${COMPOSE_PROJECT_NAME:-lingua-read}" ;;
+esac
+CONTAINERS=$(docker ps --filter "label=com.docker.compose.project=$PROJECT_LABEL" --format "{{.Names}}") || {
   echo "[logs] WARNING: docker ps failed; skipping container log collection" >&2
   notify "⚠️ LinguaRead backup (${BACKUP_ENV:-unknown}): docker ps failed; container logs were skipped (DB and media backup continuing)."
   CONTAINERS=""

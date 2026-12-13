@@ -55,13 +55,13 @@ public sealed class AccountLifecycle(
         var (displayName, key) = ProfileName(request.DisplayName);
         var password = string.IsNullOrEmpty(request.Password) ? null : ValidatePassword(request.Password);
         Throttle(context, "create-profile", key, 20, 6);
+        var user = NewUser();
+        SetPassword(user, password, hasher);
         return AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             await InstallationAsync(ct);
             await CheckProfileNameAsync(db, key, null, ct);
-            var user = NewUser();
-            SetPassword(user, password, hasher);
             var access = new AccountAccess
             {
                 UserId = user.Id, Mode = AccountMode.SharedLocal, Role = AccountAccess.Profile,
@@ -103,44 +103,44 @@ public sealed class AccountLifecycle(
     private async Task<VerifiedAccountSession> SignInAsync(HttpContext context, Guid? profileId,
         string? addressKey, string? password, VerifiedAccountSession? initiating)
     {
+        var ct = context.RequestAborted;
+        if (password is { Length: > 256 }) throw new AccountOperationException(InvalidCredentials());
+
+        var candidate = await ReadSignInAccountAsync(profileId, addressKey, clock.GetUtcNow(), ct);
+        if (candidate == null)
+        {
+            VerifyDummy(password);
+            throw new AccountOperationException(InvalidCredentials());
+        }
+
+        var passwordHash = candidate.User.PasswordHash;
+        var verification = PasswordVerificationResult.Failed;
+        if (passwordHash != null && password != null)
+            verification = hasher.VerifyHashedPassword(candidate.User, passwordHash, password);
+        else if (passwordHash == null && profileId.HasValue)
+            verification = PasswordVerificationResult.Success;
+        else
+            VerifyDummy(password);
+        var rehashed = verification == PasswordVerificationResult.SuccessRehashNeeded
+            ? hasher.HashPassword(candidate.User, password!) : null;
+
         var selected = await AtomicAsync(db, async () =>
         {
-            var ct = context.RequestAborted;
-            var installation = await InstallationAsync(ct);
             var now = clock.GetUtcNow();
-            var id = profileId;
-            if (addressKey != null)
-            {
-                var claim = await db.AccountEmailClaims.FindAsync([addressKey], ct);
-                if (claim?.Purpose == AccountEmailClaim.Verified) id = claim.HolderId;
-            }
-            AccountAccess? access = null;
-            User? user = null;
-            if (id != null)
-            {
-                access = await db.AccountAccess.FindAsync([id.Value], ct);
-                user = await db.Users.FindAsync([id.Value], ct);
-            }
-
-            var validLength = password == null || password.Length <= 256;
-            var permitted = user != null && access is { Enabled: true } && access.Mode == runtime.Mode &&
-                (access.Role != AccountAccess.Learner || installation.LearnerAccessEnabled) &&
-                (profileId.HasValue || user.EmailConfirmed && user.NormalizedEmail == addressKey);
-            if (!permitted || !validLength || user!.LockoutEnd > now)
-            {
-                if (validLength) VerifyDummy(password);
+            // Re-read credentials under the same lock as reset, address change, and suspension.
+            var current = await ReadSignInAccountAsync(profileId, addressKey, now, ct);
+            if (current == null || current.User.Id != candidate.User.Id ||
+                current.User.SecurityStamp != candidate.User.SecurityStamp ||
+                current.Installation.Generation != candidate.Installation.Generation)
                 return (Session: (VerifiedAccountSession?)null, Failure: InvalidCredentials());
-            }
 
+            var user = current.User;
             if (user.LockoutEnd.HasValue)
             {
                 user.LockoutEnd = null;
                 user.AccessFailedCount = 0;
             }
 
-            var verification = user.PasswordHash != null
-                ? (password == null ? PasswordVerificationResult.Failed : hasher.VerifyHashedPassword(user, user.PasswordHash, password))
-                : profileId.HasValue ? PasswordVerificationResult.Success : PasswordVerificationResult.Failed;
             if (verification == PasswordVerificationResult.Failed)
             {
                 user.AccessFailedCount++;
@@ -153,11 +153,10 @@ public sealed class AccountLifecycle(
             if (initiating != null && !await AccountSessions.RevokeInitiatingAsync(db, initiating, now, ct))
                 return (Session: (VerifiedAccountSession?)null, Failure: new AccountFailure(409, "stale_context",
                     "This browser session changed. Refresh and retry."));
-            if (verification == PasswordVerificationResult.SuccessRehashNeeded)
-                user.PasswordHash = hasher.HashPassword(user, password!);
+            if (rehashed != null && user.PasswordHash == passwordHash) user.PasswordHash = rehashed;
             user.AccessFailedCount = 0;
             user.LockoutEnd = null;
-            var result = sessions.Create(installation, access!, user);
+            var result = sessions.Create(current.Installation, current.Access, user);
             Audit(db, user.Id, user.Id, "sign-in", now);
             await db.SaveChangesAsync(ct);
             return (Session: result, Failure: (AccountFailure?)null);
@@ -165,6 +164,28 @@ public sealed class AccountLifecycle(
         if (selected.Failure != null) throw new AccountOperationException(selected.Failure);
         return selected.Session!;
     }
+
+    private async Task<SignInAccount?> ReadSignInAccountAsync(Guid? profileId, string? addressKey,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var installation = await InstallationAsync(ct);
+        var id = profileId;
+        if (addressKey != null)
+        {
+            var claim = await db.AccountEmailClaims.FindAsync([addressKey], ct);
+            if (claim?.Purpose == AccountEmailClaim.Verified) id = claim.HolderId;
+        }
+        if (id == null) return null;
+        var access = await db.AccountAccess.FindAsync([id.Value], ct);
+        var user = await db.Users.FindAsync([id.Value], ct);
+        return user != null && access is { Enabled: true } && access.Mode == runtime.Mode &&
+            (access.Role != AccountAccess.Learner || installation.LearnerAccessEnabled) &&
+            (profileId.HasValue || user.EmailConfirmed && user.NormalizedEmail == addressKey) &&
+            (user.LockoutEnd == null || user.LockoutEnd <= now)
+            ? new(installation, access, user) : null;
+    }
+
+    private sealed record SignInAccount(AccountInstallation Installation, AccountAccess Access, User User);
 
     internal async Task LogoutAsync(HttpContext context)
     {
@@ -202,19 +223,18 @@ public sealed class AccountLifecycle(
     {
         var password = runtime.Mode == AccountMode.SharedLocal && string.IsNullOrEmpty(newPassword)
             ? null : ValidatePassword(newPassword);
-        Throttle(context, "change-password", RequireSession(context).User.Id.ToString("N"), 20, 6);
+        var initiatingUser = RequireSession(context).User;
+        Throttle(context, "change-password", initiatingUser.Id.ToString("N"), 20, 6);
+        VerifyCurrentPassword(initiatingUser, currentPassword);
+        var passwordHash = password == null ? null : hasher.HashPassword(initiatingUser, password);
         await AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             var (user, _) = await RecheckSessionAsync(context);
-            VerifyCurrentPassword(user, currentPassword);
             var now = clock.GetUtcNow();
-            SetPassword(user, password, hasher);
+            SetPasswordHash(user, passwordHash);
             await AccountSessions.RevokeAllAsync(db, user, now, ct);
-            await RevokeGrantsAsync(db, user.Id, now, ct);
-            foreach (var claim in await db.AccountEmailClaims.Where(x =>
-                x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange).ToListAsync(ct))
-                db.AccountEmailClaims.Remove(claim);
+            await RevokeCredentialGrantsAsync(db, user.Id, now, ct);
             Audit(db, user.Id, user.Id, "change-password", now);
             await db.SaveChangesAsync(ct);
             return true;
@@ -288,9 +308,12 @@ public sealed class AccountLifecycle(
         };
     }
 
-    internal static void SetPassword(User user, string? password, IPasswordHasher<User> hasher)
+    internal static void SetPassword(User user, string? password, IPasswordHasher<User> hasher) =>
+        SetPasswordHash(user, password == null ? null : hasher.HashPassword(user, password));
+
+    internal static void SetPasswordHash(User user, string? passwordHash)
     {
-        user.PasswordHash = password == null ? null : hasher.HashPassword(user, password);
+        user.PasswordHash = passwordHash;
         user.AccessFailedCount = 0;
         user.LockoutEnd = null;
     }
@@ -307,6 +330,15 @@ public sealed class AccountLifecycle(
         var grants = await db.AccountGrants.Where(x => x.TargetId == targetId && x.ClosedAt == null &&
             (purpose == null || x.Purpose == purpose)).ToListAsync(ct);
         foreach (var grant in grants) grant.ClosedAt = now;
+    }
+
+    internal static async Task RevokeCredentialGrantsAsync(AppDbContext db, Guid userId,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        await RevokeGrantsAsync(db, userId, now, ct);
+        var pendingClaims = await db.AccountEmailClaims.Where(x =>
+            x.HolderId == userId && x.Purpose == AccountEmailClaim.EmailChange).ToListAsync(ct);
+        db.AccountEmailClaims.RemoveRange(pendingClaims);
     }
 
     internal static VerifiedAccountSession RequireSession(HttpContext context) => VerifiedAccountSession.Get(context)

@@ -12,14 +12,19 @@ namespace LinguaReadApi.Authorization;
 internal static class HostAccounts
 {
     internal static async Task RunAsync(IServiceProvider services, IConfiguration configuration, string contentRoot,
-        string[] command, CancellationToken ct = default)
+        string[] command, CancellationToken ct = default, TextWriter? grantOutput = null)
     {
         await InstallationStartup.WithLockAsync(services, configuration, contentRoot, async (db, sql, recordPath, target) =>
         {
             var host = InstallationStartup.ReadRecord(recordPath);
+            if (command.FirstOrDefault() == "recover-installation")
+            {
+                await DriveDisasterRecovery.RunAsync(db, sql, configuration, recordPath, target, host, command, ct);
+                return;
+            }
             var observed = await InstallationStartup.ObserveAsync(sql, ct);
             var marker = observed.Marker;
-            if (host == null || marker is not { Ready: true } || !host.Ready ||
+            if (host == null || host.Recovery != null || marker is not { Ready: true } || !host.Ready ||
                 host.Id != marker.Id || host.Target != target ||
                 host.Mode != marker.Mode && host.PendingMode != marker.Mode)
                 throw new InvalidOperationException("The selected database does not match the ready host installation.");
@@ -49,15 +54,15 @@ internal static class HostAccounts
                 case ["convert", _, var owner, var mode, var checkpoint]:
                     if (!Guid.TryParseExact(owner, "D", out var ownerId) || ownerId != LocalMode.OwnerId ||
                         mode is not (AccountMode.SharedLocal or AccountMode.Online) ||
-                        checkpoint.Length is 0 or > 200 || checkpoint.Any(char.IsControl))
+                        string.IsNullOrWhiteSpace(checkpoint) || checkpoint.Length > 200 || checkpoint.Any(char.IsControl))
                         throw new InvalidOperationException("Provide the original owner ID, target mode and verified checkpoint reference.");
                     await ConvertAsync(db, configuration, recordPath, host, marker, ownerId, mode, checkpoint, clock, ct);
                     return;
                 case ["bootstrap", _]:
-                    await IssueHostGrantAsync(db, configuration, host, marker, null, clock, ct);
+                    await IssueHostGrantAsync(db, configuration, host, marker, null, clock, grantOutput ?? Console.Out, ct);
                     return;
                 case ["recover-operator", _, var operatorId] when Guid.TryParseExact(operatorId, "D", out var parsedOperator):
-                    await IssueHostGrantAsync(db, configuration, host, marker, parsedOperator, clock, ct);
+                    await IssueHostGrantAsync(db, configuration, host, marker, parsedOperator, clock, grantOutput ?? Console.Out, ct);
                     return;
                 case ["set-profile-password" or "retire-profile" or "reinstate-profile", _, var userId]
                     when Guid.TryParseExact(userId, "D", out var parsedUser):
@@ -103,6 +108,10 @@ internal static class HostAccounts
         if (host.Mode != AccountMode.Legacy || host.PendingMode != null &&
             (host.PendingMode != mode || host.Checkpoint != checkpoint))
             throw new InvalidOperationException("This conversion does not match the selected legacy installation or recorded checkpoint.");
+        if (AccountMode.Requested(configuration) is { } requested && requested != mode ||
+            AccountMode.Read(configuration, "Auth:Exposure") is { } exposure &&
+            exposure != (mode == AccountMode.Online ? "network" : "loopback"))
+            throw new InvalidOperationException("Configure the target mode and its matching network exposure before conversion.");
 
         var key = host.SigningKey != null ? Convert.FromBase64String(host.SigningKey) :
             InstallationStartup.ResolveSigningKey(configuration, host, mode)!;
@@ -177,7 +186,7 @@ internal static class HostAccounts
     }
 
     private static async Task IssueHostGrantAsync(AppDbContext db, IConfiguration configuration, InstallationRecord host,
-        AccountInstallation observed, Guid? recoveryId, TimeProvider clock, CancellationToken ct)
+        AccountInstallation observed, Guid? recoveryId, TimeProvider clock, TextWriter grantOutput, CancellationToken ct)
     {
         if (observed.Mode != AccountMode.Online)
             throw new InvalidOperationException("Operator enrollment is available for online installations.");
@@ -218,7 +227,7 @@ internal static class HostAccounts
         });
         Console.WriteLine($"Installation {observed.Id:D}");
         if (recoveryId.HasValue) Console.WriteLine($"Operator {recoveryId:D}");
-        Console.WriteLine(new UriBuilder(runtime.PublicOrigin!) { Fragment = $"account=bootstrap&token={raw}" }.Uri.AbsoluteUri);
+        grantOutput.WriteLine(new UriBuilder(runtime.PublicOrigin!) { Fragment = $"account=bootstrap&token={raw}" }.Uri.AbsoluteUri);
     }
 
     private static async Task ManageProfileAsync(AppDbContext db, AccountInstallation observed, string command,

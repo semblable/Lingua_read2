@@ -2,6 +2,8 @@
 // its own module so tests can mock it without pulling the virtual module into
 // the Vitest dependency graph.
 
+import { legacyOfflineRetired } from '../accountSession';
+
 /** Function returned by vite-plugin-pwa's `registerSW`. Call with `true` to
  *  activate the waiting service worker AND reload the page in one step. */
 export type UpdateSW = (reloadPage?: boolean) => Promise<void>;
@@ -37,7 +39,7 @@ export async function registerServiceWorker(options: {
   onOfflineReady?: () => void;
 } = {}): Promise<UpdateSW | null> {
   // Skip in non-browser environments (e.g. SSR, Vitest happy-dom without SW support).
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || legacyOfflineRetired()) return null;
 
   try {
     // Resolved at build time by vite-plugin-pwa. No `@vite-ignore` here: Rolldown
@@ -45,6 +47,7 @@ export async function registerServiceWorker(options: {
     // browser can't load, and vite-plugin-pwa then falls back to injecting its
     // own registerSW.js without the autoUpdate reload handling.
     const { registerSW } = await import('virtual:pwa-register');
+    if (legacyOfflineRetired()) return null;
     // With `registerType: 'autoUpdate'` a new service worker calls skipWaiting +
     // clients.claim, and the plugin calls onNeedReload once it has taken over.
     const updateSW = registerSW({

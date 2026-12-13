@@ -14,13 +14,15 @@ backward-compatibility promise implied by the frontend's package version.
 | `api_audiobooks` | Uploaded audiobook tracks | Preserve files separately |
 | `api_epub_assets` | Extracted EPUB assets | Preserve files separately |
 | `api_hardcover_covers` | Cached cover images | Preserve when recovering the same library |
-| `api_dp_keys` | ASP.NET Data Protection key ring in `/app/keys` | Needed to decrypt provider secrets stored in the database |
+| `api_dp_keys` | ASP.NET Data Protection key ring and private `installation.json` in `/app/keys` | Preserve together with the matching database and deployment configuration |
 | `.env`, deployment configuration, optional `secrets/rclone.conf` | Credentials and host/remote settings | Store privately; do not commit or attach to issues |
 
-The optional backup sidecar snapshots the database and mirrors media. It deliberately
-does **not** upload `api_dp_keys` alongside the database dump. Arrange a separate,
-protected copy of those keys and configuration. Without the original keys, restored
-provider credentials may need to be entered again. Never publish either backup.
+The optional backup sidecar snapshots the database and mirrors media. Arrange a
+separate, protected copy of `api_dp_keys` and the deployment configuration.
+A marked database requires its matching `installation.json` to start. Recover a
+Drive archive into an empty database with the offline procedure if the record is
+missing. Provider credentials protected by a lost key ring must be entered again.
+See [Restore a marked archive from Drive](#restore-a-marked-archive-from-drive).
 Browser-only offline queues are not included in a server backup; reconnect and let
 pending activity synchronize before taking a recovery checkpoint.
 
@@ -93,12 +95,89 @@ the recorded compatible application/database versions. Verify that environment
 before switching traffic. Do not assume `git checkout` or an old image tag undoes
 database migrations.
 
-The in-app **Restore from Backup** overwrites the target database and does not
-restore media or keys. Use it only against the intended recovery target. Never
-run `docker compose down -v` on an installation whose data you want to retain.
+The in-app **Restore from Backup** is available in legacy-owner mode. It replaces
+the target database after staging the archive. Use the host restore command in
+shared-local and online modes, and recover the matching media and key volumes
+separately. Never run `docker compose down -v` on an installation whose data you
+want to retain. [Host commands](MULTI_USER_PILOT.md#host-commands-and-cutover)
 The [isolated synthetic restore drill](RELEASE_VERIFICATION.md#full-app-reliability-and-export-pass-2026-10-29)
 passed on the 2026-10-29 working tree. Repeat at the intended release checkpoint;
 the drill does not verify every existing installation's backups.
+
+### Restore a marked archive from Drive
+
+1. Select the trusted dump for the intended environment. Retrieve the expected
+   installation ID and mode from your private copy of the `host status` output.
+   Record these values with the deployment configuration at every checkpoint.
+2. Configure an isolated Compose project with fresh volumes and the backed-up
+   mode, origin, and database settings. Set `LINGUAREAD_DEPLOYMENT_INTENT=start`.
+   Keep ingress, background jobs, and the API stopped while restoring. Start
+   only PostgreSQL. The command needs permission to create a side database and
+   enough space for that database and a temporary dump in the API container.
+3. Restore the separately protected Data Protection volume if available,
+   preserving its ownership and permissions. If it includes an
+   `installation.json`, that record must match the database host, port, name,
+   installation ID, and mode. For an intentional move to different database
+   coordinates, keep the old record privately and restore the key ring alone.
+   Leave the replacement volume empty if it is entirely lost. The command
+   creates the correctly bound record, and users can re-enter lost provider
+   credentials in Settings.
+4. Put the dump on a private path readable by the API container. Set
+   `INSTALLATION_ID`, `ACCOUNT_MODE`, and `DESTINATION_DB` to the verified
+   values and run the offline command. Add the network overlay when the
+   installation uses it.
+
+```bash
+dc=(docker compose --env-file /private/recovery.env -p lingua-drive-recovery -f docker-compose.yml)
+"${dc[@]}" up -d db
+"${dc[@]}" run --rm --no-deps -v /private/recovery:/recovery:ro api \
+  host recover-installation "$INSTALLATION_ID" "$ACCOUNT_MODE" "$DESTINATION_DB" /recovery/selected.backup RESTORE
+```
+
+5. If the command is interrupted, rerun it with the same archive, target,
+   mode, and signing-key configuration. Until recovery finishes, startup
+   stops at the pending record. If you configure a profile signing key
+   explicitly, use a fresh key for recovery and keep it fixed across retries.
+   Rotate `JWT_KEY` for legacy password mode before reopening ingress.
+6. Restore the four media volumes. Drive uploads the dump and media mirror
+   separately, and `media/current` can be newer than the dump. Check
+   `media/deleted` for replaced or removed files when using an older dump.
+   Start with restricted ingress. Verify `host status`, account access,
+   library, media and reviews. Recovery revokes sessions and closes pending
+   grants. For online mode, verify operator access and reapply suspensions
+   before opening learner access or reissuing links.
+
+The offline command requires a marked archive because the archive's ID and mode
+establish which installation can be restored. For a trusted dump predating
+installation markers, verify the legacy release history and owner and restore
+into an isolated empty database using PostgreSQL tools. Adopt that database
+with the guarded API, `start` intent and explicit `legacy-owner` mode.
+
+The PostgreSQL recovery tests use the isolated `studycheck` database and
+matching major-version `pg_dump` and `pg_restore` clients. For a local test run
+with multiple client versions installed, set `LINGUA_TEST_PGDUMP` and
+`LINGUA_TEST_PGRESTORE` to the matching executables.
+
+### Staging nightly refresh
+
+Nightly refresh is restricted to staging in ready legacy-owner mode. It checks
+the staging host record and source archive before changing live files. It
+preserves the staging owner password, revokes legacy sessions, and keeps only
+staging's lookup and AI credentials. Configure sufficient disk space for the
+staged database, the downloaded media and a temporary copy of staging's media.
+Keep `REFRESH_FROM_PROD` disabled during a pilot conversion or restore.
+
+A handled cutover failure puts the original staging database, media and
+installation record back. If the sidecar or host stops abruptly and leaves
+`/backups/prod-refresh/cutover`, keep ingress and the API stopped. Preserve the
+cutover directory and both databases. The file records the original and
+incoming database OIDs. Identify which copy is currently named `POSTGRES_DB`
+before restoring the original name. If `media-snapshot-ready` exists, restore
+the saved media directories in `before/`. If `installation.pending.json`
+exists, put the original `installation.json` back. The next nightly
+refresh remains blocked until the operator verifies recovery and removes that
+marker. After a successful refresh, `POSTGRES_DB_prev` retains only the previous
+database. Use a matching external checkpoint for a later full rollback.
 
 ## Passwords and session recovery
 
@@ -118,7 +197,8 @@ or later. Password-free Docker use requires Engine 28 or later for localhost por
 isolation. Preserve your private `.env` and check the intended mode after any
 restore, because configuration is part of the recovery checkpoint.
 
-The following password/session recovery instructions apply in password mode.
+The following password and session recovery instructions apply to legacy-owner
+password mode.
 
 Settings → Account → Change password requires the current password and
 revokes other sessions. Logout revokes all sessions for this single account.

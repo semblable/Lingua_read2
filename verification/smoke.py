@@ -16,11 +16,11 @@ PASSWORD = "synthetic-learner-password"
 cookie = ""
 
 
-def request(path, body=None, method=None, content_type=None, expected=(200, 201)):
+def request(path, body=None, method=None, content_type=None, expected=(200, 201), extra_headers=None):
     if isinstance(body, dict):
         body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         content_type = "application/json"
-    headers = {"X-Requested-With": "XMLHttpRequest"}
+    headers = {"X-Requested-With": "XMLHttpRequest", **(extra_headers or {})}
     if cookie:
         headers["Cookie"] = cookie
     if content_type:

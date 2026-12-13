@@ -12,6 +12,14 @@ internal static class StagedDatabaseRestore
 {
     internal static async Task RestoreAsync(AppDbContext live, IConfiguration configuration, AccountInstallation expected,
         string source, CancellationToken ct)
+        => await RestoreAsync(live, configuration, expected.Id, expected.Mode, source, null, null, ct);
+
+    internal static async Task RecoverEmptyAsync(AppDbContext live, IConfiguration configuration,
+        Guid expectedId, string expectedMode, string source, Guid generation, Func<Task> beginRecovery, CancellationToken ct)
+        => await RestoreAsync(live, configuration, expectedId, expectedMode, source, generation, beginRecovery, ct);
+
+    private static async Task RestoreAsync(AppDbContext live, IConfiguration configuration, Guid expectedId,
+        string expectedMode, string source, Guid? recoveryGeneration, Func<Task>? beginRecovery, CancellationToken ct)
     {
         if (!File.Exists(source)) throw new InvalidOperationException("The selected restore archive does not exist.");
         var connectionString = live.Database.GetConnectionString();
@@ -21,12 +29,13 @@ internal static class StagedDatabaseRestore
         var stageName = $"linguaread_restore_{Guid.NewGuid():N}";
         var stageSettings = new NpgsqlConnectionStringBuilder(liveSettings.ConnectionString) { Database = stageName };
         var stageDump = Path.Combine(Path.GetTempPath(), stageName + ".backup");
+        var replacingLive = recoveryGeneration == null;
         await using var coordinator = new NpgsqlConnection(liveSettings.ConnectionString);
         await coordinator.OpenAsync(ct);
         await ExecuteSqlAsync(coordinator, $"""CREATE DATABASE "{stageName}" WITH TEMPLATE template0""", ct);
         try
         {
-            await RunRestoreAsync(stageSettings, configuration, source, clean: false, ct);
+            await RunRestoreAsync(stageSettings, configuration, source, clean: false, replacingLive, ct);
             await using (var stage = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
                 .UseNpgsql(stageSettings.ConnectionString).Options))
             {
@@ -37,16 +46,18 @@ internal static class StagedDatabaseRestore
 
                 if (inspected.Marker is { } marker)
                 {
-                    if (marker.Id != expected.Id || marker.Mode != expected.Mode || !marker.Ready)
+                    if (marker.Id != expectedId || marker.Mode != expectedMode || !marker.Ready ||
+                        marker.Generation == Guid.Empty)
                         throw new InvalidOperationException("The archive belongs to a different or incomplete installation.");
                 }
-                else if (expected.Mode != AccountMode.Legacy ||
+                else if (!replacingLive || expectedMode != AccountMode.Legacy ||
+                    inspected.Tables.Contains("AccountInstallations") ||
                     !inspected.Users.SequenceEqual([LocalMode.OwnerId]))
                 {
                     throw new InvalidOperationException("The restore archive is missing the expected installation marker.");
                 }
 
-                if (expected.Mode == AccountMode.Legacy && !inspected.Users.SequenceEqual([LocalMode.OwnerId]))
+                if (expectedMode == AccountMode.Legacy && !inspected.Users.SequenceEqual([LocalMode.OwnerId]))
                     throw new InvalidOperationException("The archive does not contain the expected legacy owner.");
                 InstallationStartup.CheckSchema(stage, inspected, migrations);
                 stage.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
@@ -56,14 +67,14 @@ internal static class StagedDatabaseRestore
                 {
                     installed = new AccountInstallation
                     {
-                        Id = expected.Id, Mode = expected.Mode, Generation = Guid.NewGuid(), Ready = true
+                        Id = expectedId, Mode = expectedMode, Generation = Guid.NewGuid(), Ready = true
                     };
                     stage.AccountInstallations.Add(installed);
                     await stage.SaveChangesAsync(ct);
                 }
                 await InstallationStartup.VerifyReadyAsync(stage, installed, ct);
                 var now = DateTimeOffset.UtcNow;
-                installed.Generation = Guid.NewGuid();
+                installed.Generation = recoveryGeneration ?? Guid.NewGuid();
                 installed.IssuanceEnabled = false;
                 installed.RedemptionEnabled = false;
                 installed.LearnerAccessEnabled = false;
@@ -71,8 +82,10 @@ internal static class StagedDatabaseRestore
                 {
                     await AccountSessions.RevokeAllAsync(stage, user, now, ct);
                     if (!await stage.UserSettings.AnyAsync(x => x.UserId == user.Id, ct))
-                        stage.UserSettings.Add(ManualStudySettings.Create(user.Id, now, legacy: expected.Mode == AccountMode.Legacy));
+                        stage.UserSettings.Add(ManualStudySettings.Create(user.Id, now, legacy: expectedMode == AccountMode.Legacy));
                 }
+                foreach (var enrollment in await stage.AccountEnrollments.Where(x => x.ClosedAt == null).ToListAsync(ct))
+                    await OnlineAccounts.CloseEnrollmentAsync(stage, enrollment, now, ct);
                 foreach (var grant in await stage.AccountGrants.Where(x => x.ClosedAt == null).ToListAsync(ct))
                     grant.ClosedAt = now;
                 foreach (var claim in await stage.AccountEmailClaims.Where(x =>
@@ -86,8 +99,9 @@ internal static class StagedDatabaseRestore
             // The archive was applied and checked against a separate database.
             // A single transaction leaves the original database intact on a
             // restore error. Release idle app connections before taking locks.
+            if (beginRecovery != null) await beginRecovery();
             NpgsqlConnection.ClearAllPools();
-            await RunRestoreAsync(liveSettings, configuration, stageDump, clean: true, ct);
+            await RunRestoreAsync(liveSettings, configuration, stageDump, clean: replacingLive, replacingLive, ct);
         }
         finally
         {
@@ -124,7 +138,7 @@ internal static class StagedDatabaseRestore
     }
 
     private static async Task RunRestoreAsync(NpgsqlConnectionStringBuilder connection, IConfiguration configuration,
-        string source, bool clean, CancellationToken ct)
+        string source, bool clean, bool reportDetails, CancellationToken ct)
     {
         var start = new ProcessStartInfo
         {
@@ -157,7 +171,7 @@ internal static class StagedDatabaseRestore
             await stdout;
             var stderr = (await stderrTask).Trim();
             if (process.ExitCode != 0)
-                throw new InvalidOperationException(string.IsNullOrEmpty(stderr)
+                throw new InvalidOperationException(!reportDetails || string.IsNullOrEmpty(stderr)
                     ? $"pg_restore exited with code {process.ExitCode}."
                     : $"pg_restore exited with code {process.ExitCode}: {stderr}");
         }

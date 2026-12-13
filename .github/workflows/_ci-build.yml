@@ -53,11 +53,27 @@ jobs:
         shell: bash
         run: |
           study_password="$(openssl rand -hex 32)"
+          recovery_tmp="$(mktemp -d "$RUNNER_TEMP/lingua-recovery.XXXXXX")"
           echo "::add-mask::$study_password"
           echo "LINGUA_STUDY_TEST_POSTGRES=Host=localhost;Port=5432;Database=studycheck;Username=postgres;Password=$study_password" >> "$GITHUB_ENV"
+          echo "TMPDIR=$recovery_tmp" >> "$GITHUB_ENV"
+          echo "LINGUA_TEST_PGDUMP=$recovery_tmp/pg_dump" >> "$GITHUB_ENV"
+          echo "LINGUA_TEST_PGRESTORE=$recovery_tmp/pg_restore" >> "$GITHUB_ENV"
+          # Use the same PostgreSQL 18 tools as the server. Share just the
+          # private test temp directory so archives stay accessible to the suite.
+          for tool in pg_dump pg_restore; do
+            cat > "$recovery_tmp/$tool" <<'SH'
+          #!/bin/bash
+          exec docker exec --user "$(id -u):$(id -g)" \
+            --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER --env PGPASSWORD \
+            --env PGSSLMODE --env PGCONNECT_TIMEOUT lingua-study-ci "$(basename "$0")" "$@"
+          SH
+            chmod 700 "$recovery_tmp/$tool"
+          done
           docker run --rm --detach --name lingua-study-ci \
             --publish 127.0.0.1:5432:5432 \
             --env POSTGRES_PASSWORD="$study_password" --env POSTGRES_DB=studycheck \
+            --mount "type=bind,source=$recovery_tmp,target=$recovery_tmp" \
             --mount type=tmpfs,destination=/var/lib/postgresql postgres:18.7
           for attempt in {1..30}; do
             if docker exec lingua-study-ci pg_isready -h 127.0.0.1 -U postgres -d studycheck; then
@@ -69,6 +85,17 @@ jobs:
 
       - name: Test
         run: dotnet test Lingua_Read.sln -c Release --no-build --logger "trx;LogFileName=server.trx" --results-directory verification/language-support/test-results
+
+      - name: Require a complete server suite including PostgreSQL
+        shell: python
+        run: |
+          import xml.etree.ElementTree as ET
+          report = ET.parse("verification/language-support/test-results/server.trx")
+          counts = report.find(".//{*}Counters")
+          total = int(counts.attrib["total"])
+          passed = int(counts.attrib["passed"])
+          if total == 0 or passed != total:
+              raise SystemExit(f"Only {passed} of {total} server tests passed. Check for skipped database tests.")
 
       - name: Upload server verification results
         if: always()
@@ -208,7 +235,7 @@ jobs:
   ci_app_smoke:
     name: Test production app persistence
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -242,6 +269,13 @@ jobs:
         env:
           CI: true
           LINGUA_VERIFY_MODE: shared-local
+
+      - name: Test online accounts over HTTPS with STARTTLS delivery to an internal sink
+        run: npm run test:app
+        working-directory: client/lingua-read-client
+        env:
+          CI: true
+          LINGUA_VERIFY_MODE: online
 
       - name: Upload app smoke failure diagnostics
         if: failure()
@@ -284,9 +318,8 @@ jobs:
       - name: Test Dependabot staging handoff
         run: node --test .github/scripts/dependabot-staging.test.mjs
 
-      # Runs backup.sh in a locally built backup image against a folder standing in for Drive:
-      # what gets uploaded, what Drive retention removes, what the /backups volume keeps.
-      - name: Test backup.sh retention
+      # Use a local Drive fixture to check retention, refresh guards and cutover rollback.
+      - name: Test backup retention and staging refresh
         run: backup/test/run.sh
 
   build_api:

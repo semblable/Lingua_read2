@@ -5,6 +5,7 @@ import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 import { notifyOfflineEvent } from './events';
 import storage, { forgetOfflineAccount, LAST_AUTH_USER_KEY } from '../storage';
 import { clearAllDownloadedLessons, clearDownloadedLessons } from './audioLessons';
+import { legacyOfflineRetired } from '../accountSession';
 
 export { LAST_AUTH_USER_KEY };
 
@@ -43,6 +44,7 @@ export async function clearOfflineState(owner = storage.getItem(LAST_AUTH_USER_K
   // Invalidate pending reader coordinators before awaiting cache/queue cleanup.
   // Late failures must not enqueue work into a subsequent user's session.
   notifyOfflineEvent('session-ended');
+  if (legacyOfflineRetired()) return;
   forgetOfflineAccount();
   storage.removeItem(LAST_AUTH_USER_KEY);
   try {

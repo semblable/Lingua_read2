@@ -1,6 +1,6 @@
 # Personal deployment and mobile evidence
 
-Status: **measurement pending**. The maintainer reports acceptable personal use
+Status: **production measurement pending**. The maintainer reports acceptable personal use
 on an Oracle Cloud free-tier micro instance with swap enabled and solid mobile
 performance for their own workflow. Instance specifications and representative
 measurements have not yet been recorded here. This is not a capacity benchmark
@@ -10,6 +10,130 @@ Copy the record below for each actual test. Publish only sanitized observations;
 keep hostnames, IP addresses, credentials, library contents, and raw system logs
 private. Use an original/public-domain EPUB and distributable audio if publishing
 fixtures. Do not benchmark by importing private production data into this repo.
+
+## Multi-user pilot
+
+The [13 December 2026 staging baseline](https://github.com/semblable/Lingua_read2/actions/runs/49041812114)
+passed at `7d4ea3ef24f845afd231e54c3216587a66cdad81` on `dev`. GitHub reported
+success for the server, both Chromium shards, both existing app persistence
+steps, image builds and staging deployment. This run predates the working
+tree changes below. No production deployment or invitation change was made.
+
+| 13 December check | Observed result |
+| --- | --- |
+| Release .NET suite with isolated PostgreSQL 18.7 and PostgreSQL 18 command-line tools | 2,513 passed, 0 failed, 0 skipped. Includes legacy tag preflight, local-to-online owner conversion, host operator recovery, credential races and two-reader next-day rollover in both modes. |
+| .NET dependencies | After updating authentication, EF and cryptography packages to 10.0.16, the NuGet audit reported no known vulnerable packages in either project, including transitive dependencies. |
+| Client | 2,628 tests passed across 152 files. Typecheck and production build passed. ESLint reported 38 warnings and no errors. |
+| Docker Desktop engine 29.6.2, Playwright 1.65.1, Chromium 159.0.8154.6, nginx, API, PostgreSQL 18.7 | Two legacy offline tests, two shared-local tests and one online workflow passed. Only nginx published a loopback port locally. The HTTPS fixture published no ports. |
+| Shared-local isolation | Two readers studied independently. Stale writes and upload prechecks were denied. Media HEAD, byte ranges and conditional requests distinguished the owner from a peer. Offline/reconnect and a blocked legacy queue retained the original owner boundary. |
+| Internal HTTPS and mail | A disposable CA was trusted in Chromium and by the API. Mailpit required STARTTLS. An operator and two invited learners verified their addresses. A reset revoked its target, preserved a different signed-in reader and delivered confirmation. Suspension, reinstatement and re-login preserved study history. |
+| Previous-release cutover | Docker builds from `1f2c416d` and the working tree exercised a real queued Chromium edit, migration, repeat start, rejected and successful CLI restore, interrupted conversion before and after the database commit, wrong checkpoint refusal and rollback with matching media, keys and a rotated JWT key. |
+| Disaster recovery and nightly refresh | The marked web archive passed CLI recovery and in-app restore. PostgreSQL tests covered missing and separately recovered host records, matching keys, stale sessions and grants. The backup container passed retention, health monitoring and 21 refresh checks using local rclone storage, including database, media and host-record rollback. |
+
+### Rehearsal images
+
+The local [previous-release drill](../verification/README.md#previous-release-cutover)
+reported these Docker image IDs. The builds were disposable. Record the final
+commit and immutable registry digests separately before rollout.
+
+| Source | API image ID (SHA-256) | Web image ID (SHA-256) |
+| --- | --- | --- |
+| `1f2c416d` | `e87196719a68b2e7dca7d3527b02ab34a5ea405bbbf3264400b2e6c920131e8c` | `22eca278bdb0f57c3af468fe0ddde0dd274bff4ad4dd6f49002bae4d34b21c18` |
+| Working tree | `d79f1ad85abaeb401896631c2a326a6d0839bd6aedcf9646c969e5e354a4c737` | `59bc3a9faf7d54bd306e429292fa02e8e6e36e9b2eebbbe48dabf5a10b6edf6e` |
+
+### Private staging rehearsal
+
+On 13 December, a disposable PostgreSQL 18.7 copy ran on the staging host
+with only a loopback interface. The API shared that namespace. No proxy,
+refresh, reporting or backup job ran in the copy. External writes were
+disabled. The running staging installation remained on `7d4ea3ef`.
+The original API image ID was
+`sha256:e9c08fa36d42fd308e54053726830ecf0ff319b5a4f2a88a8aa682dc9d5c8c42`.
+The rehearsal mounted the candidate API output over that runtime.
+The SHA-256 of `LinguaReadApi.dll` was
+`0e1bbce21367c2152fb0ae077647b03eafef026a5ce7beb86858e87b1143a150`.
+
+The staging database already had the account migration. A logical dump,
+the installation record, key ring and all four media directories stayed on
+the host. PostgreSQL reported no changes to user tables during capture.
+The source was online, so production cutover still requires a write freeze
+and a separate configuration checkpoint. The isolated restore matched the
+database totals and all 279 file checksums. Legacy local access passed and
+the settings API reported the expected protected credentials. Shared-local
+conversion retained the owner ID, library and study totals and encrypted
+settings while rotating the installation generation.
+
+The converted owner could sign in and read languages and settings. Learner
+management and both instance backup and restore routes returned 403.
+In each of four batches two new profiles imported
+102,500-byte TXT files while a third graded a card. Peer reads returned 404
+and the review receipt persisted. Times below are seconds measured by curl
+inside the API container. Batch time includes starting three Docker clients.
+
+| Batch | First import | Second import | Review | Batch time |
+| --- | ---: | ---: | ---: | ---: |
+| First | 1.891 | 1.884 | 4.314 | 6.399 |
+| Warm 1 | 0.943 | 0.904 | 0.745 | 2.500 |
+| Warm 2 | 0.508 | 0.505 | 0.297 | 1.701 |
+| Warm 3 | 0.296 | 0.312 | 0.225 | 1.712 |
+
+All 12 measured requests succeeded. The database grew by about 432 KiB
+including setup. The Linux x86-64 host had two vCPUs, 952 MiB RAM, 2,047 MiB
+swap, swappiness 10, and 28 GiB free on a 48 GiB disk during the drill.
+Docker Engine 29.1.3 ran alongside the regular staging services. The clone
+had CPU limits of 0.85 for the API and 0.65 for PostgreSQL, memory limits of
+256 and 160 MiB and combined memory and swap limits of 512 and 320 MiB.
+Lifetime cgroup peaks were approximately 222 and 160 MiB, including database
+restore. Neither container reported an OOM kill. Keep the two-import cap.
+The first review took over four seconds and the database reached its memory
+limit. Test larger EPUBs, sustained activity and disk quotas before estimating
+supported concurrency.
+
+For rollback, the API was stopped and the original logical dump restored in
+one transaction on the isolated copy. The original host record was restored
+and every key and media file checked again. The database returned to the
+original totals and zero profiles. The original staging API image ran
+`host revoke-all` and restarted with a new legacy JWT key. Its generation
+changed, readiness passed and protected settings remained readable.
+The private copy and checkpoint were removed. The original staging API and
+database stayed healthy in legacy mode with nightly refresh enabled.
+
+### Second-device check
+
+After removing the private copy, a fresh synthetic shared-local installation
+ran on the Linux staging host. Only nginx published a host port, bound to
+`127.0.0.1`. The app and zero-profile picker returned 200 locally and an
+anonymous media request returned 401. From a separate Windows machine the
+app, picker, status and media requests all timed out without an HTTP response.
+The host firewall may also have contributed. A separate Docker client that
+could reach nginx directly received 403 on the picker, status and media
+routes. The API trusted only the synthetic proxy network and one bridge
+gateway address. The temporary containers, networks and volumes were removed.
+Repeat the check on the intended workstation and LAN after any bridge,
+firewall or publishing change.
+
+### Staging Drive recovery
+
+The latest staging database archive retrieved from the staging Drive folder
+matched the server's copy byte-for-byte. The candidate ran
+`host recover-installation` on that archive with an empty database, no host
+record and no external network. The replacement record matched the expected
+staging installation and owner. Counts of users, books, texts, words, review
+logs and settings matched the archived tables. The installation generation
+changed, no grant remained open and the temporary validation database was
+gone. This test covered a database-only backup. The separate private rehearsal
+covered the key ring and all four media volumes. No production backup was
+downloaded. After cleanup, Docker reported no remaining containers, volumes
+or networks for any of the three drills. The original staging API, nginx and
+PostgreSQL containers were healthy and the backup service was running.
+
+### Online release
+
+Staging's existing HTTPS endpoint failed local certificate verification.
+There was no configured SMTP sender. Keep the online gate open until a
+restricted site passes certificate verification and a controlled external
+inbox receives enrollment and password-reset mail. Repeat study the following
+day on that site. The production environment record below remains separate.
 
 ## Environment record
 

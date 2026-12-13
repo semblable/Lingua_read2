@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Alert, Button } from 'react-bootstrap';
 import { normalizeAuthUserId, useAuthStore, verifySyncSession } from '../utils/store';
-import { getAllCachedBookmarks, isLegacyBookmarkImportDone } from '../utils/bookmarks';
 import { migrateLegacyBookmarks } from '../utils/bookmarkSync';
+import { readLegacyBrowserWork } from '../utils/legacyBrowserWork';
 import { productionSyncHandlers } from '../utils/offline/handlers';
-import { drain, readLegacyQueue } from '../utils/offline/syncQueue';
+import { drain } from '../utils/offline/syncQueue';
 import { pendingDownloadPositions } from '../utils/offline/downloadProgress';
 import { updateAudioLessonProgress } from '../utils/api/audiobook';
 import { offlineSessionRevision } from '../utils/offline/events';
@@ -15,6 +15,8 @@ export function BrowserPreparation() {
   async function check(sync: boolean) {
     setBusy(true);
     try {
+      let work = await readLegacyBrowserWork();
+      if (work.malformedBookmarks) throw new Error('Invalid bookmark storage');
       let failed = false;
       if (sync) {
         if (!await verifySyncSession()) throw new Error();
@@ -32,15 +34,14 @@ export function BrowserPreparation() {
         }
         const result = await drain(productionSyncHandlers);
         failed = result.failed > 0 || !!result.authRequired;
+        work = await readLegacyBrowserWork();
+        if (work.malformedBookmarks) throw new Error('Invalid bookmark storage');
       }
-      const queue = await readLegacyQueue();
+      const { queue, bookmarkCount, positions } = work;
       const conflicts = queue.filter(op => op.conflictingWord).length;
-      const bookmarks = isLegacyBookmarkImportDone() ? 0 : getAllCachedBookmarks()
-        .reduce((n, entry) => n + entry.sentenceIndices.length, 0);
-      const positions = Object.keys(localStorage).filter(key => key.startsWith('audioPos:pending:')).length;
-      const counts = [queue.length + ' pending edits', conflicts + ' conflicts', bookmarks + ' local bookmarks',
-        positions + ' pending download positions'].join(', ');
-      setReport(counts + '. ' + (failed || queue.length || bookmarks || positions
+      const counts = [queue.length + ' pending edits', conflicts + ' conflicts', bookmarkCount + ' local bookmarks',
+        positions.length + ' pending download positions'].join(', ');
+      setReport(counts + '. ' + (failed || queue.length || bookmarkCount || positions.length
         ? 'Postpone conversion. Resolve conflicts and finish syncing in this browser.'
         : 'No pending items found here. Verify recent changes on the server and check every other browser separately.'));
     } catch {

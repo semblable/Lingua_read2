@@ -559,13 +559,16 @@ test anonymous, expired, disabled and wrong-mode sessions.
 | Production browser | [Verification stack](../verification/compose.yml) and [smoke runner](../client/lingua-read-client/scripts/run-app-smoke.mjs#L62) | Run `npm run test:app` from the client for each applicable fixture. Exercise real nginx, API, database, cookies, service worker, XHR, downloads and browser storage. |
 | Upgrade | Prior release → candidate using the same browser origin and isolated persistent volumes | Verify both legacy access variants, each conversion, pending work, interrupted startup, failed restore and rollback. |
 
-Replace the runner's unconditional `needsSetup === true` wait with readiness
-plus the expected mode and initial UI. Build a legacy fixture using the
-previous release, retain the two offline smokes, and provision separate fresh
-local and online stacks. Use `localhost` for the local browser and trusted HTTPS
-plus a mail sink online. Require each fixture to assert which mode it reached.
-Keep tests and retained traces synthetic. Record run IDs, counts, skips and
-release digests in [deployment evidence](DEPLOYMENT_EVIDENCE.md).
+The [Docker runner](../client/lingua-read-client/app-smoke/README.md) checks
+published ports and runs separate legacy, shared-local and online fixtures.
+The online browser uses the production TLS proxy, an isolated trust store
+and a STARTTLS mail sink. The [cutover rehearsal](../verification/README.md#previous-release-cutover)
+builds the prior release and checks an actual queued edit on the same origin.
+The server CI job checks the TRX totals to reject an empty run or skipped
+PostgreSQL tests even when the test command exits successfully.
+Keep fixtures and retained traces synthetic. Record run IDs, counts, skips,
+remaining external checks and release digests in
+[deployment evidence](DEPLOYMENT_EVIDENCE.md#multi-user-pilot).
 
 ### Release gates by mode
 

@@ -28,15 +28,14 @@ is no backup sidecar or remote report destination. Builds may download public
 packages/images. The production Dockerfiles, migrations, scheduler, database,
 and frontend build are used. This does not change existing deployments.
 
-`restore.py` takes an in-app database dump, stops the source API for a matching
-media/key checkpoint, and copies the five separately preserved volumes into
-`linguaread-verify-restore-20261029`. It restores through the target API at
-`127.0.0.1:18081`, restarts it, signs in again, and compares vocabulary, review
-counts, audio SHA-256, and the decrypted synthetic provider-key presence flag.
-The target database is overwritten. Both project names are fixed, all copied
-volumes belong to those projects, and no host media/key directory is mounted.
-The source API is restarted in `finally`. Checkpoints are retained in a new OS
-temporary directory. PostgreSQL client/server must have compatible versions.
+`python verification/restore.py` runs independently. It creates two disposable
+projects on free loopback ports, seeds synthetic study data and takes an in-app
+database dump. It copies the corresponding media and keys with the source
+stopped. The destination recovers the marked archive before first boot, then
+exercises in-app restore against that same installation. Both paths verify
+session rejection, fresh login, vocabulary, reviews, audio SHA-256 and
+decryption of a synthetic provider key. The runner removes its own projects
+and checkpoints. No host media or key directory is mounted.
 
 For the actual Anki importer check, install its official backend in an isolated
 temporary directory (no changes to application dependencies or an Anki profile):
@@ -63,10 +62,28 @@ To stop the verification projects while retaining their checkpoints and volumes:
 
 ```powershell
 docker compose -f verification/compose.yml -p linguaread-verify-20261028 stop
-docker compose -f verification/compose.yml -p linguaread-verify-restore-20261029 stop
 ```
 
 No deployment, publishing, external reporting, or release tagging is part of this
 workflow. Record the tested revision, versions, results, and limitations for each
 run; API checks and desktop browser viewports do not establish physical-phone or
 complete offline-browser support.
+
+## Previous-release cutover
+
+Run `python verification/cutover.py` from the repository root with Docker,
+Node, the client dependencies, Playwright Chromium and commit `1f2c416d`
+available locally. The script builds the previous API and web images from
+`git archive` and the candidate from this checkout. Only synthetic data and
+randomly named Compose projects are used. It creates a real offline edit
+through Chromium, checks a rollback copy of the pre-migration database,
+all four media volumes and key ring, and upgrades the original in legacy mode.
+It exercises a rejected and successful CLI restore, interrupted conversion
+on both sides of the database commit, rejection of a wrong checkpoint and
+the migrated owner's permissions. A return visit on the original browser
+origin must preserve the queued edit without replay. The prior release starts
+again on its separate restored checkpoint with a rotated signing key.
+
+Record the printed local image IDs with the test result. The script removes
+its own containers, volumes, generated tags and temporary browser directory
+on exit. Use a separate approved, offline copy for a real installation drill.

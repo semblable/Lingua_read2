@@ -16,8 +16,14 @@ describe('legacy browser preparation', () => {
 
   it('keeps unsynced operations and stops legacy offline fallback before mounting a profile', async () => {
     localStorage.setItem(OFFLINE_ACCOUNT_KEY, 'old');
-    const original = await enqueue({ type: 'srsReview', payload: { grade: 1, cardId: 7, clientEventId: 'event' } });
+    const operation = { type: 'srsReview' as const, payload: { grade: 1, cardId: 7, clientEventId: 'event' } };
+    const original = await enqueue(operation);
     await expect(prepareAccountBrowser(profile)).rejects.toThrow('unsynced work');
+    await expect(enqueue(operation)).rejects.toThrow('Offline study');
+    const srsReview = vi.fn();
+    expect(await drain({ srsReview } as unknown as Parameters<typeof drain>[0])).toEqual({ attempted: 0, succeeded: 0, failed: 0 });
+    expect(srsReview).not.toHaveBeenCalled();
+    await clearAll();
     expect(await readLegacyQueue()).toEqual([original]);
     expect(localStorage.getItem(OFFLINE_ACCOUNT_KEY)).toBeNull();
     expect(localStorage.getItem(modeKey)).toBe('shared-local');
@@ -43,6 +49,14 @@ describe('legacy browser preparation', () => {
     const result = await drain({ srsReview } as unknown as Parameters<typeof drain>[0]);
     expect(result.failed).toBe(1);
     expect(srsReview).not.toHaveBeenCalled();
+    expect(await readLegacyQueue()).toEqual([original]);
+  });
+
+  it('retains a pending edit when the server converts during replay', async () => {
+    const original = await enqueue({ type: 'srsReview', payload: { grade: 1, cardId: 1, clientEventId: 'pending-review' } });
+    const srsReview = vi.fn().mockRejectedValue({ status: 409, body: { code: 'obsolete_client' } });
+    const result = await drain({ srsReview } as unknown as Parameters<typeof drain>[0]);
+    expect(result).toEqual({ attempted: 1, failed: 1, succeeded: 0 });
     expect(await readLegacyQueue()).toEqual([original]);
   });
 

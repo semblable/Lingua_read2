@@ -21,8 +21,15 @@ export const modeKey = 'linguaReadAccountMode';
 let status: AccountStatus | undefined;
 let closed = false;
 let activity = false;
+let requests: AbortController | undefined;
 export const accountSession = () => status;
 export const isMultiUser = () => status !== undefined;
+export const isAccountMode = (mode: string | null): mode is AccountMode => mode === 'shared-local' || mode === 'online';
+export function legacyOfflineRetired(): boolean {
+  if (isMultiUser()) return true;
+  try { return isAccountMode(localStorage.getItem(modeKey)); }
+  catch { return false; } // Legacy installations can still study online with storage disabled.
+}
 export const can = (name: string) => status?.capabilities?.includes(name) === true;
 export const noteActivity = () => { activity = true; };
 
@@ -33,13 +40,33 @@ export function bindAccount(next: AccountStatus) {
   if (next.isAuthenticated && (!next.userId || !next.sessionContext)) {
     throw new Error('Incomplete session. Sign in again.');
   }
+  requests ??= new AbortController();
   status = next;
 }
 
 export function invalidateAccount() {
   if (!status || closed) return;
   closed = true;
+  requests?.abort();
   window.dispatchEvent(new Event('linguaread:locked'));
+}
+
+export const accountAbortSignal = () => requests?.signal;
+
+export function withAccountAbort(caller?: AbortSignal | null) {
+  const session = accountAbortSignal();
+  if (!session || !caller) return { signal: session ?? caller, release: () => {} };
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (session.aborted || caller.aborted) abort();
+  else {
+    session.addEventListener('abort', abort, { once: true });
+    caller.addEventListener('abort', abort, { once: true });
+  }
+  return { signal: controller.signal, release: () => {
+    session.removeEventListener('abort', abort);
+    caller.removeEventListener('abort', abort);
+  } };
 }
 
 export function announceChange() {

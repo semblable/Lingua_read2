@@ -5,36 +5,35 @@ their owner. The [rollout plan](MULTI_USER_IMPLEMENTATION_PLAN.md) defines the
 release checks still required. Use a disposable project and a separate browser
 profile for testing. Keep production invitations closed.
 
-## Continue development
+## Release evidence and remaining work
 
-The 12 December 2026 pilot passed 2,490 backend tests with PostgreSQL and
-2,624 client tests. A local Chromium run against the built client and native
-API covered two profiles, TXT, illustrated EPUB, CSV, sentences, reviews,
-settings and stale tabs. A synthetic legacy conversion preserved the owner ID.
-A separate backup and staged restore preserved both local profiles after
-restart. Online enrollment and concurrent redemption tests used simulated mail.
+[Staging run 49041812114](https://github.com/semblable/Lingua_read2/actions/runs/49041812114)
+passed for `7d4ea3ef` on `dev`, including PostgreSQL 18.7, both Chromium shards,
+legacy persistence and shared-local isolation in Docker, and Deploy / staging.
+This is the baseline. The [evidence log](DEPLOYMENT_EVIDENCE.md#multi-user-pilot)
+separates that run from the working tree and the private staging drills.
 
-1. Check the [Staging workflow](https://github.com/semblable/Lingua_read2/actions/workflows/staging.yml)
-   for the latest commit on `dev`. The initial staging deploy failure (caused by
-   the reverted April migration row `20260428103043_AddLibraryUnknownIndicatorSetting`),
-   nightly `backup/refresh-from-prod.sh` marker reconciliation, and the first
-   security/bug hardening pass across auth boundaries, imports, tags, sessions,
-   and nginx headers have been applied. Verify the PostgreSQL test run and both
-   Docker smoke runs (`legacy` and `shared-local`) in Staging CI. Start with the
-   [smoke instructions](../client/lingua-read-client/app-smoke/README.md) to
-   reproduce any failure.
-2. Exercise an upgrade from a legacy browser with pending work. Verify the
-   old worker and private caches retire, the work survives, and no new profile
-   receives it. Test interrupted conversion and full rollback with matching
-   database, media and keys in isolation. Verify Drive disaster recovery when
-   `api_dp_keys` (`installation.json`) is absent or recovered separately.
-3. Repeat the two-reader flow on a restricted HTTPS site with real email,
-   including recovery and next-day review. Before broad rollout, evaluate
-   decoupling PBKDF2 password hashing from the global `AccountLock` transaction
-   and resolving legacy tag case/whitespace collisions in `AddAccountModes` if
-   observed on target databases. Record the results against the
-   [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)
-   before changing defaults or opening invitations.
+1. Repeat the [three isolated Docker fixtures](../client/lingua-read-client/app-smoke/README.md)
+   and the [upgrade and rollback drill](../verification/README.md#previous-release-cutover).
+   These passed on the candidate, including browser isolation, real queued
+   work from the previous release, and recovery after interrupted conversion.
+   Rerun on the final commit. Keep production invitations closed.
+2. The password-protected owner passed the synthetic upgrade. The local owner
+   passed conversion and rollback on a [disconnected staging copy](DEPLOYMENT_EVIDENCE.md#private-staging-rehearsal).
+   The [second-device check](DEPLOYMENT_EVIDENCE.md#second-device-check) passed
+   on Linux staging. Repeat on the intended workstation and LAN. Nightly
+   refresh and rollback passed with local rclone storage. The separate
+   [staging Drive restore](DEPLOYMENT_EVIDENCE.md#staging-drive-recovery)
+   also passed. Before a real cutover, record the recovery operator, freeze
+   writers and verify the release images and complete checkpoint together.
+3. Before an online release, provision a restricted hostname with trusted HTTPS
+   and a verified sender. Internal STARTTLS mail passed. Verify enrollment,
+   reset and revocation with a controlled inbox and return the next day to
+   study. A bounded staging run measured two simultaneous TXT imports and
+   one review. Repeat with representative EPUBs and sustained activity,
+   set disk quotas and review latency and failure rates.
+   Follow the [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)
+   before changing defaults, opening invitations or enabling learner access.
 
 ## Choose a mode
 
@@ -145,6 +144,7 @@ dotnet LinguaReadApi.dll host bootstrap <installation-id>
 dotnet LinguaReadApi.dll host recover-operator <installation-id> <operator-id>
 dotnet LinguaReadApi.dll host revoke-all <installation-id>
 dotnet LinguaReadApi.dll host restore <installation-id> <trusted-archive> REPLACE
+dotnet LinguaReadApi.dll host recover-installation <installation-id> <mode> <empty-database-name> <absolute-archive-path> RESTORE
 ```
 
 Profile password changes read from the terminal. A blank password opens the
@@ -155,13 +155,19 @@ the previous credentials and requires a fresh proof by email.
 1. Before upgrading, take a complete offline checkpoint. Preserve database,
    media, keys, environment and exact release together. Start this build in
    legacy mode with the existing volumes and `start`. Record the identifiers
-   reported by `host status`.
+   reported by `host status`. If legacy tags collide after trimming spaces
+   and lowercasing, resolve the names on the original installation before
+   retrying. The preflight stops before writing the host record or migrating.
 2. While still in legacy mode, open Settings and check the data section on
    **each** browser. Sync work and verify the saved changes. Postpone conversion
    for conflicts or missing devices. Close all tabs and installed app windows.
    Late browsers containing ambiguous unsynced work are blocked. Preserve their
    storage for host-assisted recovery with the original legacy installation.
-   There is no automated transfer of these records to new profiles.
+   The browser verifies a separate IndexedDB copy in
+   `lingua-read-legacy-recovery` / `snapshots` and keeps the originals. Never
+   clear site data to dismiss this warning. There is no automated transfer
+   to new profiles. An old disconnected app may still show downloaded data
+   until it reconnects. Close it before allowing another reader to use the device.
 3. Stop ingress, API processes and writers. Keep PostgreSQL available.
    Take another matching checkpoint and rehearse a restore in isolation.
    The conversion command records a checkpoint reference supplied by the
@@ -186,6 +192,12 @@ in `api_dp_keys`) and media separately. Restore revokes credentials and pauses
 online accounts. Verify the operator and reissue pending links before allowing
 learners back in. Keep archives outside web roots.
 
+For a lost volume with a marked archive, use the [offline recovery procedure](BACKUP_AND_UPGRADE.md)
+on an empty destination. Recover the original Data Protection keys separately
+to decrypt existing provider credentials. Never copy a host record from a
+different installation or point a new initialization at a restored database.
+Rotate the legacy JWT key when rolling back or recovering a legacy installation.
+
 ## Verification and release limits
 
 - Run `dotnet test Lingua_Read.sln -c Release` with
@@ -195,7 +207,9 @@ learners back in. Keep archives outside web roots.
 - In `client/lingua-read-client` run `npm run typecheck`, `npm run lint`,
   `npm run test -- --run` and `npm run build`. With Docker running, run
   `npm run test:app` for legacy, then repeat with
-  `LINGUA_VERIFY_MODE=shared-local`. Each run provisions synthetic data.
+  `LINGUA_VERIFY_MODE=shared-local` and `LINGUA_VERIFY_MODE=online` separately.
+  Each run provisions synthetic data. From the repository root, run
+  `python verification/cutover.py` with the baseline commit available locally.
 - The pilot assumes one API process. Two imports can run at once, one per
   account. The starting limits are 8 MiB TXT, 32 MiB EPUB, 96 MiB expanded
   EPUB, 16 MiB per entry, 4,096 entries, and 2 MiB or 2,000 rows per client

@@ -9,7 +9,7 @@ using Npgsql;
 namespace LinguaReadApi.Data;
 
 internal sealed record InstallationRecord(Guid Id, string Target, string Mode, bool Ready, string? SigningKey,
-    string? PendingMode = null, string? Checkpoint = null);
+    string? PendingMode = null, string? Checkpoint = null, InstallationRecovery? Recovery = null);
 internal sealed record InstallationObservation(
     IReadOnlyList<string> History, IReadOnlySet<string> Tables, IReadOnlyList<Guid> Users,
     AccountInstallation? Marker);
@@ -54,6 +54,8 @@ internal static class InstallationStartup
             throw Mismatch("Auth:DeploymentIntent must be initialize, start or upgrade.");
         if (host != null && host.Target != target)
             throw Mismatch("The configured database target differs from the host installation record.");
+        if (host?.Recovery != null)
+            throw Mismatch("An offline installation recovery is pending. Re-run the recorded host recovery command.");
         if (host?.PendingMode != null)
             throw Mismatch("A host conversion is pending. Re-run the conversion command against the recorded checkpoint.");
         if (!knownHistory.Take(observed.History.Count).SequenceEqual(observed.History))
@@ -140,6 +142,9 @@ internal static class InstallationStartup
                 throw new InvalidOperationException("The saved account mode does not match Auth:Exposure.");
 
             CheckSchema(db, observed, knownHistory);
+            if (decision.Mode == AccountMode.Legacy && observed.Marker == null &&
+                observed.Tables.Contains("Tags") && observed.Users.SequenceEqual([LocalMode.OwnerId]))
+                await CheckLegacyTagsAsync(sql, cancellationToken);
             if (observed.Marker is { Ready: true } ready)
                 await VerifyReadyAsync(db, ready, cancellationToken);
 
@@ -181,6 +186,21 @@ internal static class InstallationStartup
             }
             if (!host.Ready) WriteRecord(recordPath, host with { Ready = true });
         }, cancellationToken);
+    }
+
+    // Mirror AddAccountModes before writing even a pending host record. Only
+    // the original owner can decide whether two equivalent labels should merge.
+    private static async Task CheckLegacyTagsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var check = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT 1 FROM "Tags" GROUP BY lower(btrim("Name"))
+                HAVING count(*) > 1 OR length(lower(btrim("Name"))) NOT BETWEEN 1 AND 50
+            )
+            """, connection);
+        if (await check.ExecuteScalarAsync(ct) is true)
+            throw new InvalidOperationException("Installation check failed before migration. " +
+                "Rename invalid or colliding legacy book tags on the original installation before upgrading.");
     }
 
     private static async Task VerifyAndBackfillAsync(AppDbContext db, AccountInstallation marker,

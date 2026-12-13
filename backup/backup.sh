@@ -73,8 +73,8 @@ upload errors "$LOG_KEEP"
 
 # 4. Media volumes: mirror to Drive. Files removed or replaced since the last run are
 # moved into a dated deleted/ folder rather than dropped, so a bad delete is recoverable.
-# api_dp_keys is left out on purpose: it decrypts the API keys inside the DB dump, so the
-# two must never share a folder (losing it only means re-entering those keys in Settings).
+# api_dp_keys is kept in a separate protected backup. It contains the private installation
+# record and keys that decrypt provider credentials inside the database dump.
 echo "[media] Syncing..."
 for d in audio_lessons audiobooks epub_assets hardcover-covers; do
   rclone sync "/srv/media/$d" "$REMOTE/media/current/$d" \

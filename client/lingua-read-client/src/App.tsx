@@ -1,4 +1,4 @@
-import { accountSession, can, isMultiUser, privateStorage } from './utils/accountSession';
+import { accountSession, can, isAccountMode, isMultiUser, modeKey, privateStorage } from './utils/accountSession';
 import { AccountGate, AccountPreferences, SessionGuard } from './components/Accounts';
 import { hasGrant } from './utils/accountLinks';
 import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, readOfflineAccount, safeLocalStorageSetItem } from './utils/storage';
@@ -171,6 +171,11 @@ function App() {
       void checkAuth({ background: true, keepReader });
     };
     const handleStorage = (event: StorageEvent) => {
+      if (event.key === modeKey && isAccountMode(event.newValue)) {
+        lockOfflineSession();
+        void checkAuth();
+        return;
+      }
       if (event.key === SIGNED_OUT_KEY && event.newValue === '1') {
         lockOfflineSession();
         return;
@@ -190,14 +195,17 @@ function App() {
       if (useAuthStore.getState().offlineAccess || /^\/downloads(?:\/|$)/.test(window.location.pathname)) recheck();
     });
     const onVisible = () => {
-      if (!document.hidden && useAuthStore.getState().offlineAccess && navigator.onLine) recheck();
+      if (!document.hidden && navigator.onLine) recheck();
     };
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) recheck(); };
     window.addEventListener('online', recheck);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('storage', handleStorage);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       stop();
       window.removeEventListener('online', recheck);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('storage', handleStorage);
       document.removeEventListener('visibilitychange', onVisible);
     };

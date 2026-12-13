@@ -1,5 +1,5 @@
 import { API_URL } from './client';
-import { accountHeaders, accountSession, announceChange, invalidateAccount, lockedContext, protocol } from '../accountSession';
+import { accountAbortSignal, accountHeaders, accountSession, announceChange, checkSessionResponse, invalidateAccount, lockedContext, protocol } from '../accountSession';
 
 export type Profile = { id: string; displayName: string; isLocked: boolean };
 
@@ -7,6 +7,7 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
   const response = await fetch(API_URL + path, {
     method, credentials: 'same-origin', cache: 'no-store',
     headers: { ...protocol, ...accountHeaders(true), 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    signal: accountAbortSignal(),
     body: data === undefined ? undefined : JSON.stringify(data)
   });
   const result = await response.json().catch(() => null);
@@ -15,6 +16,7 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
     throw new Error(result?.message || (response.status === 429 ? 'Too many attempts. Try again later.' :
       'Unable to complete that action. Check your details and try again.'));
   }
+  checkSessionResponse(response.status);
   return result as T;
 }
 

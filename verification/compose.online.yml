@@ -1,0 +1,67 @@
+# Internal test network only. No host trust-store changes or external delivery.
+services:
+  certificates:
+    image: postgres:18.7
+    entrypoint: [sh, /issue.sh]
+    network_mode: none
+    volumes:
+      - ./issue-test-certificates.sh:/issue.sh:ro
+      - authority:/authority
+      - webtls:/web
+      - mailtls:/mail
+  mail:
+    image: axllent/mailpit:v1.27.8
+    command: [--smtp-require-starttls, --smtp-tls-cert, /tls/fullchain.pem, --smtp-tls-key, /tls/privkey.pem]
+    volumes: [mailtls:/tls:ro]
+    depends_on:
+      certificates:
+        condition: service_completed_successfully
+  api:
+    environment:
+      Auth__AccountMode: online
+      Auth__SetupToken: ""
+      Auth__PublicOrigin: https://web:8443
+      Auth__Exposure: network
+      Auth__UseTrustedProxy: "true"
+      ReverseProxy__KnownNetworks__0: 172.16.0.0/12
+      Mail__Host: mail
+      Mail__Port: "1025"
+      Mail__StartTls: "true"
+      Mail__From: fixture@example.test
+      SSL_CERT_FILE: /authority/ca.pem
+    volumes: [authority:/authority:ro]
+    depends_on:
+      mail:
+        condition: service_started
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:5000/api/health/ready]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+  web:
+    ports: !reset []
+    networks: !override [default]
+    volumes:
+      - ../client/lingua-read-client/nginx.ssl.conf:/etc/nginx/nginx.conf:ro
+      - webtls:/etc/nginx/certs:ro
+    depends_on:
+      api:
+        condition: service_healthy
+  browser:
+    profiles: [test]
+    build:
+      context: ../client/lingua-read-client
+      dockerfile: app-smoke/Dockerfile
+      args:
+        PLAYWRIGHT_VERSION: ${VERIFY_PLAYWRIGHT_VERSION:?Use npm run test:app}
+    environment:
+      CI: "true"
+      LINGUA_VERIFY_MODE: online
+      LINGUA_APP_SMOKE_URL: https://web:8443
+      NODE_EXTRA_CA_CERTS: /authority/ca.pem
+    volumes: [authority:/authority:ro]
+    shm_size: 1gb
+volumes:
+  authority:
+  webtls:
+  mailtls:

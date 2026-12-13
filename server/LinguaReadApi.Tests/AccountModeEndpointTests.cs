@@ -8,6 +8,7 @@ using LinguaReadApi.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
@@ -20,7 +21,7 @@ using Xunit;
 namespace LinguaReadApi.Tests;
 
 [Collection("Postgres study database")]
-public class AccountModeEndpointTests
+public partial class AccountModeEndpointTests
 {
     private const string Password = "synthetic-protected-password";
     private const string Replacement = "synthetic-replacement-password";
@@ -133,6 +134,272 @@ public class AccountModeEndpointTests
         await VerifyEnrollmentAndReset(target.ConnectionString);
         Assert.Equal(2, await db.Users.CountAsync());
         Assert.Equal(2, await db.UserSettings.CountAsync());
+    }
+
+    [PostgresStudyFact]
+    public async Task Postgres_ResetRevokesExistingSessionsAndRejectsAnInFlightSignIn()
+    {
+        await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+        await using var db = target.Context();
+        await db.Database.MigrateAsync();
+        using var fixture = new Fixture(AccountMode.Online, target.ConnectionString);
+        using var browser = fixture.Client();
+        var (@operator, learner) = await EnrollOnlineAccountsAsync(fixture, browser);
+        var anotherLearnerSession = await Login(browser, "learner@example.test", Password);
+        var reset = await RequestResetAsync(fixture, browser);
+
+        using var verification = new PasswordPause();
+        fixture.Passwords.BeforeVerify = verification.Pause;
+        var pendingLogin = Send(browser, HttpMethod.Post, "/api/auth/login",
+            new { email = "learner@example.test", password = Password });
+        await verification.Entered;
+        try
+        {
+            var applied = await Send(browser, HttpMethod.Post, "/api/auth/online/reset-password",
+                    new { token = reset, password = Replacement }, @operator)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(HttpStatusCode.NoContent, applied.StatusCode);
+            Assert.False(applied.Headers.Contains("Set-Cookie"));
+        }
+        finally
+        {
+            verification.Release();
+            fixture.Passwords.BeforeVerify = null;
+        }
+
+        var rejected = await pendingLogin;
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        Assert.False(rejected.Headers.Contains("Set-Cookie"));
+        Assert.Equal(0, await db.Users.Where(x => x.Id == learner.Status.UserId).Select(x => x.AccessFailedCount).SingleAsync());
+        foreach (var oldSession in new[] { learner, anotherLearnerSession })
+            Assert.Equal(HttpStatusCode.Unauthorized,
+                (await Send(browser, HttpMethod.Get, "/api/usersettings", session: oldSession)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: @operator)).StatusCode);
+        Assert.Equal(learner.Status.UserId, (await Login(browser, "learner@example.test", Replacement)).Status.UserId);
+    }
+
+    [PostgresStudyFact]
+    public async Task Postgres_SuspensionAndVerifiedAddressChangeRejectInFlightResets()
+    {
+        await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+        await using var db = target.Context();
+        await db.Database.MigrateAsync();
+        using var fixture = new Fixture(AccountMode.Online, target.ConnectionString);
+        using var browser = fixture.Client();
+        var (@operator, learner) = await EnrollOnlineAccountsAsync(fixture, browser);
+        var learnerId = learner.Status.UserId!.Value;
+
+        async Task<string> StartAddressChange(SignedIn session, string address)
+        {
+            Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/change-email",
+                new { email = address, currentPassword = Password }, session)).StatusCode);
+            return await fixture.Mail.TokenAsync(address, "verify-email");
+        }
+
+        async Task RejectDelayedReset(string token, Func<Task<HttpResponseMessage>> invalidate)
+        {
+            using var hashing = new PasswordPause();
+            fixture.Passwords.BeforeHash = hashing.Pause;
+            var pendingReset = Send(browser, HttpMethod.Post, "/api/auth/online/reset-password",
+                new { token, password = Replacement });
+            await hashing.Entered;
+            try
+            {
+                var invalidated = await invalidate().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(HttpStatusCode.NoContent, invalidated.StatusCode);
+            }
+            finally
+            {
+                hashing.Release();
+                fixture.Passwords.BeforeHash = null;
+            }
+            Assert.Equal(HttpStatusCode.BadRequest, (await pendingReset).StatusCode);
+        }
+
+        var suspendedAddressProof = await StartAddressChange(learner, "suspended@example.test");
+        await RejectDelayedReset(await RequestResetAsync(fixture, browser), () => Send(browser, HttpMethod.Post,
+            $"/api/accounts/learners/{learnerId:D}/suspend", new { }, @operator));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: learner)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post,
+            $"/api/accounts/learners/{learnerId:D}/reinstate", new { }, @operator)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify-email",
+            new { token = suspendedAddressProof })).StatusCode);
+        Assert.False(await db.AccountEmailClaims.AnyAsync(x => x.Address == "suspended@example.test"));
+
+        learner = await Login(browser, "learner@example.test", Password);
+        var nextAddressProof = await StartAddressChange(learner, "replacement@example.test");
+        var previousReset = await fixture.Mail.TokenAsync("learner@example.test", "reset-password");
+        await RejectDelayedReset(await RequestResetAsync(fixture, browser, previousReset), () => Send(browser, HttpMethod.Post,
+            "/api/auth/online/verify-email", new { token = nextAddressProof }, @operator));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: learner)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Post, "/api/auth/login",
+            new { email = "learner@example.test", password = Password })).StatusCode);
+        Assert.Equal(learnerId, (await Login(browser, "replacement@example.test", Password)).Status.UserId);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: @operator)).StatusCode);
+        Assert.False(await db.AccountGrants.AnyAsync(x => x.TargetId == learnerId && x.ClosedAt == null));
+    }
+
+    [Fact]
+    public async Task Online_ResetLinkRequiresTheRightPurposeAndExpires()
+    {
+        using var fixture = new Fixture(AccountMode.Online);
+        using var browser = fixture.Client();
+        var (_, learner) = await EnrollOnlineAccountsAsync(fixture, browser);
+        var reset = await RequestResetAsync(fixture, browser);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = reset, password = Replacement })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Post, "/api/auth/online/preview",
+            new { token = reset, purpose = "reset-password" })).StatusCode);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(30));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Post, "/api/auth/online/reset-password",
+            new { token = reset, password = Replacement })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: learner)).StatusCode);
+        Assert.Equal(learner.Status.UserId, (await Login(browser, "learner@example.test", Password)).Status.UserId);
+    }
+
+    [PostgresStudyFact]
+    public async Task Postgres_InvitationVerificationDeliveredAfterCancellationIsInvalid()
+    {
+        await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+        await using var db = target.Context();
+        await db.Database.MigrateAsync();
+        using var fixture = new Fixture(AccountMode.Online, target.ConnectionString);
+        using var browser = fixture.Client();
+        var @operator = await OpenOnlineEnrollmentAsync(fixture, browser);
+        const string email = "canceled@example.test";
+        var issued = await Send(browser, HttpMethod.Post, "/api/accounts/invites", new { email }, @operator);
+        Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
+        var invitation = (await issued.Content.ReadFromJsonAsync<LearnerInvitation>())!;
+        var invite = await fixture.Mail.TokenAsync(email, "enroll");
+
+        var inTransit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deliver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Mail.BeforeSend = async () =>
+        {
+            inTransit.TrySetResult();
+            await deliver.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        };
+        var enrollment = Send(browser, HttpMethod.Post, "/api/auth/online/enroll", new { token = invite });
+        await inTransit.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            var canceled = await Send(browser, HttpMethod.Post, $"/api/accounts/invites/{invitation.Id:D}/cancel",
+                new { }, @operator).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(HttpStatusCode.NoContent, canceled.StatusCode);
+        }
+        finally
+        {
+            deliver.TrySetResult();
+        }
+        Assert.Equal(HttpStatusCode.NoContent, (await enrollment).StatusCode);
+        var lateProof = await fixture.Mail.TokenAsync(email, "verify");
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = lateProof, password = Password })).StatusCode);
+        Assert.False(await db.AccountEmailClaims.AnyAsync(x => x.Address == email));
+        Assert.Equal(1, await db.Users.CountAsync());
+    }
+
+    private static async Task<(SignedIn Operator, SignedIn Learner)> EnrollOnlineAccountsAsync(Fixture fixture, HttpClient browser)
+    {
+        var @operator = await OpenOnlineEnrollmentAsync(fixture, browser);
+        return (@operator, await EnrollOnlineLearnerAsync(fixture, browser, @operator, "learner@example.test"));
+    }
+
+    private static async Task<SignedIn> EnrollOnlineLearnerAsync(Fixture fixture, HttpClient browser, SignedIn @operator,
+        string learnerAddress)
+    {
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Post, "/api/accounts/invites",
+            new { email = learnerAddress }, @operator)).StatusCode);
+        var invite = await fixture.Mail.TokenAsync(learnerAddress, "enroll");
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/enroll",
+            new { token = invite })).StatusCode);
+        var learnerGrant = await fixture.Mail.TokenAsync(learnerAddress, "verify");
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = learnerGrant, password = Password })).StatusCode);
+        return await Login(browser, learnerAddress, Password);
+    }
+
+    [PostgresStudyFact]
+    public async Task LegacyLocalOwner_ConvertsToVerifiedOperatorAndRecoversAgainstSameUser()
+    {
+        await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+        var original = new AccountRuntime();
+        var local = target.Configuration("initialize", AccountMode.Legacy);
+        local["Auth:LocalMode"] = "true";
+        await target.StartAsync(local, original);
+        var owner = LocalMode.OwnerId.ToString("D");
+        var id = original.InstallationId.ToString("D");
+        var online = target.Configuration("start", AccountMode.Online);
+        online["Auth:PublicOrigin"] = Origin.GetLeftPart(UriPartial.Authority);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero));
+        async Task<string> Host(params string[] args)
+        {
+            await using var services = new ServiceCollection()
+                .AddSingleton<TimeProvider>(clock)
+                .AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>()
+                .AddDbContext<AppDbContext>(o => o.UseNpgsql(target.ConnectionString, pg => pg.EnableRetryOnFailure()))
+                .BuildServiceProvider();
+            await using var scope = services.CreateAsyncScope();
+            using var output = new StringWriter();
+            await HostAccounts.RunAsync(scope.ServiceProvider, online, Path.GetDirectoryName(target.RecordFile)!,
+                args, grantOutput: output);
+            return output.ToString().Trim();
+        }
+
+        await Host("convert", id, owner, AccountMode.Online, "verified-fixture");
+        var migrated = InstallationStartup.ReadRecord(target.RecordFile)!;
+        using var fixture = new Fixture(AccountMode.Online, target.ConnectionString, existing: migrated);
+        using var browser = fixture.Client();
+        async Task<SignedIn> Complete(string link, string email)
+        {
+            var proof = new Uri(link);
+            Assert.Equal(Origin.Authority, proof.Authority);
+            var token = proof.Fragment.Split("&token=")[1];
+            Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/bootstrap",
+                new { token, email })).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Post, "/api/auth/login",
+                new { email, password = Password })).StatusCode);
+            var verify = await fixture.Mail.TokenAsync(email, "verify");
+            Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+                new { token = verify, password = Password })).StatusCode);
+            var signedIn = await Login(browser, email, Password);
+            Assert.Equal(LocalMode.OwnerId, signedIn.Status.UserId);
+            Assert.Contains("manage-accounts", signedIn.Status.Capabilities!);
+            return signedIn;
+        }
+
+        var before = await Complete(await Host("bootstrap", id), "original@example.test");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Host("bootstrap", id));
+        var recovery = await Host("recover-operator", id, owner);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: before)).StatusCode);
+        await Complete(recovery, "replacement@example.test");
+        await target.StartAsync(online, new AccountRuntime());
+        await using var db = target.Context();
+        Assert.Equal("replacement@example.test", (await db.Users.SingleAsync()).Email);
+        Assert.Equal(LocalMode.OwnerId, (await db.UserSettings.SingleAsync()).UserId);
+        Assert.Equal(LocalMode.OwnerId, (await db.AccountEmailClaims.SingleAsync()).HolderId);
+    }
+
+    private static async Task<SignedIn> OpenOnlineEnrollmentAsync(Fixture fixture, HttpClient browser)
+    {
+        const string email = "operator@example.test";
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/bootstrap",
+            new { token = fixture.Bootstrap(), email })).StatusCode);
+        var grant = await fixture.Mail.TokenAsync(email, "verify");
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
+            new { token = grant, password = Password })).StatusCode);
+        var @operator = await Login(browser, email, Password);
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Put, "/api/accounts/controls",
+            new AccountControls(true, true, true), @operator)).StatusCode);
+        return @operator;
+    }
+
+    private static async Task<string> RequestResetAsync(Fixture fixture, HttpClient browser, string? previous = null)
+    {
+        const string email = "learner@example.test";
+        Assert.Equal(HttpStatusCode.Accepted, (await Send(browser, HttpMethod.Post, "/api/auth/online/forgot-password",
+            new { email })).StatusCode);
+        return await fixture.Mail.TokenAsync(email, "reset-password", previous);
     }
 
     private static async Task VerifyEnrollmentAndReset(string? connection)
@@ -394,11 +661,13 @@ public class AccountModeEndpointTests
     {
         public readonly FakeTimeProvider Clock = new(new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero));
         public readonly RecordingMail Mail = new();
+        public readonly PausablePasswordHasher Passwords = new();
         private readonly WebApplicationFactory<Program> _factory;
         private readonly Guid _installation = Guid.NewGuid();
 
-        public Fixture(string mode, string? connection = null, bool useTrustedProxy = false)
+        public Fixture(string mode, string? connection = null, bool useTrustedProxy = false, InstallationRecord? existing = null)
         {
+            if (existing != null) _installation = existing.Id;
             var dbName = Guid.NewGuid().ToString();
             _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
             {
@@ -407,6 +676,7 @@ public class AccountModeEndpointTests
                 {
                     ["Auth:AccountMode"] = mode,
                     ["Auth:TestInstallationId"] = _installation.ToString(),
+                    ["Auth:ProfileSigningKey"] = existing?.SigningKey,
                     ["Auth:PublicOrigin"] = Origin.GetLeftPart(UriPartial.Authority),
                     ["Auth:UseTrustedProxy"] = useTrustedProxy ? "true" : "false",
                     ["Auth:LocalMode"] = "false",
@@ -428,11 +698,14 @@ public class AccountModeEndpointTests
                     services.AddSingleton<TimeProvider>(Clock);
                     services.RemoveAll<IAccountMail>();
                     services.AddSingleton<IAccountMail>(Mail);
+                    services.RemoveAll<IPasswordHasher<User>>();
+                    services.AddSingleton<IPasswordHasher<User>>(Passwords);
                     services.AddSingleton<IStartupFilter, LoopbackFilter>();
                 });
             });
             using var scope = _factory.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (existing != null) return;
             db.AccountInstallations.Add(new AccountInstallation { Id = _installation, Mode = mode, Ready = true, Generation = Guid.NewGuid() });
             db.SaveChanges();
         }
@@ -463,15 +736,17 @@ public class AccountModeEndpointTests
     {
         private readonly ConcurrentQueue<AccountMessage> _messages = new();
         public bool FailSends { get; set; }
+        public Func<Task>? BeforeSend { get; set; }
 
-        public Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
+        public async Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
         {
-            if (FailSends) return Task.FromResult(false);
+            if (BeforeSend is { } pause) await pause();
+            if (FailSends) return false;
             _messages.Enqueue(message);
-            return Task.FromResult(true);
+            return true;
         }
 
-        public async Task<string> TokenAsync(string recipient, string purpose)
+        public async Task<string> TokenAsync(string recipient, string purpose, string? previous = null)
         {
             var marker = $"#account={purpose}&token=";
             for (var attempt = 0; attempt < 50; attempt++)
@@ -480,12 +755,48 @@ public class AccountModeEndpointTests
                 if (matching != null)
                 {
                     var value = matching.Body[(matching.Body.IndexOf(marker, StringComparison.Ordinal) + marker.Length)..];
-                    return value.Split('\n')[0].Trim();
+                    var token = value.Split('\n')[0].Trim();
+                    if (token != previous) return token;
                 }
                 await Task.Delay(TimeSpan.FromMilliseconds(20));
             }
             throw new InvalidOperationException("The synthetic email did not arrive.");
         }
+    }
+
+    private sealed class PausablePasswordHasher : IPasswordHasher<User>
+    {
+        private readonly PasswordHasher<User> _hasher = new();
+        public Action? BeforeHash { get; set; }
+        public Action? BeforeVerify { get; set; }
+
+        public string HashPassword(User user, string password)
+        {
+            BeforeHash?.Invoke();
+            return _hasher.HashPassword(user, password);
+        }
+
+        public PasswordVerificationResult VerifyHashedPassword(User user, string hashedPassword, string providedPassword)
+        {
+            BeforeVerify?.Invoke();
+            return _hasher.VerifyHashedPassword(user, hashedPassword, providedPassword);
+        }
+    }
+
+    private sealed class PasswordPause : IDisposable
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Entered => _entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        public void Pause()
+        {
+            _entered.TrySetResult();
+            _released.Task.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+        }
+
+        public void Release() => _released.TrySetResult();
+        public void Dispose() => Release();
     }
 
     private sealed class LoopbackFilter : IStartupFilter

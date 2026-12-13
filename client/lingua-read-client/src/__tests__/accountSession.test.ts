@@ -79,4 +79,29 @@ describe('connected study', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('aborts in-flight requests and rejects a body that finishes after invalidation', async () => {
+    vi.resetModules();
+    const { bindAccount, invalidateAccount } = await import('../utils/accountSession');
+    const { fetchApi } = await import('../utils/api/client');
+    let finishBody!: (value: { privateValue: string }) => void;
+    const body = new Promise(resolve => { finishBody = resolve; });
+    const json = vi.fn(() => body);
+    const response = new Response(null, { headers: { 'Content-Type': 'application/json' } });
+    vi.spyOn(response, 'json').mockImplementation(json);
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>().mockResolvedValue(response);
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      bindAccount({ accountMode: 'shared-local', isAuthenticated: true, sessionContext: 'ctx-a', userId: 'user-a' });
+      const caller = new AbortController();
+      const request = fetchApi('/usersettings', { signal: caller.signal });
+      const rejected = expect(request).rejects.toThrow('Session ended');
+      await vi.waitFor(() => expect(json).toHaveBeenCalled());
+      invalidateAccount();
+      expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
+      expect(caller.signal.aborted).toBe(false);
+      finishBody({ privateValue: 'stale response' });
+      await rejected;
+    } finally { vi.unstubAllGlobals(); }
+  });
 });

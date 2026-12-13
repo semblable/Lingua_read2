@@ -57,6 +57,11 @@ internal static class HostBackup
 
     internal static void ApplyConnection(ProcessStartInfo start, NpgsqlConnectionStringBuilder connection)
     {
+        // Keep the command-line client on the same target as the guarded connection.
+        start.Environment.Remove("PGHOSTADDR");
+        start.Environment.Remove("PGSERVICE");
+        start.Environment.Remove("PGSERVICEFILE");
+        start.Environment.Remove("PGOPTIONS");
         start.Environment["PGHOST"] = connection.Host;
         start.Environment["PGPORT"] = connection.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         start.Environment["PGDATABASE"] = connection.Database;

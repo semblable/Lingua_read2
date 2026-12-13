@@ -1,0 +1,6 @@
+*
+!package.json
+!package-lock.json
+!playwright.app.config.ts
+!app-smoke
+!app-smoke/**

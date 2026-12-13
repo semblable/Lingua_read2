@@ -1,6 +1,6 @@
 #!/bin/bash
-# Nightly refresh of STAGING from production's latest backup on Google Drive: the media volumes
-# (mirrored) and the database (restored into a side database, then swapped in).
+# Nightly refresh of ready legacy STAGING from production's latest legacy backup on Google Drive.
+# Verify the staged database and download media before changing live state.
 #
 # Runs in the staging backup container (see crontab). Does nothing unless REFRESH_FROM_PROD=1,
 # which _deploy.yml only ever writes for the staging environment, and refuses to run anywhere
@@ -13,9 +13,10 @@
 #     translation and AI keys are put back. The Hardcover token and Discord webhook stay empty:
 #     staging must not write to those accounts (the api also refuses to there, via
 #     ExternalWrites__Disabled).
-#   - the previous database, as ${POSTGRES_DB}_prev, until the next refresh (manual rollback:
-#     stop api, swap the names back, start api).
-# Everything else (users, texts, words, media) becomes production's.
+#   - its own legacy owner password, with a new security stamp to revoke its old sessions.
+#   - the previous database, as ${POSTGRES_DB}_prev, until the next refresh. A failed
+#     cutover also restores the pre-cutover media and installation record.
+# The library and media become production's.
 set -euo pipefail
 
 # notify MESSAGE: posts to BACKUP_WEBHOOK_URL (no-op while unset).
@@ -36,11 +37,15 @@ die() {
 
 SOURCE="${REFRESH_SOURCE:-gdrive:lingua-read-backups/production}"
 DB="${POSTGRES_DB:?POSTGRES_DB must be set}"
+[[ "$DB" =~ ^[a-zA-Z_][a-zA-Z0-9_]{0,54}$ && "$DB" != postgres && "$DB" != template* ]] \
+  || die "POSTGRES_DB is not a supported staging database name"
 NEW_DB="${DB}_refresh"
 PREV_DB="${DB}_prev"
 FAILED_DB="${DB}_failed"
 WORK=/backups/prod-refresh
 MEDIA_DIRS="audio_lessons audiobooks epub_assets hardcover-covers"
+LEGACY_BASELINE="20261212095315_AddSrsCardRemoval"
+LEGACY_OWNER="a1a1a1a1-b2b2-c3c3-d4d4-e5e5e5e5e5e5"
 # The UserSettings columns AppDbContext encrypts with Data Protection. RefreshFromProdScriptTests
 # fails when this list and the model drift apart. The only other encrypted column,
 # "UserAiProviders"."ApiKey" (AI provider keys), is handled in step 4 by name.
@@ -50,38 +55,51 @@ SECRET_COLUMNS="AzureTranslatorKey GoogleTranslateApiKey WiktionaryAccessToken H
 KEEP_SECRET_COLUMNS="AzureTranslatorKey GoogleTranslateApiKey WiktionaryAccessToken"
 # Encrypted UserSettings columns of older schemas, cleared when production still has them.
 LEGACY_SECRET_COLUMNS="OpenRouterApiKey"
-export PGHOST="${PGHOST:-db}" PGUSER="${POSTGRES_USER:?}" PGPASSWORD="${POSTGRES_PASSWORD:?}"
+# Match the PostgreSQL endpoint configured for the Compose API.
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+export PGHOST=db PGPORT=5432 PGUSER="${POSTGRES_USER:?}" PGPASSWORD="${POSTGRES_PASSWORD:?}"
 export PGOPTIONS="-c client_min_messages=warning"   # no NOTICEs for DROP ... IF EXISTS
 
 exec 9>/tmp/refresh-from-prod.lock
 flock -n 9 || die "another refresh is already running"
 
 API=""
-API_STOPPED=0
 STAGING_MARKER_PENDING=0
-INSTALL_RECORD_SAVED=0
-DB_SWAPPED=0
+selected_media=()
 on_exit() {
   local code=$?
-  if [ "$INSTALL_RECORD_SAVED" = 1 ] && [ "$DB_SWAPPED" = 0 ] && [ "$API_STOPPED" = 1 ] && [ -n "$API" ] && [ -f "$WORK/installation.json" ]; then
-    docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || true
+  if [ "$code" -ne 0 ] && [ -f "$WORK/cutover" ]; then
+    log "refresh cutover failed; restoring the previous staging database, media and host record"
+    if rollback; then
+      rm -f "$WORK/cutover"
+    else
+      log "rollback could not finish; preserve $WORK/cutover and its recovery files and keep staging offline"
+    fi
   fi
   # prod.backup too, also after a failure: a leftover copy of production's database that ever
   # reached staging's Drive folder would stay there, since no retention rule covers it (backup.sh
   # uploads only db/, logs/ and errors/ from /backups).
-  rm -f "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv" "$WORK/prod.backup" \
-    "$WORK/installation.json" "$WORK/installation.pending.json"
-  if [ "$API_STOPPED" = 1 ]; then
-    log "restarting api after an interrupted refresh"
-    docker start "$API" >/dev/null || true
+  rm -f "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv" "$WORK/staging-password.tsv" "$WORK/prod.backup"
+  if [ ! -f "$WORK/cutover" ]; then
+    rm -rf "$WORK/incoming" "$WORK/before"
+    rm -f "$WORK/media-snapshot-ready" "$WORK/cutover.pending" \
+      "$WORK/installation.json" "$WORK/installation.pending.json" "$WORK/installation.stopped.json"
   fi
   if [ "$code" -ne 0 ] && [ "$NOTIFIED" = 0 ]; then
     notify "❌ LinguaRead staging refresh-from-prod FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')."
   fi
 }
-trap on_exit EXIT
-
+umask 077
 mkdir -p "$WORK"
+chmod 700 "$WORK"
+[ ! -f "$WORK/cutover" ] || die "a previous cutover is unresolved; recover staging before refreshing again"
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+rm -rf "$WORK/incoming" "$WORK/before"
+rm -f "$WORK/media-snapshot-ready" "$WORK/cutover.pending" \
+  "$WORK/installation.json" "$WORK/installation.pending.json" "$WORK/installation.stopped.json"
 RCLONE_CONF=/tmp/rclone-refresh.conf
 if [ -f /rclone/rclone.conf ]; then cp /rclone/rclone.conf "$RCLONE_CONF"; else : > "$RCLONE_CONF"; fi
 rc() { rclone "$@" --config "$RCLONE_CONF"; }
@@ -90,10 +108,50 @@ psql_admin() { psql -X -q -v ON_ERROR_STOP=1 -d postgres "$@"; }
 started=$(date +%s)
 log "=== refresh from $SOURCE started ==="
 
+# --- 0. verify the destination before any writes -------------------------------
+project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$HOSTNAME")
+[[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "backup container has no valid Compose project"
+API=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=api")
+[[ "$API" =~ ^[a-f0-9]+$ ]] || die "expected one api container in Compose project '$project'"
+[ "$(docker inspect --format '{{.State.Running}}' "$API")" = true ] || die "staging api is not running"
+has_table() {
+  [ "$(psql -X -At -v ON_ERROR_STOP=1 -d "$1" -c "SELECT to_regclass('public.\"$2\"') IS NOT NULL")" = t ]
+}
+legacy_owner() {
+  [ "$(psql -X -At -v ON_ERROR_STOP=1 -d "$1" -c 'SELECT "Id" FROM "Users" ORDER BY "Id"')" = "$LEGACY_OWNER" ]
+}
+read_marker() {
+  psql -X -At -v ON_ERROR_STOP=1 -F '|' -d "$1" \
+    -c 'SELECT "Mode", "Id", "Generation", "Ready" FROM "AccountInstallations" WHERE "Slot" = 1'
+}
+db_oid() {
+  psql_admin -At -v name="$1" <<'SQL'
+SELECT oid FROM pg_database WHERE datname = :'name';
+SQL
+}
+has_table "$DB" AccountInstallations || die "staging has no installation marker"
+staging_marker=$(read_marker "$DB")
+IFS='|' read -r staging_mode staging_id staging_gen staging_ready <<< "$staging_marker"
+zero_guid="00000000-0000-0000-0000-000000000000"
+[[ "$staging_mode" == legacy-owner && "$staging_ready" == t && -n "$staging_id" && -n "$staging_gen" &&
+   "$staging_id" != "$zero_guid" && "$staging_gen" != "$zero_guid" ]] \
+  || die "staging must be a ready legacy-owner installation"
+legacy_owner "$DB" || die "staging does not contain exactly the expected legacy owner"
+docker cp -a "$API:/app/keys/installation.json" "$WORK/installation.json" \
+  || die "staging installation.json is missing"
+target=$(printf 'db:5432/%s' "$DB" | sha256sum | cut -d ' ' -f 1 | tr '[:lower:]' '[:upper:]')
+jq -e --arg id "$staging_id" --arg target "$target" '
+  .Id == $id and .Target == $target and .Mode == "legacy-owner" and .Ready == true
+  and .PendingMode == null and .Recovery == null
+' "$WORK/installation.json" >/dev/null \
+  || die "staging installation.json does not match the ready staging database and configured target"
+original_oid=$(db_oid "$DB")
+[[ "$original_oid" =~ ^[0-9]+$ ]] || die "could not identify the original staging database"
+
 # --- 1. latest production dump ---------------------------------------------
 listing=$(rc lsf -R --files-only --include 'db-*.backup' "$SOURCE/db")   || die "can't list production dumps under $SOURCE/db"
-latest=$(printf '%s
-' "$listing" | sort | tail -n 1)
+latest=$(printf '%s\n' "$listing" |
+  sed -nE '/(^|\/)db-[0-9]{8}-[0-9]{6}\.backup$/p' | sort | tail -n 1)
 [ -n "$latest" ] || die "no production dump found under $SOURCE/db"
 stamp=$(basename "$latest" .backup)
 stamp=${stamp#db-}
@@ -107,88 +165,114 @@ fi
 rc copyto "$SOURCE/db/$latest" "$WORK/prod.backup"
 pg_restore --list "$WORK/prod.backup" >/dev/null || die "downloaded dump is not a readable pg_dump archive"
 
-# --- 2. media: mirror production's Drive copy into staging's volumes ---------
-# Before the database swap, so the swapped-in rows find their files.
+# --- 2. restore into a side database and check the archive -------------------
+psql_admin -c "DROP DATABASE IF EXISTS \"$NEW_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$NEW_DB\""
+pg_restore --no-owner --no-acl --single-transaction --exit-on-error -d "$NEW_DB" "$WORK/prod.backup"
+legacy_owner "$NEW_DB" || die "production dump does not contain exactly the expected legacy owner"
+if has_table "$NEW_DB" AccountInstallations; then
+  prod_marker=$(read_marker "$NEW_DB")
+  IFS='|' read -r prod_mode prod_id prod_gen prod_ready <<< "$prod_marker"
+  [[ "$prod_mode" == legacy-owner && "$prod_ready" == t && -n "$prod_id" && -n "$prod_gen" &&
+     "$prod_id" != "$zero_guid" && "$prod_gen" != "$zero_guid" ]] \
+    || die "production dump must contain a ready legacy-owner marker"
+  [ "$(psql -X -At -v ON_ERROR_STOP=1 -d "$NEW_DB" -c 'SELECT count(*) FROM "AccountAccess"')" = 0 ] \
+    || die "legacy production dump contains account access records"
+  psql -X -q -v ON_ERROR_STOP=1 -v staging_id="$staging_id" -v staging_gen="$staging_gen" -d "$NEW_DB" <<'SQL'
+UPDATE "AccountInstallations"
+SET "Id" = :'staging_id'::uuid, "Generation" = :'staging_gen'::uuid
+WHERE "Slot" = 1;
+SQL
+else
+  prod_migration=$(psql -X -At -v ON_ERROR_STOP=1 -d "$NEW_DB" -c 'SELECT MAX("MigrationId") FROM "__EFMigrationsHistory"')
+  [[ -n "$prod_migration" && ! "$prod_migration" > "$LEGACY_BASELINE" ]] \
+    || die "unmarked production dump has unexpected migration history"
+  STAGING_MARKER_PENDING=1
+fi
+incoming_oid=$(db_oid "$NEW_DB")
+[[ "$incoming_oid" =~ ^[0-9]+$ ]] || die "could not identify the newly restored database"
+log "restored into $NEW_DB: $(psql -X -At -d "$NEW_DB" -c 'SELECT count(*) FROM "Words"') words"
+
+# --- 3. download media into scratch space before changing the live volumes ---
 for d in $MEDIA_DIRS; do
   dest="/srv/media/$d"
-  if ! [ -d "$dest" ] || ! [ -w "$dest" ]; then
-    log "WARNING: $dest is not a writable mount (BACKUP_MEDIA_MOUNT=rw?); media not refreshed"
-    continue
+  if rc lsf --max-depth 1 "$SOURCE/media/current/$d" >/dev/null 2>&1; then
+    [ -d "$dest" ] && [ -w "$dest" ] || die "$dest is not a writable mount"
+    mkdir -p "$WORK/incoming/$d"
+    rc sync "$SOURCE/media/current/$d" "$WORK/incoming/$d" --transfers 2 --checkers 4
+    selected_media+=("$d")
+  else
+    status=$?
+    [ "$status" -eq 3 ] || die "could not list production media/$d"
+    log "media/$d: absent from production's backup, left as is"
   fi
-  if ! rc lsf --max-depth 1 "$SOURCE/media/current/$d" >/dev/null 2>&1; then
-    log "media/$d: not in production's backup, left as is"
-    continue
-  fi
-  owner=$(stat -c '%u:%g' "$dest")
-  # rclone skips deletions when a transfer fails, so a flaky run can't empty the volume.
-  rc sync "$SOURCE/media/current/$d" "$dest" --transfers 2 --checkers 4
-  chown -R "$owner" "$dest"   # the api runs unprivileged and writes into these directories
-  log "media/$d: $(find "$dest" -type f | wc -l) files"
 done
-
-# --- 3. restore into a side database ------------------------------------------
-psql_admin -c "DROP DATABASE IF EXISTS \"$NEW_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$NEW_DB\""
-pg_restore --no-owner --no-acl --exit-on-error -d "$NEW_DB" "$WORK/prod.backup"
-log "restored into $NEW_DB: $(psql -X -At -d "$NEW_DB" -c 'SELECT count(*) FROM "Words"') words"
 
 # --- 4. keep staging's own integration secrets --------------------------------
 # Production can be a release behind staging, so the restored database may have an older schema
 # than staging's own: only columns and tables a database actually has are touched.
-has_table() { [ "$(psql -X -At -d "$1" -c "SELECT to_regclass('public.\"$2\"') IS NOT NULL")" = t ]; }
 has_column() {
-  [ "$(psql -X -At -d "$1" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '$2' AND column_name = '$3'")" = 1 ]
+  [ "$(psql -X -At -v ON_ERROR_STOP=1 -d "$1" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '$2' AND column_name = '$3'")" = 1 ]
 }
 
-set_null=""
-for c in $SECRET_COLUMNS $LEGACY_SECRET_COLUMNS; do
-  if has_column "$NEW_DB" UserSettings "$c"; then set_null+="${set_null:+, }\"$c\" = NULL"; fi
-done
-col_list=""; set_from=""; col_defs=""
-for c in $KEEP_SECRET_COLUMNS; do
-  if has_column "$DB" UserSettings "$c" && has_column "$NEW_DB" UserSettings "$c"; then
-    col_list+="${col_list:+, }\"$c\""
-    set_from+="${set_from:+, }\"$c\" = staging_secrets.\"$c\""
-    col_defs+=", \"$c\" text"
+preserve_staging_credentials() {
+  : > "$WORK/staging-password.tsv"
+  psql -X -q -v ON_ERROR_STOP=1 -d "$DB" \
+    -c "\\copy (SELECT \"PasswordHash\" FROM \"Users\") TO '$WORK/staging-password.tsv'"
+  set_null=""
+  for c in $SECRET_COLUMNS $LEGACY_SECRET_COLUMNS; do
+    if has_column "$NEW_DB" UserSettings "$c"; then set_null+="${set_null:+, }\"$c\" = NULL"; fi
+  done
+  col_list=""; set_from=""; col_defs=""
+  for c in $KEEP_SECRET_COLUMNS; do
+    if has_column "$DB" UserSettings "$c" && has_column "$NEW_DB" UserSettings "$c"; then
+      col_list+="${col_list:+, }\"$c\""
+      set_from+="${set_from:+, }\"$c\" = staging_secrets.\"$c\""
+      col_defs+=", \"$c\" text"
+    fi
+  done
+  : > "$WORK/staging-secrets.tsv"
+  : > "$WORK/staging-ai-keys.tsv"
+  chmod 600 "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv"
+  if [ -n "$col_list" ]; then
+    psql -X -q -v ON_ERROR_STOP=1 -d "$DB" \
+      -c "\\copy (SELECT \"UserId\", $col_list FROM \"UserSettings\") TO '$WORK/staging-secrets.tsv'"
   fi
-done
-: > "$WORK/staging-secrets.tsv"
-: > "$WORK/staging-ai-keys.tsv"
-chmod 600 "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv"
-if [ -n "$col_list" ]; then
-  psql -X -q -v ON_ERROR_STOP=1 -d "$DB" \
-    -c "\\copy (SELECT \"UserId\", $col_list FROM \"UserSettings\") TO '$WORK/staging-secrets.tsv'"
-fi
 
-# AI provider keys, one (user, provider, key) row each. Before the AddAiProviders migration the only
-# one was OpenRouter's, in a UserSettings column.
-if has_table "$DB" UserAiProviders; then
-  psql -X -q -v ON_ERROR_STOP=1 -d "$DB" \
-    -c "\\copy (SELECT \"UserId\", \"Provider\", \"ApiKey\" FROM \"UserAiProviders\" WHERE \"ApiKey\" IS NOT NULL) TO '$WORK/staging-ai-keys.tsv'"
-elif has_column "$DB" UserSettings OpenRouterApiKey; then
-  psql -X -q -v ON_ERROR_STOP=1 -d "$DB" \
-    -c "\\copy (SELECT \"UserId\", 'openrouter', \"OpenRouterApiKey\" FROM \"UserSettings\" WHERE \"OpenRouterApiKey\" IS NOT NULL) TO '$WORK/staging-ai-keys.tsv'"
-fi
-if has_table "$NEW_DB" UserAiProviders; then
-  ai_keys_sql="UPDATE \"UserAiProviders\" SET \"ApiKey\" = NULL;
-INSERT INTO \"UserAiProviders\" (\"UserId\", \"Provider\", \"ApiKey\")
-SELECT k.\"UserId\", k.\"Provider\", k.\"ApiKey\" FROM staging_ai_keys k JOIN \"Users\" u ON u.\"Id\" = k.\"UserId\"
-ON CONFLICT (\"UserId\", \"Provider\") DO UPDATE SET \"ApiKey\" = EXCLUDED.\"ApiKey\";"
-elif has_column "$NEW_DB" UserSettings OpenRouterApiKey; then
-  # Production predates AddAiProviders; that migration moves this column into UserAiProviders
-  # when staging's api starts on the refreshed database. Other providers' keys can't be kept.
-  ai_keys_sql="UPDATE \"UserSettings\" u SET \"OpenRouterApiKey\" = k.\"ApiKey\"
-FROM staging_ai_keys k WHERE u.\"UserId\" = k.\"UserId\" AND k.\"Provider\" = 'openrouter';"
-else
-  ai_keys_sql=""
-fi
+  # AI provider keys, one (user, provider, key) row each. Before the AddAiProviders migration the only
+  # one was OpenRouter's, in a UserSettings column.
+  if has_table "$DB" UserAiProviders; then
+    psql -X -q -v ON_ERROR_STOP=1 -d "$DB" \
+      -c "\\copy (SELECT \"UserId\", \"Provider\", \"ApiKey\" FROM \"UserAiProviders\" WHERE \"ApiKey\" IS NOT NULL) TO '$WORK/staging-ai-keys.tsv'"
+  elif has_column "$DB" UserSettings OpenRouterApiKey; then
+    psql -X -q -v ON_ERROR_STOP=1 -d "$DB" \
+      -c "\\copy (SELECT \"UserId\", 'openrouter', \"OpenRouterApiKey\" FROM \"UserSettings\" WHERE \"OpenRouterApiKey\" IS NOT NULL) TO '$WORK/staging-ai-keys.tsv'"
+  fi
+  if has_table "$NEW_DB" UserAiProviders; then
+    ai_keys_sql="UPDATE \"UserAiProviders\" SET \"ApiKey\" = NULL;
+  INSERT INTO \"UserAiProviders\" (\"UserId\", \"Provider\", \"ApiKey\")
+  SELECT k.\"UserId\", k.\"Provider\", k.\"ApiKey\" FROM staging_ai_keys k JOIN \"Users\" u ON u.\"Id\" = k.\"UserId\"
+  ON CONFLICT (\"UserId\", \"Provider\") DO UPDATE SET \"ApiKey\" = EXCLUDED.\"ApiKey\";"
+  elif has_column "$NEW_DB" UserSettings OpenRouterApiKey; then
+    # Production predates AddAiProviders; that migration moves this column into UserAiProviders
+    # when staging's api starts on the refreshed database. Other providers' keys can't be kept.
+    ai_keys_sql="UPDATE \"UserSettings\" u SET \"OpenRouterApiKey\" = k.\"ApiKey\"
+  FROM staging_ai_keys k WHERE u.\"UserId\" = k.\"UserId\" AND k.\"Provider\" = 'openrouter';"
+  else
+    ai_keys_sql=""
+  fi
 
-clear_sql=""; keep_sql=""
-if [ -n "$set_null" ]; then clear_sql="UPDATE \"UserSettings\" SET $set_null;"; fi
-if [ -n "$set_from" ]; then
-  keep_sql="UPDATE \"UserSettings\" u SET $set_from FROM staging_secrets WHERE u.\"UserId\" = staging_secrets.\"UserId\";"
-fi
-psql -X -q -v ON_ERROR_STOP=1 -d "$NEW_DB" <<SQL
+  clear_sql=""; keep_sql=""
+  if [ -n "$set_null" ]; then clear_sql="UPDATE \"UserSettings\" SET $set_null;"; fi
+  if [ -n "$set_from" ]; then
+    keep_sql="UPDATE \"UserSettings\" u SET $set_from FROM staging_secrets WHERE u.\"UserId\" = staging_secrets.\"UserId\";"
+  fi
+  psql -X -q -v ON_ERROR_STOP=1 -d "$NEW_DB" <<SQL
 BEGIN;
+CREATE TEMP TABLE staging_password ("PasswordHash" text);
+\copy staging_password FROM '$WORK/staging-password.tsv'
+UPDATE "Users" SET "PasswordHash" = staging_password."PasswordHash",
+    "SecurityStamp" = gen_random_uuid()::text, "LastLogin" = NULL
+FROM staging_password;
 $clear_sql
 CREATE TEMP TABLE staging_secrets ("UserId" uuid$col_defs);
 \copy staging_secrets FROM '$WORK/staging-secrets.tsv'
@@ -198,47 +282,14 @@ CREATE TEMP TABLE staging_ai_keys ("UserId" uuid, "Provider" text, "ApiKey" text
 $ai_keys_sql
 COMMIT;
 SQL
-log "kept staging's translation keys for $(wc -l < "$WORK/staging-secrets.tsv") user(s) and $(wc -l < "$WORK/staging-ai-keys.tsv") AI provider key(s); Hardcover and Discord cleared"
-
-# Keep staging's installation marker aligned with /app/keys/installation.json on the API container.
-if has_table "$DB" AccountInstallations; then
-  staging_marker=$(psql -X -At -F '|' -d "$DB" -c 'SELECT "Mode", "Id", "Generation", "Ready" FROM "AccountInstallations" WHERE "Slot" = 1')
-  if [ -n "$staging_marker" ]; then
-    IFS='|' read -r staging_mode staging_id staging_gen staging_ready <<< "$staging_marker"
-    [ "$staging_mode" = "legacy-owner" ] \
-      || die "staging is in '$staging_mode' mode; refusing to overwrite it with production's database"
-    if has_table "$NEW_DB" AccountInstallations; then
-      prod_mode=$(psql -X -At -d "$NEW_DB" -c 'SELECT "Mode" FROM "AccountInstallations" WHERE "Slot" = 1')
-      if [ -n "$prod_mode" ] && [ "$prod_mode" != "legacy-owner" ]; then
-        die "production dump is in '$prod_mode' mode; refusing to copy it onto legacy staging"
-      fi
-      if [ -n "$prod_mode" ]; then
-        psql -X -q -v ON_ERROR_STOP=1 -v staging_id="$staging_id" -v staging_gen="$staging_gen" -v staging_ready="$staging_ready" -d "$NEW_DB" <<'SQL'
-UPDATE "AccountInstallations"
-SET "Id" = :'staging_id'::uuid,
-    "Generation" = :'staging_gen'::uuid,
-    "Ready" = :'staging_ready'::boolean
-WHERE "Slot" = 1;
-SQL
-        log "kept staging's AccountInstallations marker"
-      else
-        STAGING_MARKER_PENDING=1
-      fi
-    else
-      STAGING_MARKER_PENDING=1
-    fi
-  fi
-fi
+  log "preserved staging's legacy password and lookup credentials and revoked legacy sessions"
+}
 
 # --- 5. swap the databases while the api is stopped ---------------------------
-project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$HOSTNAME")
-API=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=api" | head -n 1)
-[ -n "$API" ] || die "api container of compose project '$project' not found"
-
 # swap <database to make live> <name to give the current live database>
 # The two renames share a transaction, so a failure leaves the old names in place.
 swap() {
-  psql_admin -c "DROP DATABASE IF EXISTS \"$2\" WITH (FORCE)"
+  psql_admin -c "DROP DATABASE IF EXISTS \"$2\" WITH (FORCE)" || return 1
   psql_admin <<SQL
 SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$DB' AND pid <> pg_backend_pid();
 BEGIN;
@@ -251,7 +302,8 @@ SQL
 wait_healthy() {
   local status
   for _ in $(seq 1 120); do
-    status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$API")
+    status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$API") \
+      || return 1
     case "$status" in
       healthy|running) return 0 ;;
       unhealthy|exited|dead) return 1 ;;
@@ -261,42 +313,66 @@ wait_healthy() {
   return 1
 }
 
+rollback() {
+  local current_oid
+  docker stop "$API" >/dev/null || return 1
+  current_oid=$(db_oid "$DB") || return 1
+  if [ "$current_oid" = "$incoming_oid" ]; then
+    [ "$(db_oid "$PREV_DB")" = "$original_oid" ] || return 1
+    swap "$PREV_DB" "$FAILED_DB" >/dev/null || return 1
+  elif [ "$current_oid" != "$original_oid" ]; then
+    return 1
+  fi
+  if [ -f "$WORK/media-snapshot-ready" ]; then
+    for d in "${selected_media[@]}"; do
+      rsync -a --delete -- "$WORK/before/$d/" "/srv/media/$d/" || return 1
+    done
+  fi
+  if [ -e "$WORK/installation.pending.json" ]; then
+    docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || return 1
+  fi
+  docker start "$API" >/dev/null || return 1
+  wait_healthy
+}
+
+# Leave a durable stop marker for an abrupt container or host interruption.
+# It identifies both database copies for an operator and prevents the next cron
+# job from removing the media snapshots or installation record.
+printf 'original_oid=%s\nincoming_oid=%s\n' "$original_oid" "$incoming_oid" > "$WORK/cutover.pending"
+mv "$WORK/cutover.pending" "$WORK/cutover"
+sync -f "$WORK"
 log "stopping api for the swap"
 docker stop "$API" >/dev/null
-API_STOPPED=1
+[ "$(read_marker "$DB")" = "$staging_marker" ] && [ "$(db_oid "$DB")" = "$original_oid" ] && legacy_owner "$DB" \
+  || die "staging database identity changed during refresh preparation"
+docker cp -a "$API:/app/keys/installation.json" "$WORK/installation.stopped.json"
+cmp -s "$WORK/installation.json" "$WORK/installation.stopped.json" \
+  || die "staging installation.json changed during refresh preparation"
+rm -f "$WORK/installation.stopped.json"
+preserve_staging_credentials
+for d in "${selected_media[@]}"; do
+  mkdir -p "$WORK/before/$d"
+  rsync -a -- "/srv/media/$d/" "$WORK/before/$d/"
+done
+touch "$WORK/media-snapshot-ready"
+sync -f "$WORK"
+for d in "${selected_media[@]}"; do
+  dest="/srv/media/$d"
+  owner=$(stat -c '%u:%g' "$dest")
+  rsync -rlt --delete --chown="$owner" -- "$WORK/incoming/$d/" "$dest/"
+  log "media/$d: $(find "$dest" -type f | wc -l) files"
+done
 if [ "$STAGING_MARKER_PENDING" = 1 ]; then
-  docker cp -a "$API:/app/keys/installation.json" "$WORK/installation.json" \
-    || die "could not copy staging installation.json before refreshing a pre-account-modes production dump"
   rec_owner=$(stat -c '%u:%g' "$WORK/installation.json")
-  sed -E 's/"Ready"[[:space:]]*:[[:space:]]*true/"Ready":false/' "$WORK/installation.json" > "$WORK/installation.pending.json"
-  grep -qE '"Ready"[[:space:]]*:[[:space:]]*false' "$WORK/installation.pending.json" \
-    || die "could not mark staging installation.json pending for pre-account-modes production dump"
-  chmod 600 "$WORK/installation.json" "$WORK/installation.pending.json"
-  chown "$rec_owner" "$WORK/installation.json" "$WORK/installation.pending.json"
+  jq '.Ready = false' "$WORK/installation.json" > "$WORK/installation.pending.json"
+  chown "$rec_owner" "$WORK/installation.pending.json"
   docker cp -a "$WORK/installation.pending.json" "$API:/app/keys/installation.json"
-  INSTALL_RECORD_SAVED=1
   log "marked staging installation.json pending so api can migrate the pre-account-modes production dump"
 fi
 swap "$NEW_DB" "$PREV_DB" >/dev/null
-DB_SWAPPED=1
 docker start "$API" >/dev/null
-API_STOPPED=0
 log "api started on the refreshed database (it applies staging's pending migrations now)"
-
-if ! wait_healthy; then
-  log "api is not healthy on the refreshed database; putting the previous one back"
-  docker stop "$API" >/dev/null
-  API_STOPPED=1
-  if [ "$INSTALL_RECORD_SAVED" = 1 ] && [ -f "$WORK/installation.json" ]; then
-    docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || true
-    INSTALL_RECORD_SAVED=0
-  fi
-  swap "$PREV_DB" "$FAILED_DB" >/dev/null
-  DB_SWAPPED=0
-  docker start "$API" >/dev/null
-  API_STOPPED=0
-  die "kept the refreshed copy as $FAILED_DB for inspection; staging is back on its previous data"
-fi
-INSTALL_RECORD_SAVED=0
+wait_healthy || die "api is not healthy on the refreshed database"
+rm -f "$WORK/cutover"
 
 log "=== refresh done in $(( $(date +%s) - started )) s (previous database kept as $PREV_DB) ==="

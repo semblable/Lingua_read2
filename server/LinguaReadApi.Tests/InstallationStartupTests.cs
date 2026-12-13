@@ -147,6 +147,27 @@ public sealed class InstallationStartupTests
     }
 
     [PostgresStudyFact]
+    public async Task LegacyTagCollision_StopsBeforeHostRecordOrSchemaChangesAndAllowsCorrectedRetry()
+    {
+        await using var target = await IsolatedTarget.CreateAsync();
+        await using var setup = target.Context();
+        await setup.GetService<IMigrator>().MigrateAsync(Baseline);
+        setup.Users.Add(new User { Id = LocalMode.OwnerId, UserName = "fixture-owner" });
+        await setup.SaveChangesAsync();
+        await setup.Database.ExecuteSqlRawAsync("""INSERT INTO "Tags" ("Name") VALUES ('Science'), (' science ')""");
+        var config = target.Configuration("upgrade", null);
+        var history = (await setup.Database.GetAppliedMigrationsAsync()).ToArray();
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => target.StartAsync(config, new AccountRuntime()));
+        Assert.Contains("colliding legacy book tags", failure.Message);
+        Assert.False(File.Exists(target.RecordFile));
+        Assert.Equal(history, await setup.Database.GetAppliedMigrationsAsync());
+        await setup.Database.ExecuteSqlRawAsync("""UPDATE "Tags" SET "Name" = 'Biology' WHERE "Name" = ' science '""");
+        await target.StartAsync(config, new AccountRuntime());
+        Assert.Equal(["biology", "science"], await setup.Tags.AsNoTracking().OrderBy(t => t.NormalizedName)
+            .Select(t => t.NormalizedName).ToArrayAsync());
+    }
+
+    [PostgresStudyFact]
     public async Task Startup_AdoptsAndTagsOwner_RejectsAmbiguousLegacyBeforeMutating()
     {
         await using var target = await IsolatedTarget.CreateAsync();

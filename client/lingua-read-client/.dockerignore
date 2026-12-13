@@ -4,6 +4,10 @@
 node_modules
 build
 coverage
+app-smoke
+playwright-app-report
+test-results
+preview
 npm-debug.log
 .DS_Store
 Thumbs.db

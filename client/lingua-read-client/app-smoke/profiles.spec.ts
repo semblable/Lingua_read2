@@ -1,3 +1,4 @@
+import { assertHostOperationsDenied, studyWorkflow } from './study';
 import { expect, test } from '@playwright/test';
 
 const password = 'synthetic-profile-password';
@@ -16,68 +17,12 @@ test('two profiles study independently and a stale tab cannot act after switchin
     expect(status.displayName).toEqual(name);
     return { ...protocol, 'X-LinguaRead-Context': status.sessionContext };
   };
-  const study = async (translation: string) => {
-    await page.goto('/books/create');
-    await page.getByLabel('Book Title', { exact: true }).fill(title);
-    await page.getByLabel('Language', { exact: true }).selectOption({ label: 'Spanish' });
-    const language = await page.getByLabel('Language', { exact: true }).inputValue();
-    await page.getByRole('tab', { name: 'Upload File (.txt, .epub)' }).click();
-    await page.getByLabel('Select Book File').setInputFiles({
-      name: 'book.txt', mimeType: 'text/plain', buffer: Buffer.from('El gato mira la luna. Una amiga saluda.')
-    });
-    const uploaded = page.waitForResponse(r => r.url().endsWith('/api/books/upload'));
-    await page.getByRole('button', { name: 'Create Book from File' }).click();
-    expect((await uploaded).status()).toBe(201);
-    await page.getByRole('button', { name: 'Start Reading' }).click();
-    await page.locator('.clickable-word').filter({ hasText: /^gato$/ }).first().click();
-    await page.getByRole('textbox', { name: 'Translation', exact: true }).fill(translation);
-    const saved = page.waitForResponse(r => /\/api\/words\/\d+$/.test(r.url()) && r.request().method() === 'PUT');
-    await page.getByRole('button', { name: 'Learning (2)', exact: true }).click();
-    const word = await saved;
-    expect(word.status()).toBe(204);
-    await page.goto('/srs');
-    await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption(language);
-    await page.getByRole('button', { name: /Start Review/i }).click();
-    const card = page.getByTestId('translation-review-card');
-    await card.click();
-    await expect(card).toContainText(translation);
-    const reviewed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/srs/review' && r.request().method() === 'POST');
-    await page.getByRole('button', { name: /^Good/ }).click();
-    expect((await reviewed).ok()).toBe(true);
-    await page.goto('/terms');
-    await page.locator('#languageSelect').selectOption(language);
-    const file = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Import CSV' }).click();
-    await (await file).setFiles({
-      name: 'terms.csv', mimeType: 'text/csv',
-      buffer: Buffer.from('Term,Translation,Status,Language\nsombrero,hat,5,Spanish\ncasa,house,0,Spanish')
-    });
-    await expect(page.getByRole('dialog')).toContainText('1 to add · 0 to update · 1 skipped');
-    await page.getByRole('button', { name: 'Confirm import' }).click();
-    await expect(page.getByText('1 added, 0 updated, 1 skipped.')).toBeVisible();
-    return new URL(word.url()).pathname;
-  };
-  const illustratedBook = async () => {
-    await page.goto('/books/create');
-    await page.getByLabel('Book Title', { exact: true }).fill('La plaza');
-    await page.getByLabel('Language', { exact: true }).selectOption({ label: 'Spanish' });
-    await page.getByRole('tab', { name: 'Upload File (.txt, .epub)' }).click();
-    await page.getByLabel('Select Book File').setInputFiles('app-smoke/plaza.epub');
-    const uploaded = page.waitForResponse(r => r.url().endsWith('/api/books/upload'));
-    await page.getByRole('button', { name: 'Create Book from File' }).click();
-    expect((await uploaded).status()).toBe(201);
-    const image = page.waitForResponse(r => new URL(r.url()).pathname.startsWith('/epub_assets/'));
-    await page.getByRole('button', { name: 'Start Reading' }).click();
-    const response = await image;
-    expect(response.ok()).toBe(true);
-    expect(response.headers()['cache-control']).toContain('no-store');
-    await expect(page.locator('img[src^="blob:"]').first()).toBeVisible();
-    return new URL(response.url()).pathname;
-  };
+  const { study, illustratedBook } = studyWorkflow(page, title);
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Choose a profile' })).toBeVisible();
   expect((await context.request.get('/api/books', { headers: protocol })).status()).toBe(401);
   const a = await create('Reader A', true);
+  await assertHostOperationsDenied(page, a);
   expect((await context.request.get('/api/accounts/learners', { headers: a })).status()).toBe(403);
   await page.goto('/settings');
   await page.getByLabel('Study language').selectOption({ label: 'Spanish' });
@@ -91,6 +36,16 @@ test('two profiles study independently and a stale tab cannot act after switchin
     expect.objectContaining({ sentence: expect.stringContaining('El gato mira la luna') })
   ]));
   const media = await illustratedBook();
+  const head = await context.request.head(media, { headers: a });
+  expect(head.status()).toBe(200);
+  expect(head.headers()['cache-control']).toContain('no-store');
+  const etag = head.headers().etag;
+  expect(etag).toBeTruthy();
+  const partial = await context.request.get(media, { headers: { ...a, Range: 'bytes=0-8' } });
+  expect(partial.status()).toBe(206);
+  expect(await partial.body()).toHaveLength(9);
+  expect((await context.request.get(media, { headers: { ...a, 'If-None-Match': etag } })).status()).toBe(304);
+  expect((await context.request.get(media, { headers: protocol })).status()).toBe(409);
   const stale = await context.newPage();
   await stale.goto('/library');
   await expect(stale.getByText(title).first()).toBeVisible();
@@ -100,7 +55,18 @@ test('two profiles study independently and a stale tab cannot act after switchin
   const b = await create('Reader B', false);
   expect((await context.request.get(word, { headers: a })).status()).toBe(409);
   expect((await context.request.get(word, { headers: b })).status()).toBe(404);
-  expect([403, 404]).toContain((await context.request.get(media, { headers: { ...b, Range: 'bytes=0-8' } })).status());
+  for (const denied of [
+    await context.request.head(media, { headers: b }),
+    await context.request.get(media, { headers: { ...b, Range: 'bytes=0-8' } }),
+    await context.request.get(media, { headers: { ...b, 'If-None-Match': etag } })
+  ]) {
+    expect(denied.status()).toBe(404);
+    expect(denied.headers().etag).toBeUndefined();
+    expect(denied.headers()['content-range']).toBeUndefined();
+  }
+  expect((await context.request.post('/api/books/upload', {
+    headers: { ...a, 'X-Requested-With': 'XMLHttpRequest' }, data: 'stale'
+  })).status()).toBe(403);
   expect((await context.request.put('/api/usersettings', {
     headers: { ...a, 'X-Requested-With': 'XMLHttpRequest' }, data: { textSize: 33 }
   })).status()).toBe(409);
@@ -120,4 +86,121 @@ test('two profiles study independently and a stale tab cannot act after switchin
   expect((await own.json()).translation).toBe('first definition');
   await page.goto('/settings');
   await expect(page.getByLabel('Reader text size')).toHaveValue('26');
+  await context.setOffline(true);
+  await expect(page.getByRole('heading', { name: 'Unable to verify session' })).toBeVisible();
+  await expect(page.getByLabel('Reader text size')).toHaveCount(0);
+  await context.setOffline(false);
+  await expect(page.getByLabel('Reader text size')).toHaveValue('26');
+});
+
+test('a returning legacy browser retires its worker and preserves pending edits for recovery', async ({ page, context, browser, baseURL }) => {
+  // Start without the new app so the browser can hold the production legacy worker
+  // and a v1 queue record with no owner before first contact with shared-local.
+  await page.route('**/legacy-browser-fixture', route => route.fulfill({ contentType: 'text/html', body: '<title>Legacy browser fixture</title>' }));
+  await page.goto('/legacy-browser-fixture');
+  const pendingEdit = {
+    id: 21, type: 'srsReview', enqueuedAt: Date.parse('2026-01-01T10:00:00Z'),
+    payload: { cardId: 421, grade: 1, clientEventId: 'legacy-review-event' },
+  };
+  const privateReaderText = { content: 'Cached private legacy text' };
+  await page.evaluate(async ({ pendingEdit, privateReaderText }) => {
+    localStorage.setItem('linguaReadAccountMode', 'legacy-owner');
+    localStorage.setItem('linguaReadLastAuthUserId', 'legacy-owner');
+    localStorage.setItem('linguaReadOfflineAccount', JSON.stringify({ id: 'legacy-owner', localMode: true }));
+    localStorage.setItem('linguaReadBookmarks', '{"421":[2]}');
+    localStorage.setItem('audioPos:pending:legacy-owner:421', '{"position":2,"clientUpdatedAt":"2026-01-01T10:00:00Z"}');
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('lingua-read-offline', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('pending-ops', { keyPath: 'id', autoIncrement: true });
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const tx = request.result.transaction('pending-ops', 'readwrite');
+        tx.oncomplete = () => { request.result.close(); resolve(); };
+        tx.onabort = () => { request.result.close(); reject(tx.error); };
+        tx.objectStore('pending-ops').add(pendingEdit);
+      };
+    });
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('lingua-read-downloads', 1);
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore('audio-lessons', { keyPath: ['owner', 'textId'] });
+        store.createIndex('owner', 'owner');
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const tx = request.result.transaction('audio-lessons', 'readwrite');
+        tx.oncomplete = () => { request.result.close(); resolve(); };
+        tx.onabort = () => { request.result.close(); reject(tx.error); };
+        tx.objectStore('audio-lessons').add({ owner: 'legacy-owner', textId: 421, audio: new Blob(['legacy audio']) });
+      };
+    });
+    await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    await (await caches.open('lr-text-content')).put('/api/texts/90001', new Response(JSON.stringify(privateReaderText)));
+    await caches.open('lr-thai-dict-v1');
+  }, { pendingEdit, privateReaderText });
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/sw.js');
+  await context.setOffline(true);
+  expect(await page.evaluate(async () => (await fetch('/api/texts/90001')).json())).toEqual(privateReaderText);
+  await context.setOffline(false);
+
+  const replayRequests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/srs/review') replayRequests.push(request.method());
+  });
+  const assertBlocked = async () => {
+    await expect(page.getByRole('heading', { name: 'Unable to open LinguaRead' })).toBeVisible();
+    await expect(page.getByText('This browser contains unsynced work from legacy study.', { exact: false })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Choose a profile' })).toHaveCount(0);
+    expect(await page.evaluate(async () => ({
+      controlled: !!navigator.serviceWorker.controller,
+      registrations: (await navigator.serviceWorker.getRegistrations()).length,
+      privateCache: await caches.has('lr-text-content'),
+      publicCache: await caches.has('lr-thai-dict-v1'),
+      legacyOfflineAccount: localStorage.getItem('linguaReadOfflineAccount'),
+      mode: localStorage.getItem('linguaReadAccountMode'),
+    }))).toEqual({ controlled: false, registrations: 0, privateCache: false, publicCache: true,
+      legacyOfflineAccount: null, mode: 'shared-local' });
+  };
+  await page.goto('/');
+  await assertBlocked();
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await assertBlocked();
+
+  const cleanBrowser = await browser.newContext({ baseURL });
+  try {
+    const clean = await cleanBrowser.newPage();
+    await clean.goto('/');
+    await clean.getByRole('button', { name: 'Create profile' }).click();
+    await clean.getByLabel('Profile name').fill('Reader after legacy conversion');
+    await clean.getByRole('button', { name: 'Create profile' }).click();
+    await expect(clean.getByRole('button', { name: 'Reader after legacy conversion', exact: true })).toBeVisible();
+    const status = await (await cleanBrowser.request.get('/api/auth/status', { headers: protocol })).json();
+    const headers = { ...protocol, 'X-LinguaRead-Context': status.sessionContext };
+    expect(await (await cleanBrowser.request.get('/api/books', { headers })).json()).toEqual([]);
+    await clean.getByRole('button', { name: 'Reader after legacy conversion', exact: true }).click();
+    await clean.getByText('Lock and sign out').click();
+    await expect(clean.getByRole('heading', { name: 'Choose a profile' })).toBeVisible();
+  } finally {
+    await cleanBrowser.close();
+  }
+
+  const readStore = (dbName: string, storeName: string) => page.evaluate(({ dbName, storeName }) => new Promise<unknown[]>((resolve, reject) => {
+    const request = indexedDB.open(dbName, 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction(storeName, 'readonly');
+      const records = tx.objectStore(storeName).getAll();
+      tx.oncomplete = () => { db.close(); resolve(records.result); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  }), { dbName, storeName });
+  expect(await readStore('lingua-read-offline', 'pending-ops')).toEqual([pendingEdit]);
+  expect(await readStore('lingua-read-downloads', 'audio-lessons')).toEqual([]);
+  expect(await readStore('lingua-read-legacy-recovery', 'snapshots')).toEqual([{
+    queue: [pendingEdit], bookmarks: '{"421":[2]}', bookmarkAnchors: null,
+    positions: [['audioPos:pending:legacy-owner:421', '{"position":2,"clientUpdatedAt":"2026-01-01T10:00:00Z"}']],
+  }]);
+  expect(replayRequests).toEqual([]);
 });

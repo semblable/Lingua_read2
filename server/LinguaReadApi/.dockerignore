@@ -8,4 +8,9 @@ TestResults
 .DS_Store
 Thumbs.db
 .env
+.env.*
+keys
+wwwroot
+temp_backups
+*.backup
 appsettings.Local.json

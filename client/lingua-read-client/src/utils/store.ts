@@ -100,6 +100,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
             if (data.account.sessionContext !== accountSession()?.sessionContext) invalidateAccount();
             return;
           }
+          if (get().isAuthenticated) {
+            set({ isLoading: true, isAuthenticated: false, user: null, offlineAccess: false, localMode: false });
+            notifyOfflineEvent('session-ended');
+          }
           await prepareAccountBrowser(data.account);
           if (revision !== authRevision) return;
           set({ isLoading: false, needsSetup: false, offlineAccess: false, localMode: false,

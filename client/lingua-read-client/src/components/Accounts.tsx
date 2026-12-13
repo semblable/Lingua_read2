@@ -16,6 +16,7 @@ const titles = {
   'forgot-password': 'Forgot password?', 'reset-password': 'Reset password', 'verify-email': 'Confirm email change'
 };
 type Action = keyof typeof titles;
+const credentialsChanged = 'linguaReadCredentialsChanged';
 const message = (error: unknown) => error instanceof Error ? error.message : 'Unable to reach LinguaRead. Please retry.';
 const frame = (children: React.ReactNode) => <main className="container py-5" style={{ maxWidth: 520 }}>
   <p className="fw-semibold text-center fs-4">LinguaRead</p>
@@ -33,6 +34,7 @@ export function AccountGate({ error }: { error?: string }) {
   const [selected, setSelected] = useState<Profile>();
   const [problem, setProblem] = useState('');
   const [notice, setNotice] = useState('');
+  const [preservedSession, setPreservedSession] = useState(false);
   const [busy, setBusy] = useState(false);
   const change = (next: Action) => {
     setProblem('');
@@ -79,7 +81,17 @@ export function AccountGate({ error }: { error?: string }) {
         if (['bootstrap','enroll','forgot-password'].includes(action)) {
           setNotice('If eligible, you will receive an email with the next step. Check your inbox.');
         } else {
-          if (action === 'verify-email' || action === 'reset-password') announceChange();
+          if (action === 'verify-email' || action === 'reset-password') {
+            // A proof may belong to a different person from the current cookie.
+            // Revalidate other tabs without locking an unrelated reader out.
+            try { localStorage.setItem(credentialsChanged, crypto.randomUUID()); } catch { /* recheck on focus */ }
+            const current = await authStatus().catch(() => undefined);
+            if (current?.account?.isAuthenticated && current.account.sessionContext === account?.sessionContext) {
+              setPreservedSession(true);
+              setNotice('Account updated. This browser is still signed in to a different account.');
+              return;
+            }
+          }
           setNotice('Your account has been updated. Sign in with your new details.');
         }
         return;
@@ -97,7 +109,9 @@ export function AccountGate({ error }: { error?: string }) {
     <Button onClick={() => location.reload()}>Retry</Button>
     {error.includes('Sign-out') && <Button variant="link" onClick={() => void signOutAccount(true)}>Retry sign-out</Button>}
   </>);
-  if (notice) return frame(<><p role="status">{notice}</p><a href="/">Return to LinguaRead</a></>);
+  if (notice) return frame(<><p role="status">{notice}</p><a href="/">Return to LinguaRead</a>
+    {preservedSession && <Button variant="link" onClick={() => void signOutAccount()}>Sign out to switch accounts</Button>}
+  </>);
   const needsEmail = ['login','forgot-password','bootstrap'].includes(action);
   const newPassword = ['create','verify','reset-password'].includes(action);
   return frame(<>
@@ -158,15 +172,10 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [checking, setChecking] = useState(false);
   const [offlineCheck, setOfflineCheck] = useState(false);
   const [retryingOffline, setRetryingOffline] = useState(false);
-  const checkingRef = useRef(false);
   useEffect(() => {
     let alive = true;
     let request = 0;
     let timeout = 0;
-    const setHidden = (next: boolean) => {
-      checkingRef.current = next;
-      setChecking(next);
-    };
     const deadlineExpired = () => {
       const session = accountSession();
       if (!session) return true;
@@ -176,7 +185,12 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       return deadlines.some(d => d <= Date.now());
     };
     const lock = () => { setLocked(true); };
-    const recheck = async (fromHidden = false) => {
+    const unavailable = () => {
+      setChecking(true);
+      setOfflineCheck(true);
+      setRetryingOffline(false);
+    };
+    const recheck = async () => {
       const current = ++request;
       if (document.hidden) return;
       try {
@@ -188,51 +202,52 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         schedule(result.account);
         setOfflineCheck(false);
         setRetryingOffline(false);
-        setHidden(false);
+        setChecking(false);
       } catch (error) {
         if (!alive || request !== current) return;
         if (error instanceof AuthStatusUnavailable && !deadlineExpired()) {
-          if (checkingRef.current || fromHidden) {
-            setHidden(true);
-            setOfflineCheck(true);
-            setRetryingOffline(false);
-          } else {
-            const session = accountSession();
-            if (session) schedule(session, 15000);
-          }
+          unavailable();
           return;
         }
         invalidateAccount();
       }
     };
-    function schedule(session: NonNullable<ReturnType<typeof accountSession>>, delayMs?: number) {
+    function schedule(session: NonNullable<ReturnType<typeof accountSession>>) {
       const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt].map(d => Date.parse(d || '')).filter(Number.isFinite);
       const earliestDeadline = deadlines.length > 0 ? Math.min(...deadlines) : Infinity;
-      const targetAt = delayMs !== undefined
-        ? Math.min(earliestDeadline, Date.now() + delayMs)
-        : Math.min(earliestDeadline, Date.now() + 300000);
+      const targetAt = Math.min(earliestDeadline, Date.now() + 300000);
       clearTimeout(timeout);
       timeout = window.setTimeout(() => {
-        if (deadlineExpired()) setHidden(true);
+        if (deadlineExpired()) setChecking(true);
         void recheck();
       }, Math.max(1000, targetAt - Date.now()));
     }
-    const hide = () => { ++request; setHidden(true); };
+    const hide = () => { ++request; setChecking(true); };
     const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted) setHidden(true);
-      if (!document.hidden) void recheck(e.persisted || checkingRef.current);
+      if (e.persisted) setChecking(true);
+      if (!document.hidden) void recheck();
     };
     const onVisibilityChange = () => {
       if (document.hidden) hide();
-      else void recheck(true);
+      else void recheck();
     };
-    const silentWake = () => { if (!document.hidden) void recheck(); };
+    const onOffline = () => { ++request; unavailable(); };
+    const silentWake = () => {
+      if (document.hidden) return;
+      if (deadlineExpired()) setChecking(true);
+      void recheck();
+    };
     const manualRecheck = () => { void recheck(); };
     const storage = (e: StorageEvent) => {
       if (e.key === sessionEvent || e.key === lockedContext) invalidateAccount();
+      if (e.key === credentialsChanged) {
+        hide();
+        if (!document.hidden) void recheck();
+      }
     };
-    const events = { 'linguaread:locked': lock, 'linguaread:recheck': manualRecheck, storage,
-      pagehide: hide, pageshow: onPageShow, focus: silentWake, online: silentWake, pointerdown: noteActivity, keydown: noteActivity };
+    const events = { 'linguaread:locked': lock, 'linguaread:recheck': manualRecheck, 'linguaread:unavailable': onOffline, storage,
+      pagehide: hide, pageshow: onPageShow, focus: silentWake, online: silentWake, offline: onOffline,
+      pointerdown: noteActivity, keydown: noteActivity };
     for (const [name, handler] of Object.entries(events)) window.addEventListener(name, handler as EventListener);
     document.addEventListener('visibilitychange', onVisibilityChange);
     schedule(accountSession()!);
@@ -255,7 +270,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         window.dispatchEvent(new Event('linguaread:recheck'));
       }}>{retryingOffline ? 'Checking…' : 'Retry'}</Button>
     </>)}
-    <div hidden={checking || offlineCheck}>{children}</div>
+    {!offlineCheck && <div hidden={checking}>{children}</div>}
   </>;
 }
 

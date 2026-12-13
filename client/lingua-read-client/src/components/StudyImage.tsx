@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { accountHeaders, checkSessionResponse, isMultiUser } from '../utils/accountSession';
+import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } from '../utils/accountSession';
 
 // Native img requests cannot send the context header. Only load an EPUB
 // resource from the current origin and retain it for the mounted image.
@@ -20,6 +20,7 @@ export function StudyImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLI
     }
     let objectUrl: string | undefined;
     const controller = new AbortController();
+    const request = withAccountAbort(controller.signal);
     void (async () => {
       try {
         const response = await fetch(url, {
@@ -27,7 +28,7 @@ export function StudyImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLI
           headers: accountHeaders(),
           cache: 'no-store',
           redirect: 'error',
-          signal: controller.signal
+          signal: request.signal
         });
         const body = response.status === 409 && typeof response.json === 'function'
           ? await response.json().catch(() => undefined)
@@ -38,12 +39,15 @@ export function StudyImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLI
           return;
         }
         const blob = await response.blob();
-        if (controller.signal.aborted) return;
+        if (request.signal?.aborted) return;
+        checkSessionResponse(response.status);
         objectUrl = URL.createObjectURL(blob);
         setAsset({ path: src, url: objectUrl });
       } catch {
         /* Keep alt text available for unavailable images. */
-        if (!controller.signal.aborted) reportError();
+        if (!request.signal?.aborted) reportError();
+      } finally {
+        request.release();
       }
     })();
     return () => {

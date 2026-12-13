@@ -1,4 +1,4 @@
-import { accountHeaders, checkSessionResponse, invalidateAccount, isMultiUser } from '../accountSession';
+import { accountAbortSignal, accountHeaders, checkSessionResponse, invalidateAccount, isMultiUser, withAccountAbort } from '../accountSession';
 // Internal HTTP helpers shared by every src/utils/api/* domain module.
 // Public surface (API_URL + fetchApi + fetchApiDownload + uploadWithProgress)
 // is re-exported from src/utils/api/index.ts so call sites keep using
@@ -38,6 +38,10 @@ export const handleUnauthorized = (): void => {
 
 export type UploadProgressCallback = (percent: number) => void;
 
+function connectionUnavailable() {
+  if (isMultiUser()) window.dispatchEvent(new Event('linguaread:unavailable'));
+}
+
 // XHR-based uploader with progress events. The internal fetchApi can't do
 // upload progress, so this exists for endpoints that take FormData files
 // (book uploads, audio lessons, audiobook tracks, batch audio).
@@ -71,6 +75,7 @@ export const uploadWithProgress = (
     for (const [name, value] of Object.entries(accountHeaders(true))) xhr.setRequestHeader(name, value);
     xhr.onload = () => {
       if (isMultiUser() && xhr.status === 403) window.dispatchEvent(new Event('linguaread:recheck'));
+      if (xhr.status === 502 || xhr.status === 504) connectionUnavailable();
       let parsedBody: unknown;
       if (xhr.responseText) {
         try {
@@ -115,6 +120,7 @@ export const uploadWithProgress = (
     };
 
     xhr.onerror = () => {
+      connectionUnavailable();
       console.error('[API Error] XHR Network Error:', {
         status: xhr.status,
         statusText: xhr.statusText,
@@ -124,7 +130,13 @@ export const uploadWithProgress = (
       reject(new Error(`Network error occurred during upload. Status: ${xhr.status}`));
     };
 
-    xhr.send(formData);
+    const signal = accountAbortSignal();
+    const abort = () => xhr.abort();
+    xhr.onabort = () => reject(new Error('Upload interrupted. Check whether it finished after signing in.'));
+    xhr.onloadend = () => signal?.removeEventListener('abort', abort);
+    signal?.addEventListener('abort', abort, { once: true });
+    try { xhr.send(formData); }
+    catch (error) { signal?.removeEventListener('abort', abort); reject(error); }
   });
 };
 
@@ -209,6 +221,7 @@ export const fetchApi = async <T = unknown>(
     endpoint = '/' + endpoint;
   }
 
+  const request = withAccountAbort(requestOptions.signal);
   try {
     const headers: Record<string, string> = {
       Accept: 'application/json',
@@ -222,13 +235,18 @@ export const fetchApi = async <T = unknown>(
 
     const requestConfig: RequestInit = {
       ...requestOptions,
+      ...(request.signal ? { signal: request.signal } : {}),
       headers: { ...headers, ...accountHeaders(true) },
       credentials: 'include',
       mode: 'cors'
     };
 
     const fullUrl = API_URL + endpoint;
-    const response = await fetch(fullUrl.toString(), requestConfig);
+    const response = await fetch(fullUrl.toString(), requestConfig).catch(error => {
+      if (error instanceof TypeError && !request.signal?.aborted) connectionUnavailable();
+      throw error;
+    });
+    if (response.status === 502 || response.status === 504) connectionUnavailable();
     checkSessionResponse(response.status);
 
     if (response.status === 401) {
@@ -299,9 +317,12 @@ export const fetchApi = async <T = unknown>(
 
     const contentType = response.headers.get('content-type');
     if (contentType && JSON_CONTENT_TYPE_REGEX.test(contentType)) {
-      return (await response.json()) as T;
+      const body = await response.json() as T;
+      checkSessionResponse(response.status);
+      return body;
     }
     const text = await response.text();
+    checkSessionResponse(response.status);
     return { message: text || response.statusText } as unknown as T;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -312,6 +333,8 @@ export const fetchApi = async <T = unknown>(
       stack
     });
     throw error;
+  } finally {
+    request.release();
   }
 };
 
@@ -325,6 +348,7 @@ export const fetchApiDownload = async (
     endpoint = '/' + endpoint;
   }
 
+  const request = withAccountAbort(options.signal);
   try {
     const headers: Record<string, string> = {
       Accept: 'application/octet-stream',
@@ -333,13 +357,18 @@ export const fetchApiDownload = async (
 
     const requestConfig: RequestInit = {
       ...options,
+      ...(request.signal ? { signal: request.signal } : {}),
       headers: { ...headers, ...accountHeaders(true) },
       credentials: 'include',
       mode: 'cors'
     };
 
     const fullUrl = API_URL + endpoint;
-    const response = await fetch(fullUrl.toString(), requestConfig);
+    const response = await fetch(fullUrl.toString(), requestConfig).catch(error => {
+      if (error instanceof TypeError && !request.signal?.aborted) connectionUnavailable();
+      throw error;
+    });
+    if (response.status === 502 || response.status === 504) connectionUnavailable();
 
     if (!response.ok) {
       let errorData: { message?: string } | undefined;
@@ -377,10 +406,13 @@ export const fetchApiDownload = async (
     }
 
     const blob = await response.blob();
+    checkSessionResponse(response.status);
     return { blob, filename };
   } catch (error) {
     console.error('[API Download Error] Request failed:', error);
     throw error;
+  } finally {
+    request.release();
   }
 };
 

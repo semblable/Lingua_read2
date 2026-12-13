@@ -156,9 +156,6 @@ public sealed partial class OnlineAccounts
     private async Task RevokeLearnerAsync(User user, DateTimeOffset now, CancellationToken ct)
     {
         await AccountSessions.RevokeAllAsync(db, user, now, ct);
-        await RevokeGrantsAsync(db, user.Id, now, ct);
-        foreach (var claim in await db.AccountEmailClaims.Where(x =>
-            x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange).ToListAsync(ct))
-            db.AccountEmailClaims.Remove(claim);
+        await RevokeCredentialGrantsAsync(db, user.Id, now, ct);
     }
 }

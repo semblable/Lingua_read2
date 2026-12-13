@@ -1,4 +1,4 @@
-import { isMultiUser } from '../accountSession';
+import { legacyOfflineRetired } from '../accountSession';
 // IndexedDB-backed FIFO queue for mutations that failed because the network was
 // unavailable. The PWA's API client wraps mutation calls; on a TypeError (the
 // fetch failure mode for network unreachable), the call is enqueued here and
@@ -188,9 +188,10 @@ function sameOrigin(a: StoredPendingOp['origin'], b: StoredPendingOp['origin']) 
 }
 
 export async function enqueue(op: PendingOp, coalesceKey?: string): Promise<StoredPendingOp> {
-  if (isMultiUser()) throw new Error('Offline study is unavailable. Reconnect and try again.');
   const origin = currentOrigin();
+  if (legacyOfflineRetired()) throw new Error('Offline study is unavailable. Reconnect and try again.');
   const db = await openDb();
+  if (legacyOfflineRetired()) throw new Error('Offline study is unavailable. Reconnect and try again.');
   return new Promise<StoredPendingOp>((resolve, reject) => {
     const store = txStore(db, 'readwrite');
     let queuedOp: StoredPendingOp;
@@ -256,8 +257,9 @@ export async function pending(): Promise<number> {
 }
 
 async function listQueue(): Promise<StoredPendingOp[]> {
-  if (isMultiUser()) return [];
-  return readLegacyQueue();
+  if (legacyOfflineRetired()) return [];
+  const queue = await readLegacyQueue();
+  return legacyOfflineRetired() ? [] : queue;
 }
 
 export async function readLegacyQueue(): Promise<StoredPendingOp[]> {
@@ -283,13 +285,14 @@ export async function listWordConflicts(): Promise<WordConflict[]> {
 }
 
 async function updateQueuedOp(id: number, update: (store: IDBObjectStore, op: StoredPendingOp) => void): Promise<void> {
+  if (legacyOfflineRetired()) return;
   const db = await openDb();
   return new Promise<void>((resolve, reject) => {
     const store = txStore(db, 'readwrite');
     store.transaction.oncomplete = () => resolve();
     store.transaction.onabort = () => reject(store.transaction.error ?? new Error('Offline update aborted'));
     const request = store.get(id);
-    request.onsuccess = () => { if (request.result) update(store, request.result as StoredPendingOp); };
+    request.onsuccess = () => { if (request.result && !legacyOfflineRetired()) update(store, request.result as StoredPendingOp); };
   });
 }
 
@@ -316,7 +319,6 @@ export async function resolveWordConflict(id: number, reapply: boolean): Promise
  * the user undid while offline. Returns how many were removed.
  */
 export async function removePending(match: (op: StoredPendingOp) => boolean): Promise<number> {
-  if (isMultiUser()) return 0;
   const matches = (await listQueue()).filter(match);
   for (const op of matches) await deleteOp(op.id);
   return matches.length;
@@ -324,6 +326,7 @@ export async function removePending(match: (op: StoredPendingOp) => boolean): Pr
 
 async function deleteOp(id: number): Promise<void> {
   const db = await openDb();
+  if (legacyOfflineRetired()) return;
   return new Promise<void>((resolve, reject) => {
     const store = txStore(db, 'readwrite');
     const req = store.delete(id);
@@ -387,7 +390,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
     // An undo, deletion, or newer coalesced edit may have removed an operation
     // while an earlier handler in this snapshot was awaiting its response.
     if (!await hasPending(op.id)) continue;
-    if (offlineSessionRevision() !== session) break;
+    if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
     if (op.origin && !sameOrigin(op.origin, currentOrigin())) { failed++; continue; }
     attempted++;
     try {
@@ -411,7 +414,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       } else if (op.type === 'bookmarkSet') {
         await handlers.bookmarkSet(op);
       }
-      if (offlineSessionRevision() !== session) break;
+      if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
       await deleteOp(op.id);
       if (op.type === 'audioLessonProgress' && op.payload.owner) {
         acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
@@ -421,7 +424,14 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       }
       succeeded++;
     } catch (err) {
-      if (offlineSessionRevision() !== session) break;
+      if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
+      if (err && typeof err === 'object' && 'body' in err &&
+        (err.body as { code?: string } | null)?.code === 'obsolete_client') {
+        // The server may finish conversion while a legacy replay is in flight.
+        // Leave the edit available for recovery even before the next status read.
+        failed++;
+        break;
+      }
       const kind = classifyError(err);
       if (op.type === 'wordCreate' || op.type === 'wordStatusUpdate') {
         const word = getConflictingWord(err);
@@ -465,7 +475,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
 }
 
 export async function drain(handlers: SyncHandlers): Promise<SyncResult> {
-  if (isMultiUser()) return SKIPPED;
+  if (legacyOfflineRetired()) return SKIPPED;
   // Guard: do not attempt while offline — we'd just re-enqueue everything.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return SKIPPED;
@@ -509,8 +519,9 @@ export async function drain(handlers: SyncHandlers): Promise<SyncResult> {
  * mutations (cross-user leak). Also used as a reset-between-tests primitive.
  */
 export async function clearAll(): Promise<void> {
-  if (isMultiUser()) return;
+  if (legacyOfflineRetired()) return;
   const db = await openDb();
+  if (legacyOfflineRetired()) return;
   await new Promise<void>((resolve, reject) => {
     const store = txStore(db, 'readwrite');
     const req = store.clear();

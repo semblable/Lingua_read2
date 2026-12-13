@@ -34,5 +34,27 @@ apply the isolated profile overlay. This variant uses localhost, two synthetic
 readers and the bundled `plaza.epub` fixture (a short Spanish passage and
 a solid-color illustration). It checks TXT and EPUB uploads, authenticated
 image loads, vocabulary preview and import, saved settings and sentences,
-independent reviews, stale tabs and cross-profile denial. Unset the variable
+independent reviews, stale tabs, reconnect and cross-profile denial. A second
+test warms the production worker and seeds legacy storage, verifies an offline
+read, then checks retirement and preserved work in a blocked browser. The
+[cutover rehearsal](../../../verification/README.md#previous-release-cutover)
+also creates the edit through a real previous-release UI. Unset the variable
 to return to the single-owner test.
+
+## Online accounts
+
+Set `LINGUA_VERIFY_MODE=online` and run `npm run test:app`. The online overlay
+uses the production TLS nginx configuration and PostgreSQL on an internal
+Docker network with no published ports. It creates a one-day CA and certificates
+for this run only. The API trusts the CA for SMTP, Mailpit requires STARTTLS,
+and Chromium uses its own disposable NSS trust database. No certificate bypass,
+host trust-store edit, staging credentials or external mailbox is involved.
+Use Docker Compose with support for `!override` and `!reset`.
+
+The runner passes the host bootstrap link to the browser container over stdin.
+The test enrolls an operator and two invited learners, runs the same study
+workflow as the local test and verifies reset, suspension, session isolation
+and re-login. Its sign-ins are paced for nginx's shared per-address throttle.
+Only the list reporter runs in this container. Traces and screenshots are off
+to avoid storing grants. This verifies SMTP delivery to an internal sink.
+A restricted public-origin check with a controlled inbox remains a launch gate.

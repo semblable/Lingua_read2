@@ -119,18 +119,19 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
     {
         accounts.Throttle(context, "confirm-enrollment", DigestOrNull(request.Token), 12, 6);
         var password = ValidatePassword(request.Password);
+        var ct = context.RequestAborted;
+        var observedInstallation = await accounts.InstallationAsync(ct);
+        var (_, pending, _) = await EnrollmentForConfirmationAsync(request.Token, observedInstallation, clock.GetUtcNow(), ct);
+        var candidate = pending.ExistingUserId is { } pendingUserId
+            ? await db.Users.FindAsync([pendingUserId], ct) ?? throw InvalidGrant()
+            : NewUser();
+        var passwordHash = hasher.HashPassword(candidate, password);
+
         await AtomicAsync(db, async () =>
         {
-            var ct = context.RequestAborted;
             var installation = await accounts.InstallationAsync(ct);
             var now = clock.GetUtcNow();
-            var grant = await ReadGrantAsync(request.Token, installation, now, ct, VerifyEnrollment);
-            var enrollment = await EnrollmentForGrantAsync(grant, now, ct);
-            if (enrollment.Role == AccountAccess.Learner) CheckRedemption(installation);
-            var claim = await db.AccountEmailClaims.FindAsync([enrollment.AddressKey], ct);
-            if (claim?.Purpose != AccountEmailClaim.Enrollment || claim.HolderId != enrollment.Id ||
-                claim.ExpiresAt <= now)
-                throw InvalidGrant();
+            var (grant, enrollment, claim) = await EnrollmentForConfirmationAsync(request.Token, installation, now, ct);
 
             User user;
             AccountAccess access;
@@ -149,7 +150,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             {
                 if (enrollment.Role == AccountAccess.Operator && installation.BootstrapClosed)
                     throw InvalidGrant();
-                user = NewUser();
+                user = candidate;
                 access = new AccountAccess
                 {
                     UserId = user.Id, Mode = AccountMode.Online, Role = enrollment.Role,
@@ -165,7 +166,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             user.EmailConfirmed = true;
             access.DisplayName = enrollment.Address;
             access.Enabled = true;
-            SetPassword(user, password, hasher);
+            SetPasswordHash(user, passwordHash);
             enrollment.Activated = true;
             enrollment.ClosedAt = now;
             enrollment.ExistingUserId = user.Id;
@@ -179,6 +180,18 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             await db.SaveChangesAsync(ct);
             return true;
         });
+    }
+
+    private async Task<(AccountGrant Grant, AccountEnrollment Enrollment, AccountEmailClaim Claim)>
+        EnrollmentForConfirmationAsync(string token, AccountInstallation installation, DateTimeOffset now, CancellationToken ct)
+    {
+        var grant = await ReadGrantAsync(token, installation, now, ct, VerifyEnrollment);
+        var enrollment = await EnrollmentForGrantAsync(grant, now, ct);
+        if (enrollment.Role == AccountAccess.Learner) CheckRedemption(installation);
+        var claim = await db.AccountEmailClaims.FindAsync([enrollment.AddressKey], ct);
+        if (claim?.Purpose != AccountEmailClaim.Enrollment || claim.HolderId != enrollment.Id || claim.ExpiresAt <= now)
+            throw InvalidGrant();
+        return (grant, enrollment, claim);
     }
 
     internal async Task<AccountGrantPreview> PreviewAsync(HttpContext context, AccountGrantPreviewRequest request)
@@ -237,20 +250,23 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
     {
         accounts.Throttle(context, "reset-password", DigestOrNull(request.Token), 12, 6);
         var password = ValidatePassword(request.Password);
+        var ct = context.RequestAborted;
+        var observedInstallation = await accounts.InstallationAsync(ct);
+        var observedAt = clock.GetUtcNow();
+        var observedGrant = await ReadGrantAsync(request.Token, observedInstallation, observedAt, ct, ResetPassword);
+        var (candidate, _) = await UserForGrantAsync(observedGrant, observedInstallation, observedAt, ct);
+        var passwordHash = hasher.HashPassword(candidate, password);
+
         var recipient = await AtomicAsync(db, async () =>
         {
-            var ct = context.RequestAborted;
             var installation = await accounts.InstallationAsync(ct);
             var now = clock.GetUtcNow();
             var grant = await ReadGrantAsync(request.Token, installation, now, ct, ResetPassword);
             var (user, claim) = await UserForGrantAsync(grant, installation, now, ct);
-            SetPassword(user, password, hasher);
+            SetPasswordHash(user, passwordHash);
             Consume(grant, now);
             await AccountSessions.RevokeAllAsync(db, user, now, ct);
-            await RevokeGrantsAsync(db, user.Id, now, ct);
-            foreach (var pending in await db.AccountEmailClaims.Where(x =>
-                x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange).ToListAsync(ct))
-                db.AccountEmailClaims.Remove(pending);
+            await RevokeCredentialGrantsAsync(db, user.Id, now, ct);
             Audit(db, user.Id, user.Id, "reset-password", now);
             await db.SaveChangesAsync(ct);
             return claim.Address;
@@ -261,12 +277,13 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
     internal async Task StartEmailChangeAsync(HttpContext context, AccountChangeEmailRequest request)
     {
         var address = AccountAddress.Require(request.Email);
-        accounts.Throttle(context, "start-email-change", RequireSession(context).User.Id.ToString("N"), 10, 4);
+        var initiatingUser = RequireSession(context).User;
+        accounts.Throttle(context, "start-email-change", initiatingUser.Id.ToString("N"), 10, 4);
+        accounts.VerifyCurrentPassword(initiatingUser, request.CurrentPassword);
         var output = await AtomicAsync(db, async () =>
         {
             var ct = context.RequestAborted;
             var (user, _) = await accounts.RecheckSessionAsync(context);
-            accounts.VerifyCurrentPassword(user, request.CurrentPassword);
             var installation = await accounts.InstallationAsync(ct);
             var now = clock.GetUtcNow();
             var previous = await db.AccountEmailClaims.SingleOrDefaultAsync(x =>

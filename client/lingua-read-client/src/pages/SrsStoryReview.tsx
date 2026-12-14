@@ -1,6 +1,7 @@
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useRef, useCallback, useContext } from 'react';
-import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, OverlayTrigger, Tooltip, ButtonGroup, ToggleButton } from 'react-bootstrap';
+import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, Tooltip, ButtonGroup, ToggleButton } from 'react-bootstrap';
+import { OverlayTrigger } from '../components/SessionPortals';
 import { useNavigate } from 'react-router-dom';
 import { getAllLanguages, generateSrsStory, submitSrsReview, getSrsStats, createWord, getWordsByLanguage, getSrsStories } from '../utils/api';
 import { SettingsContext } from '../contexts/SettingsContext';

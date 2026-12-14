@@ -617,6 +617,8 @@ public partial class SrsController
 
                     var revision = card.MetadataRevision;
                     card.IsRemoved = remove;
+                    if (!remove)
+                        SrsCardLifecycle.ApplyStatusRules(card.Word, card, hasSentence: false, settings);
                     card.MetadataRevision++;
                     items.Add(new SrsBulkOperationItem
                     {
@@ -1003,6 +1005,8 @@ public partial class SrsController
             if (isVisibilityAction)
             {
                 card.IsRemoved = operation.Action == "restore";
+                if (!card.IsRemoved)
+                    SrsCardLifecycle.ApplyStatusRules(card.Word, card, hasSentence: false, settings);
             }
             else if (isMove)
             {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Badge, Button, Form, Modal } from 'react-bootstrap';
+import { Alert, Badge, Button, Form } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { authLogin, authStatus, ensureLoginSucceeded, LoginError } from '../../utils/api/auth';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { WORD_STATUS_LABELS, type WordStatus } from '../../types/wordStatus';

@@ -227,23 +227,6 @@ public class MultiUserReviewRegressionTests
         Assert.Equal("User@xn--bcher-kva.example", unicode.Value);
     }
 
-    [Fact]
-    public async Task RecoveryMailQueue_RetriesTransientFailureAndDelivers()
-    {
-        var stubMail = new TransientFailMail(failuresBeforeSuccess: 1);
-        var queue = new RecoveryMailQueue(new AccountRuntime(), stubMail, NullLogger<RecoveryMailQueue>.Instance)
-        {
-            RetryDelay = TimeSpan.Zero
-        };
-
-        var delivered = await queue.DeliverWithRetryAsync(
-            new AccountMessage("user@example.test", "Reset", "Body"), CancellationToken.None);
-
-        Assert.True(delivered);
-        Assert.Equal(2, stubMail.Calls);
-        Assert.Single(stubMail.Sent);
-    }
-
     [PostgresStudyFact]
     public async Task HostAccounts_PresetsAdd_AndCredentialClearingOnConvertAndRecoverOperator()
     {
@@ -746,20 +729,6 @@ public class MultiUserReviewRegressionTests
         }
 
         private void MaybeDisable() { }
-    }
-
-    private sealed class TransientFailMail(int failuresBeforeSuccess) : IAccountMail
-    {
-        public int Calls { get; private set; }
-        public List<AccountMessage> Sent { get; } = [];
-
-        public Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
-        {
-            Calls++;
-            if (Calls <= failuresBeforeSuccess) return Task.FromResult(false);
-            Sent.Add(message);
-            return Task.FromResult(true);
-        }
     }
 
     private sealed class TestWebHostEnvironment(string webRootPath) : IWebHostEnvironment

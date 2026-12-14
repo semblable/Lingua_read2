@@ -2,6 +2,7 @@ import { bindAccount, modeKey, lockedContext, type AccountStatus } from './accou
 import { preserveLegacyBrowserWork, readLegacyBrowserWork } from './legacyBrowserWork';
 import { clearAllDownloadedLessons } from './offline/audioLessons';
 import { OFFLINE_ACCOUNT_KEY } from './storage';
+import { readUnsyncedAudioPositions, retireAcknowledgedAudioPositions } from './legacyAudioPositions';
 
 const PUBLIC_DICTIONARY_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1']);
 const RETIRED_LOCAL_KEYS = new Set([
@@ -20,8 +21,7 @@ function clearRetiredLegacyStorage() {
     for (const key of Object.keys(localStorage)) {
       if (RETIRED_LOCAL_KEYS.has(key) ||
           key.startsWith('linguaReadSentenceProgress:') ||
-          key.startsWith('language-focus:') ||
-          (key.startsWith('audioPos:') && !key.startsWith('audioPos:pending:'))) {
+          key.startsWith('language-focus:')) {
         localStorage.removeItem(key);
       }
     }
@@ -74,9 +74,14 @@ export async function prepareAccountBrowser(account: AccountStatus) {
     }
     localStorage.removeItem(lockedContext);
   }
-  if (hasPendingWork) {
+  // A legacy tab can finish writing a snapshot while workers and caches retire.
+  const positions = readUnsyncedAudioPositions();
+  const positionsChanged = JSON.stringify(positions) !== JSON.stringify(work.positions);
+  if (positionsChanged && positions.length) await preserveLegacyBrowserWork({ ...work, positions });
+  if (hasPendingWork || positions.length) {
     throw new Error('This browser contains unsynced work from legacy study. Keep its storage intact for owner recovery. Use another browser profile for now.');
   }
+  retireAcknowledgedAudioPositions();
   clearRetiredLegacyStorage();
   bindAccount(account);
 }

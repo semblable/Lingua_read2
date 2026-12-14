@@ -40,11 +40,7 @@ namespace LinguaReadApi.Controllers
         private readonly IWebHostEnvironment? _env;
         /// <summary>Where uploaded audiobook media lives; tests use an isolated temp directory.</summary>
         internal string? WebRoot { get; init; }
-        private string EffectiveWebRoot => WebRoot ?? (!string.IsNullOrEmpty(_env?.WebRootPath)
-            ? _env.WebRootPath
-            : _env != null
-                ? Path.Combine(_env.ContentRootPath, "wwwroot")
-                : Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"));
+        private string EffectiveWebRoot => BookAssetStorage.ResolveWebRoot(WebRoot, _env);
         private static readonly JsonSerializerOptions StructuredContentJsonOptions = new(JsonSerializerDefaults.Web)
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase
@@ -2147,6 +2143,7 @@ namespace LinguaReadApi.Controllers
             var index = 0;
             var cachedGtFrom = -1;
             var cachedGt = -1;
+            var missingCommentEndFrom = int.MaxValue;
             var cachedCloseSearchStart = new int[elements.Length];
             var cachedCloseStart = new int[elements.Length];
             var cachedCloseEnd = new int[elements.Length];
@@ -2173,7 +2170,6 @@ namespace LinguaReadApi.Controllers
                     var endComment = html.IndexOf("-->", tagStart + 4, StringComparison.Ordinal);
                     if (endComment < 0)
                     {
-                        // Unclosed comment: stop stripping safely in O(N) instead of backtracking.
                         sb.Append(html, tagStart, html.Length - tagStart);
                         break;
                     }
@@ -2236,17 +2232,31 @@ namespace LinguaReadApi.Controllers
                             while (searchFrom < html.Length)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
-                                var closeStart = html.IndexOf(closePrefix, searchFrom, StringComparison.OrdinalIgnoreCase);
-                                if (closeStart < 0) break;
-                                var afterName = closeStart + closePrefix.Length;
+                                var candidate = html.IndexOf('<', searchFrom);
+                                if (candidate < 0) break;
+                                searchFrom = candidate + 1;
+
+                                var tag = html.AsSpan(candidate);
+                                if (candidate < missingCommentEndFrom && tag.StartsWith("<!--", StringComparison.Ordinal))
+                                {
+                                    // A commented-out closing tag cannot close the element. Keep
+                                    // scanning malformed files when the comment has no terminator.
+                                    var commentEnd = html.IndexOf("-->", candidate + 4, StringComparison.Ordinal);
+                                    if (commentEnd >= 0) searchFrom = commentEnd + 3;
+                                    else missingCommentEndFrom = candidate;
+                                    continue;
+                                }
+
+                                if (!tag.StartsWith(closePrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                                var afterName = candidate + closePrefix.Length;
                                 while (afterName < html.Length && char.IsWhiteSpace(html[afterName])) afterName++;
                                 if (afterName < html.Length && html[afterName] == '>')
                                 {
-                                    foundCloseStart = closeStart;
+                                    foundCloseStart = candidate;
                                     closeEnd = afterName + 1;
                                     break;
                                 }
-                                searchFrom = closeStart + closePrefix.Length;
+                                searchFrom = afterName;
                             }
 
                             if (closeEnd > 0)

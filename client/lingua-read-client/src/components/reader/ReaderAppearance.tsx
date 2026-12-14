@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ComponentProps } from 'react';
-import { Button, ButtonGroup, Form, Overlay, Popover } from 'react-bootstrap';
+import { Button, ButtonGroup, Form, Popover } from 'react-bootstrap';
+import { Overlay } from '../SessionPortals';
 import { useTranscriptAppearance } from '../../hooks/useTranscriptAppearance';
 import {
   MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, PARAGRAPH_SPACING_OPTIONS, readingPaneRange,

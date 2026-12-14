@@ -21,6 +21,7 @@ import { useAudiobookProgress } from '../hooks/audio/useAudiobookProgress';
 import { useAudiobookPlayer } from '../hooks/useAudiobookPlayer';
 import { createListeningActivityTracker } from '../audio/listeningActivity';
 import { setAudioPlaybackIntent } from '../audio/mediaSrc';
+import { readUnsyncedAudioPositions } from '../utils/legacyAudioPositions';
 
 const baseTrack = { trackId: 'lesson-audio', title: 'Lesson Audio', url: 'https://example.com/x.mp3', isLesson: true };
 const bookTracks = [
@@ -117,6 +118,7 @@ describe('useAudiobookProgress', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     localStorage.clear();
   });
@@ -193,6 +195,46 @@ describe('useAudiobookProgress', () => {
     vi.setSystemTime(startedAt + 1000);
     await act(async () => { resolveSave(); await save; });
     expect(result.current.lastServerUpdateRef.current).toBe(startedAt);
+  });
+
+  test.each(modes)('$name: keeps a failed save and an interrupted close available for recovery', async mode => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result, ctx, unmount } = renderProgress(mode.overrides);
+    await act(async () => {});
+    ctx.audioRef.current.currentTime = 187;
+    mode.update.mockRejectedValueOnce(new Error('Server error'));
+    await act(async () => { await result.current.saveProgress(true); });
+    expect(readUnsyncedAudioPositions()).toEqual([[mode.storageKey, localStorage.getItem(mode.storageKey)]]);
+
+    let finishEarlierSave;
+    mode.update.mockReturnValueOnce(new Promise(resolve => { finishEarlierSave = resolve; }));
+    const earlierSave = result.current.saveProgress(true);
+    ctx.audioRef.current.currentTime = 191;
+    ctx.lifecycleSaveRef.current = true;
+    mode.update.mockReturnValueOnce(new Promise(() => {}));
+    void result.current.saveProgress(true);
+    unmount();
+    finishEarlierSave({ message: 'Audiobook progress updated successfully.' });
+    await earlierSave;
+
+    const [[key, raw]] = readUnsyncedAudioPositions();
+    expect(key).toBe(mode.storageKey);
+    expect(JSON.parse(raw)).toMatchObject({ position: 191 });
+    expect(mode.update.mock.calls.at(-1)?.[2]).toMatchObject({ keepalive: true });
+  });
+
+  test.each(modes)('$name: an ignored save remains local and an acknowledged save permits conversion', async mode => {
+    const { result, ctx } = renderProgress(mode.overrides);
+    await act(async () => {});
+    ctx.audioRef.current.currentTime = 187;
+    mode.update.mockResolvedValueOnce({ message: 'Audio lesson progress is older than stored value; ignored.' });
+    await act(async () => { await result.current.saveProgress(true); });
+    expect(readUnsyncedAudioPositions()).toHaveLength(1);
+
+    mode.update.mockResolvedValueOnce({ message: 'Audio lesson progress updated successfully.' });
+    await act(async () => { await result.current.saveProgress(true); });
+    expect(readUnsyncedAudioPositions()).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(mode.storageKey))).toMatchObject({ position: 187 });
   });
 
   test.each(modes)('$name: a pause GET overtaking the PUT cannot rewind or switch the active bookmark', async mode => {

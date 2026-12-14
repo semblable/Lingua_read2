@@ -217,6 +217,25 @@ namespace LinguaReadApi.Tests
         }
 
         [Fact]
+        public void BuildPageBreakClasses_IgnoresQuotedEscapedAndCommentedSyntax()
+        {
+            var css = """
+                /* .false-selector { break-before: page; } */
+                @media print {
+                    .chapter { content: "\"{"; break-before /* } */ : page; }
+                    .single-quote { content: 'it\'s }'; break-before: always; }
+                    .escaped { --literal: \{; page-break-before: always; }
+                    .false-break { content: "; break-before: page;"; /* break-before: page; */ }
+                }
+                .after { page-break-before: always !important; }
+                """;
+
+            var classes = ChapterDetectionService.BuildPageBreakClasses([css]);
+
+            Assert.Equal(new[] { "after", "chapter", "escaped", "single-quote" }, classes.OrderBy(name => name));
+        }
+
+        [Fact]
         public void DetectChaptersFromPageBreaks_SplitsOnTaggedMetadata()
         {
             var blocks = new List<ReaderContentBlock>

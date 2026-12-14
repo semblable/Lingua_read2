@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO.Compression;
 using System.Linq;
 using System.Security.Claims;
+using System.Text;
 using System.Threading.Tasks;
 using VersOne.Epub;
 using LinguaReadApi.Controllers;
@@ -56,6 +58,95 @@ namespace LinguaReadApi.Tests
             Assert.Equal(2, preview.Chapters.Count);
             Assert.Equal("The Beginning", preview.Chapters[0].Title);
             Assert.Equal("The Next Step", preview.Chapters[1].Title);
+        }
+
+        [Fact]
+        public async Task EpubPreviewAndUpload_SkipCommentedNavigationEnd_AndSplitOnCssBreak()
+        {
+            await using var context = CreateContext();
+            var userId = Guid.NewGuid();
+            SeedUserAndLanguage(context, userId);
+            var webRoot = Path.Combine(Path.GetTempPath(), $"lingua-epub-{Guid.NewGuid():N}");
+            try
+            {
+                var controller = CreateController(context, userId, webRoot);
+                using var epub = BuildEpubWithCommentAndCssBreak();
+                var upload = new UploadBookDto
+                {
+                    LanguageId = 1,
+                    SplitMethod = "chapter",
+                    File = new FormFile(epub, 0, epub.Length, "File", "reading.epub"),
+                };
+
+                var previewResult = await controller.PreviewSplit(upload);
+                var preview = Assert.IsType<SplitPreviewDto>(Assert.IsType<OkObjectResult>(previewResult.Result).Value);
+                Assert.Equal("epub-page-break", preview.DetectionMethod);
+                string[] expected = ["Opening passage.", "A second passage."];
+                Assert.Equal(expected, preview.Chapters.Select(chapter => chapter.Snippet));
+
+                var importResult = await controller.UploadBook(upload);
+                var book = Assert.IsType<BookDto>(Assert.IsType<CreatedAtActionResult>(importResult.Result).Value);
+                var content = await context.Texts.Where(text => text.BookId == book.BookId)
+                    .OrderBy(text => text.PartNumber).Select(text => text.Content).ToListAsync();
+                Assert.Equal(expected, content);
+            }
+            finally
+            {
+                if (Directory.Exists(webRoot)) Directory.Delete(webRoot, recursive: true);
+            }
+        }
+
+        private static MemoryStream BuildEpubWithCommentAndCssBreak()
+        {
+            var stream = new MemoryStream();
+            using (var epub = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                void WriteEntry(string path, string content, CompressionLevel compression = CompressionLevel.Optimal)
+                {
+                    using var writer = new StreamWriter(epub.CreateEntry(path, compression).Open(), new UTF8Encoding(false));
+                    writer.Write(content);
+                }
+
+                WriteEntry("mimetype", "application/epub+zip", CompressionLevel.NoCompression);
+                WriteEntry("META-INF/container.xml", """
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+                    </container>
+                    """);
+                WriteEntry("content.opf", """
+                    <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                        <dc:title>Sample novel</dc:title><dc:language>en</dc:language><dc:identifier id="id">test-novel</dc:identifier>
+                      </metadata>
+                      <manifest>
+                        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                        <item id="reading" href="reading.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="style" href="style.css" media-type="text/css"/>
+                      </manifest>
+                      <spine><itemref idref="reading"/></spine>
+                    </package>
+                    """);
+                WriteEntry("nav.xhtml", """
+                    <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                      <body><nav epub:type="toc"><ol><li><a href="reading.xhtml">Reading</a></li></ol></nav></body>
+                    </html>
+                    """);
+                WriteEntry("reading.xhtml", """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                      <head><link rel="stylesheet" href="style.css"/></head>
+                      <body>
+                        <nav><!-- </nav> --><p>Contents only.</p></nav>
+                        <p>Opening passage.</p><p class="chapter">A second passage.</p>
+                      </body>
+                    </html>
+                    """);
+                WriteEntry("style.css", """
+                    @media print { .chapter { content: "{"; /* } */ break-before: page; } }
+                    .next { page-break-before: always; }
+                    """);
+            }
+            stream.Position = 0;
+            return stream;
         }
 
         [Fact]
@@ -225,10 +316,11 @@ namespace LinguaReadApi.Tests
 
         // --- Helpers ---
 
-        private static BooksController CreateController(AppDbContext context, Guid userId)
+        private static BooksController CreateController(AppDbContext context, Guid userId, string? webRoot = null)
         {
             return new BooksController(context, NullLogger<BooksController>.Instance, new ChapterDetectionService(), hardcoverService: null, wordLinkingChannel: null)
             {
+                WebRoot = webRoot,
                 ControllerContext = new ControllerContext
                 {
                     HttpContext = new DefaultHttpContext

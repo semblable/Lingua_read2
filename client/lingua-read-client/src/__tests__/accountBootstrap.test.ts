@@ -4,6 +4,7 @@ import { accountSession, lockedContext, modeKey } from '../utils/accountSession'
 import { prepareAccountBrowser } from '../utils/accountBootstrap';
 import { clearAll, drain, enqueue, readLegacyQueue } from '../utils/offline/syncQueue';
 import { OFFLINE_ACCOUNT_KEY, LAST_AUTH_USER_KEY } from '../utils/storage';
+import { acknowledgeAudioPosition } from '../utils/legacyAudioPositions';
 
 const profile = { accountMode: 'shared-local' as const, isAuthenticated: true, sessionContext: 'a', userId: 'owner' };
 
@@ -39,6 +40,30 @@ describe('legacy browser preparation', () => {
     expect(accountSession()).toBeUndefined();
   });
 
+  it('backs up unconfirmed audiobook and online lesson positions before exposing any profile', async () => {
+    const positions = [
+      ['audioPos:book:37', '{"position":187,"trackId":45,"trackIndex":2,"timestamp":1000}'],
+      ['audioPos:lesson:owner:44', '{"position":21,"trackId":"lesson-audio","trackIndex":0,"timestamp":2000}'],
+    ];
+    for (const [key, raw] of positions) localStorage.setItem(key, raw);
+
+    await expect(prepareAccountBrowser(profile)).rejects.toThrow('unsynced work');
+    for (const [key, raw] of positions) expect(localStorage.getItem(key)).toBe(raw);
+    expect(await readLegacyQueue()).toEqual([]);
+    expect(accountSession()).toBeUndefined();
+    const snapshots = await new Promise<unknown[]>((resolve, reject) => {
+      const request = indexedDB.open('lingua-read-legacy-recovery');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const read = db.transaction('snapshots').objectStore('snapshots').getAll();
+        read.onsuccess = () => { db.close(); resolve(read.result); };
+        read.onerror = () => { db.close(); reject(read.error); };
+      };
+    });
+    expect(snapshots).toContainEqual({ queue: [], positions, bookmarks: null, bookmarkAnchors: null });
+  });
+
   it('does not replay a new legacy edit against another installation with the same owner ID', async () => {
     localStorage.setItem(LAST_AUTH_USER_KEY, 'owner');
     localStorage.setItem('linguaReadLegacyInstallation', 'first');
@@ -62,6 +87,9 @@ describe('legacy browser preparation', () => {
 
   it('allows empty bookmark arrays and preserves public dictionary caches while retiring other lr-* caches', async () => {
     localStorage.setItem('linguaReadBookmarks', '{"1":[]}');
+    const savedPosition = '{"position":4,"timestamp":1000}';
+    localStorage.setItem('audioPos:book:9', savedPosition);
+    acknowledgeAudioPosition('audioPos:book:9', savedPosition);
     const storedCaches = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1', 'lr-old-reader-v1']);
     const deleteCache = vi.fn(async (name: string) => storedCaches.delete(name));
     vi.stubGlobal('caches', {
@@ -74,6 +102,8 @@ describe('legacy browser preparation', () => {
     expect(deleteCache).toHaveBeenCalledWith('lr-old-reader-v1');
     expect(storedCaches.has('lr-chinese-dictionary-v1')).toBe(true);
     expect(storedCaches.has('lr-thai-dict-v1')).toBe(true);
+    expect(localStorage.getItem('audioPos:book:9')).toBeNull();
+    expect(localStorage.getItem('audioPos:ack:book:9')).toBeNull();
     expect(accountSession()).toEqual(profile);
   });
 });

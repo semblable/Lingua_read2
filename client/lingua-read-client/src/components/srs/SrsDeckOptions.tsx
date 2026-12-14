@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { Alert, Button, Col, Form, Modal, Row, Spinner } from 'react-bootstrap';
+import { Alert, Button, Col, Form, Row, Spinner } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { getSrsDeckSettings, updateSrsDeckSettings } from '../../utils/api';
 import type { Language } from '../../utils/api/languages';
 import type { SrsExampleSentenceDisplay } from '../../utils/api/settings';

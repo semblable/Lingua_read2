@@ -33,11 +33,7 @@ namespace LinguaReadApi.Controllers
 
         /// <summary>Where uploaded media lives; tests point it at a temp directory. Null is the app's wwwroot.</summary>
         internal string? WebRoot { get; init; }
-        private string EffectiveWebRoot => WebRoot ?? (!string.IsNullOrEmpty(_env?.WebRootPath)
-            ? _env.WebRootPath
-            : _env != null
-                ? Path.Combine(_env.ContentRootPath, "wwwroot")
-                : Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"));
+        private string EffectiveWebRoot => BookAssetStorage.ResolveWebRoot(WebRoot, _env);
         private bool PilotSession => ControllerContext.HttpContext?.User.Identity?.AuthenticationType == AccountSessions.Scheme;
 
         // GET: api/folders
@@ -524,7 +520,7 @@ namespace LinguaReadApi.Controllers
                 BookAssetStorage.DeleteAudioLessonFile(audioPath, _logger, EffectiveWebRoot);
             }
             // News articles' lead photos. A book's own texts are never news articles.
-            BookAssetStorage.DeleteNewsImages(userId, textIdsToDelete, _logger, EffectiveWebRoot);
+            BookAssetStorage.DeleteNewsImages(userId, textIdsToDelete, _logger, WebRoot, _env);
 
             return NoContent();
         }

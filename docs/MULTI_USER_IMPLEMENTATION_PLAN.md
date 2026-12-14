@@ -744,6 +744,26 @@ ownership boundaries or release gates above:
   verification in `DEPLOYMENT_EVIDENCE.md` remain pending; and CI execution of
   `verification/cutover.py` and `verification/restore.py` remains follow-up work.
 
+## Review follow-up after 77d0e36b
+
+The [upgrade procedure](MULTI_USER_PILOT.md#upgrading-an-existing-pilot)
+applies to previously initialized pilots. The following regression cases
+cover the 13 findings from the independent review.
+
+| Findings | Behavior to retain | Regression coverage |
+| --- | --- | --- |
+| 1 | Hide and disable the entire reader, including dialogs and overlays, until the same session is verified. Keep Retry accessible and discard private drafts on lock. | Shared-local Chromium folder dialog and session guard tests |
+| 2, 12 | Preflight online identity collisions and migrate old keys and active links together. Recheck previously migrated tags per owner without changing book links. | PostgreSQL email upgrade, repeat startup, rejected upgrades and tag key migration |
+| 3, 4 | Stop deployment on database or history lookup failures, incompatible images, active refresh or unresolved cutover, including a stopped sidecar. | Workflow shell cases with Docker volumes in `verification/deploy_guards.py` and the refresh suite |
+| 5 | Verify the exact streaming position saved online. Preserve uncertain audio snapshots for the original owner before retiring legacy storage. | Browser bootstrap and audiobook progress tests |
+| 6, 7 | Recheck unbound grant pages in place on a second tab's mode change. Show failed sign-out and retry with the original context even on the grant screen. | Client account recovery tests |
+| 8 | On restore and undo, reapply current word status while retaining independent manual and leech suspensions. | Deck browser lifecycle tests |
+| 9 | Give fresh recovery mail priority over delayed retries. Check the grant, recipient, generation and expiry before sending. | Fake-clock recovery backlog, supersession and expiry tests |
+| 10, 11 | Skip comments while locating excluded EPUB elements. Ignore quoted or escaped braces and CSS comments when finding chapter breaks. | EPUB import, preview and chapter detection fixtures |
+| 13 | Write, serve and delete news photos under the configured web root. Preserve authenticated legacy access to referenced photos in the previous root. | Protected static content tests with separate roots and deletion |
+
+These changes leave the [release gates](#release-gates-by-mode) in place.
+
 ## Estimation and later work
 
 Estimate local release after the inventory, zero-profile boot and upgrade

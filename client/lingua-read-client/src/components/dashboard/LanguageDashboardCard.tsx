@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Alert, Button, Card, Form, Modal, ProgressBar } from 'react-bootstrap';
+import { Alert, Button, Card, Form, ProgressBar } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { LinkContainer } from 'react-router-bootstrap';
 import { useAuthStore } from '../../utils/store';
 import storage from '../../utils/storage';

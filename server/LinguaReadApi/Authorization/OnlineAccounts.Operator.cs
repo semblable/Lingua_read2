@@ -51,11 +51,13 @@ public sealed partial class OnlineAccounts
                 enrollment = await FindLearnerEnrollmentAsync(reissue.Value, ct);
                 if (enrollment.Activated)
                     throw Failure(409, "learner_activated", "The invitation has already been accepted.");
+                var address = AccountAddress.Require(enrollment.Address);
                 await RevokeGrantsAsync(db, enrollment.Id, now, ct);
+                enrollment.Address = address.Value;
+                enrollment.AddressKey = address.Key;
                 enrollment.ExpiresAt = now.AddHours(72);
                 enrollment.ClosedAt = null;
-                await ReserveAsync(new AccountAddress(enrollment.AddressKey, enrollment.Address), enrollment.Id,
-                    AccountEmailClaim.Enrollment, now, enrollment.ExpiresAt, ct);
+                await ReserveAsync(address, enrollment.Id, AccountEmailClaim.Enrollment, now, enrollment.ExpiresAt, ct);
             }
             else
             {

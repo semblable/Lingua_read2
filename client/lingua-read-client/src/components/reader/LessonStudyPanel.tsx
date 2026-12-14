@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Dropdown, Form, InputGroup, Modal } from 'react-bootstrap';
+import { Alert, Button, Dropdown, Form, InputGroup } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { completeLesson, getLessonStudy, recordLessonListen, setLessonStudyCount, type LessonStudyCounts } from '../../utils/api';
 import './LessonStudyPanel.css';
 

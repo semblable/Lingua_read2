@@ -51,6 +51,8 @@ let statusRequest: Promise<void> | null = null;
 let logoutRequest: Promise<void> | null = null;
 let legacyBooted = false;
 
+export const hasBootedLegacy = () => legacyBooted;
+
 export function resetInMemoryStudyStores(): void {
   useLibraryStore.setState({
     contentsFolderId: undefined,

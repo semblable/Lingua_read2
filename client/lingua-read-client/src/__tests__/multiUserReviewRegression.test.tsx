@@ -326,6 +326,43 @@ describe('multi-user security & isolation regressions', () => {
     vi.unstubAllGlobals();
   });
 
+  test('a reset for another account keeps a failed sign-out visible and retries its original context with storage blocked', async () => {
+    const replaceSpy = mockLocationReplace();
+    vi.doMock('../utils/accountLinks', () => ({ grantAction: 'reset-password', grantToken: 'reset-link', hasGrant: () => true }));
+    const account = { accountMode: 'online' as const, setupState: 'ready', isAuthenticated: true,
+      sessionContext: 'original-reader', userId: 'original-user' };
+    const { bindAccount } = await import('../utils/accountSession');
+    bindAccount(account);
+    const logout = vi.fn().mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, options: RequestInit) => {
+      const path = String(input);
+      if (path.endsWith('/auth/online/preview')) return Response.json({ email: 'another-reader@example.test' });
+      if (path.endsWith('/auth/online/reset-password')) return new Response(null, { status: 204 });
+      if (path.endsWith('/auth/status')) return Response.json(account);
+      if (path.endsWith('/auth/logout')) return logout(options);
+      return new Response(null, { status: 404 });
+    }));
+
+    const { AccountGate } = await import('../components/Accounts');
+    render(<AccountGate />);
+    await screen.findByText('another-reader@example.test');
+    fireEvent.change(screen.getByLabelText('New password', { exact: false }), { target: { value: 'synthetic-new-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reset password' }));
+    const signOut = await screen.findByRole('button', { name: 'Sign out to switch accounts' });
+    for (const method of ['getItem', 'setItem', 'removeItem'] as const) {
+      vi.spyOn(Storage.prototype, method).mockImplementation(() => { throw new Error('Storage unavailable'); });
+    }
+    fireEvent.click(signOut);
+    expect(await screen.findByRole('heading', { name: 'Sign-out unconfirmed' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Return to LinguaRead' })).not.toBeInTheDocument();
+    expect(replaceSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
+    expect(logout.mock.calls.map(([options]) => options.headers['X-LinguaRead-Context']))
+      .toEqual(['original-reader', 'original-reader']);
+  });
+
   test('StudyImage rejects image/svg+xml without calling URL.createObjectURL', async () => {
     const createObjectUrlSpy = vi.fn(() => 'blob:should-not-happen');
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createObjectUrlSpy });
@@ -604,7 +641,7 @@ describe('multi-user security & isolation regressions', () => {
     expect(localStorage.getItem(lockedContext)).toBeNull();
   });
 
-  test('AccountGate Retry after startup outage preserves grantToken with unmocked useAuthStore (does not set legacyBooted or reload)', async () => {
+  test.each(['manual retry', 'another tab switching mode'])('%s after a startup outage preserves the grant in the mounted app', async cause => {
     window.history.replaceState(null, '', '/#account=verify&token=verify-unmocked-tok');
     const replaceSpy = vi.fn();
     const originalLocation = window.location;
@@ -625,7 +662,7 @@ describe('multi-user security & isolation regressions', () => {
         if (url.endsWith('/auth/status')) {
           attempt++;
           if (attempt === 1) {
-            return new Response('Bad Gateway', { status: 502 });
+            return new Response('Unavailable', { status: 503 });
           }
           return new Response(JSON.stringify({
             authenticated: false,
@@ -652,25 +689,24 @@ describe('multi-user security & isolation regressions', () => {
       expect(links.grantAction).toBe('verify');
       expect(links.grantToken).toBe('verify-unmocked-tok');
 
-      const { useAuthStore } = await import('../utils/store');
-      await useAuthStore.getState().checkAuth();
-      expect(useAuthStore.getState().statusError).toBeTruthy();
-
-      const { AccountGate } = await import('../components/Accounts');
-      function GateHarness() {
-        const statusError = useAuthStore(state => state.statusError);
-        return <AccountGate error={statusError} />;
-      }
-      render(<GateHarness />);
+      const { default: App } = await import('../App');
+      const { MemoryRouter } = await import('react-router-dom');
+      render(<MemoryRouter><App /></MemoryRouter>);
+      const retry = await screen.findByRole('button', { name: 'Retry' });
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        if (cause === 'manual retry') fireEvent.click(retry);
+        else {
+          localStorage.setItem('linguaReadAccountMode', 'online');
+          window.dispatchEvent(new StorageEvent('storage', { key: 'linguaReadAccountMode', newValue: 'online' }));
+        }
       });
 
-      await waitFor(() => {
-        expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/auth/online/preview'), expect.anything());
-      });
+      expect(await screen.findByText('alice@example.test')).toBeVisible();
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/auth/online/preview'),
+        expect.objectContaining({ body: expect.stringContaining('verify-unmocked-tok') }));
       expect(replaceSpy).not.toHaveBeenCalled();
       expect(links.grantToken).toBe('verify-unmocked-tok');
+      expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('verify-unmocked-tok');
     } finally {
       Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
       vi.unstubAllGlobals();

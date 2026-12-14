@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
-import { Alert, Button, Form, Modal } from 'react-bootstrap';
+import { Alert, Button, Form } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { deleteSrsNamedDeck, saveSrsNamedDeck, type SrsNamedDeck } from '../../utils/api/srsDeckTools';
 
 type Props = {

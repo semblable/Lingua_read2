@@ -189,7 +189,10 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
         var enrollment = await EnrollmentForGrantAsync(grant, now, ct);
         if (enrollment.Role == AccountAccess.Learner) CheckRedemption(installation);
         var claim = await db.AccountEmailClaims.FindAsync([enrollment.AddressKey], ct);
-        if (claim?.Purpose != AccountEmailClaim.Enrollment || claim.HolderId != enrollment.Id || claim.ExpiresAt <= now)
+        if (claim?.Purpose != AccountEmailClaim.Enrollment || claim.HolderId != enrollment.Id ||
+            claim.ExpiresAt <= now || claim.Address != enrollment.Address ||
+            AccountAddress.TryNormalize(enrollment.Address) is not { } address ||
+            address.Key != enrollment.AddressKey || address.Value != enrollment.Address)
             throw InvalidGrant();
         return (grant, enrollment, claim);
     }
@@ -224,7 +227,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
         var address = AccountAddress.TryNormalize(email);
         accounts.Throttle(context, "forgot-password", address?.Key, 10, 4);
         var started = clock.GetTimestamp();
-        var output = await AtomicAsync(db, async () =>
+        var output = await AtomicAsync<(AccountMessage Message, string Digest, DateTimeOffset ExpiresAt)?>(db, async () =>
         {
             var ct = context.RequestAborted;
             var installation = await accounts.InstallationAsync(ct);
@@ -235,15 +238,34 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             var access = await db.AccountAccess.FindAsync([claim.HolderId], ct);
             if (!Eligible(access, installation)) return null;
             await RevokeGrantsAsync(db, claim.HolderId, now, ct, ResetPassword);
-            var token = MakeGrant(db, installation, ResetPassword, claim.HolderId, address.Key, now.AddMinutes(30));
+            var expiresAt = now.AddMinutes(30);
+            var token = MakeGrant(db, installation, ResetPassword, claim.HolderId, address.Key, expiresAt);
             Audit(db, null, claim.HolderId, "request-password-reset", now);
             await db.SaveChangesAsync(ct);
-            return Link(claim.Address, "Reset your LinguaRead password", "reset-password", token);
+            return (Link(claim.Address, "Reset your LinguaRead password", "reset-password", token),
+                DigestOrNull(token)!, expiresAt);
         });
 
-        if (output != null) recoveryMail.Enqueue(output);
+        if (output is { } queued) recoveryMail.EnqueueReset(queued.Message, queued.Digest, queued.ExpiresAt);
         var delay = TimeSpan.FromMilliseconds(250) - clock.GetElapsedTime(started);
         if (delay > TimeSpan.Zero) await Task.Delay(delay, context.RequestAborted);
+    }
+
+    internal async Task<bool> IsResetDeliveryCurrentAsync(string digest, string recipient, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var state = await (from installation in db.AccountInstallations.AsNoTracking()
+            join grant in db.AccountGrants.AsNoTracking() on installation.Generation equals grant.Generation
+            join claim in db.AccountEmailClaims.AsNoTracking() on grant.AddressKey equals claim.AddressKey
+            join user in db.Users.AsNoTracking() on grant.TargetId equals user.Id
+            join access in db.AccountAccess.AsNoTracking() on user.Id equals access.UserId
+            where installation.Id == runtime.InstallationId && installation.Mode == AccountMode.Online &&
+                installation.Ready && grant.Digest == digest && grant.Purpose == ResetPassword &&
+                grant.ClosedAt == null && !grant.Consumed && grant.ExpiresAt > now &&
+                claim.Purpose == AccountEmailClaim.Verified && claim.HolderId == user.Id &&
+                claim.Address == recipient && user.EmailConfirmed && user.NormalizedEmail == claim.AddressKey
+            select new { Installation = installation, Access = access }).SingleOrDefaultAsync(ct);
+        return state != null && Eligible(state.Access, state.Installation);
     }
 
     internal async Task ResetPasswordAsync(HttpContext context, AccountGrantPasswordRequest request)

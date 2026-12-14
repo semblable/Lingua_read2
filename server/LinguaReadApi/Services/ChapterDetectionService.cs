@@ -47,9 +47,9 @@ namespace LinguaReadApi.Services
         private static readonly Regex PureNumericOrRomanRegex = new Regex(@"^\s*(?:[0-9]+|[IVXLCDMivxlcdm]+)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
         private static readonly Regex PageBreakDeclarationRegex = new(
-            @"(?:page-break-before\s*:\s*always|break-before\s*:\s*(?:page|always))",
+            @"(?:^|;)\s*(?:page-break-before\s*:\s*always|break-before\s*:\s*(?:page|always))\s*(?:!\s*important\s*)?(?:;|$)",
             RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
-        private static readonly Regex ClassInSelectorRegex = new(@"\.([a-zA-Z_][\w-]*)", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex ClassInSelectorRegex = new(@"\.[a-zA-Z_][\w-]*", RegexOptions.Compiled, RegexTimeout);
 
         // Plain Text Heading Detection
         public List<DetectedChapter> DetectChaptersFromTextHeadings(string content)
@@ -352,8 +352,6 @@ namespace LinguaReadApi.Services
         /// page-break-before:always, break-before:page, or break-before:always.
         /// Returns class names (without the dot) that trigger a chapter break.
         /// </summary>
-        private static readonly char[] BraceChars = ['{', '}'];
-
         public static HashSet<string> BuildPageBreakClasses(IEnumerable<string> cssTexts) =>
             BuildPageBreakClasses(cssTexts, CancellationToken.None);
 
@@ -367,49 +365,100 @@ namespace LinguaReadApi.Services
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(css)) continue;
 
+                var syntax = MaskCssLiterals(css, cancellationToken);
+                var ruleStart = 0;
                 var selectorStart = 0;
+                var selectorEnd = -1;
                 var index = 0;
-                while (index < css.Length)
+                while (index < syntax.Length)
                 {
-                    var openBrace = css.IndexOf('{', index);
-                    if (openBrace < 0) break;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var next = syntax.AsSpan(index).IndexOfAny('{', '}');
+                    if (next < 0) break;
 
-                    while (openBrace >= 0)
+                    var brace = index + next;
+                    if (syntax[brace] == '{')
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var nextBrace = css.IndexOfAny(BraceChars, openBrace + 1);
-                        if (nextBrace < 0)
+                        selectorStart = ruleStart;
+                        selectorEnd = brace;
+                    }
+                    else if (selectorEnd >= 0)
+                    {
+                        var declarations = syntax.AsSpan(selectorEnd + 1, brace - selectorEnd - 1);
+                        if (PageBreakDeclarationRegex.IsMatch(declarations))
                         {
-                            index = css.Length;
-                            break;
-                        }
-                        if (css[nextBrace] == '{')
-                        {
-                            selectorStart = openBrace + 1;
-                            openBrace = nextBrace;
-                            continue;
-                        }
-
-                        var closeBrace = nextBrace;
-                        var declaration = css.AsSpan(openBrace + 1, closeBrace - openBrace - 1);
-                        if (PageBreakDeclarationRegex.IsMatch(declaration))
-                        {
-                            var selectorPart = css.Substring(selectorStart, openBrace - selectorStart);
-                            foreach (Match classMatch in ClassInSelectorRegex.Matches(selectorPart))
+                            var selector = syntax.AsSpan(selectorStart, selectorEnd - selectorStart);
+                            foreach (var match in ClassInSelectorRegex.EnumerateMatches(selector))
                             {
-                                classes.Add(classMatch.Groups[1].Value);
+                                classes.Add(css.Substring(selectorStart + match.Index + 1, match.Length - 1));
                             }
                         }
 
-                        selectorStart = closeBrace + 1;
-                        index = closeBrace + 1;
-                        break;
+                        selectorEnd = -1;
                     }
+                    ruleStart = index = brace + 1;
                 }
             }
 
             return classes;
         }
+
+        private static string MaskCssLiterals(string css, CancellationToken cancellationToken) =>
+            string.Create(css.Length, (Css: css, Token: cancellationToken), static (syntax, state) =>
+            {
+                var quote = '\0';
+                var inComment = false;
+                var escaped = false;
+                var checkCancellationAt = 0;
+                for (var index = 0; index < syntax.Length; index++)
+                {
+                    if (index >= checkCancellationAt)
+                    {
+                        state.Token.ThrowIfCancellationRequested();
+                        checkCancellationAt = index + 4096;
+                    }
+                    var current = state.Css[index];
+                    if (inComment)
+                    {
+                        syntax[index] = ' ';
+                        if (current == '*' && index + 1 < syntax.Length && state.Css[index + 1] == '/')
+                        {
+                            syntax[++index] = ' ';
+                            inComment = false;
+                        }
+                    }
+                    else if (escaped)
+                    {
+                        syntax[index] = ' ';
+                        escaped = false;
+                    }
+                    else if (current == '\\')
+                    {
+                        syntax[index] = ' ';
+                        escaped = true;
+                    }
+                    else if (quote != '\0')
+                    {
+                        syntax[index] = ' ';
+                        if (current == quote) quote = '\0';
+                    }
+                    else if (current is '\'' or '"')
+                    {
+                        syntax[index] = ' ';
+                        quote = current;
+                    }
+                    else if (current == '/' && index + 1 < syntax.Length && state.Css[index + 1] == '*')
+                    {
+                        syntax[index] = ' ';
+                        syntax[++index] = ' ';
+                        inComment = true;
+                    }
+                    else
+                    {
+                        syntax[index] = current;
+                    }
+                }
+            });
 
         private bool IsChapterHeading(string line, out string? capturedTitle)
         {

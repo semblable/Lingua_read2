@@ -1,5 +1,6 @@
 import React, { useMemo, useEffect } from 'react';
-import { Alert, Button, Form, Modal, Spinner } from 'react-bootstrap';
+import { Alert, Button, Form, Spinner } from 'react-bootstrap';
+import { Modal } from './SessionPortals';
 
 interface LanguageEntry {
   code?: string | null;

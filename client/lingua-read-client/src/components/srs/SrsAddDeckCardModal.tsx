@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Alert, Badge, Button, Form, Modal, Pagination, Spinner, Tab, Tabs } from 'react-bootstrap';
+import { Alert, Badge, Button, Form, Pagination, Spinner, Tab, Tabs } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { WORD_STATUS_LABELS, WORD_STATUS_VARIANTS, type WordStatus } from '../../types/wordStatus';
 import {
   createSrsDeckCard,

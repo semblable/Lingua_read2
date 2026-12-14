@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Alert, Badge, Button, Card, Form, Modal, Spinner } from 'react-bootstrap';
+import { Alert, Badge, Button, Card, Form, Spinner } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { Link } from 'react-router-dom';
 import type { Language } from '../../utils/api/languages';
 import { ApiError } from '../../utils/api/client';

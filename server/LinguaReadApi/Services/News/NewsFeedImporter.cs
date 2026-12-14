@@ -101,6 +101,7 @@ namespace LinguaReadApi.Services.News
         private readonly NewsFeedLocks _locks;
         private readonly ILogger<NewsFeedImporter> _logger;
         private readonly TimeProvider _timeProvider;
+        private readonly IWebHostEnvironment? _environment;
 
         // Same shape as the EPUB import writes (BooksController), so the reader treats both alike.
         private static readonly JsonSerializerOptions StructuredContentJsonOptions = new(JsonSerializerDefaults.Web)
@@ -119,7 +120,8 @@ namespace LinguaReadApi.Services.News
             WordLinkingChannel wordLinkingChannel,
             NewsFeedLocks locks,
             ILogger<NewsFeedImporter> logger,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null,
+            IWebHostEnvironment? environment = null)
         {
             _context = context;
             _fetcher = fetcher;
@@ -127,6 +129,7 @@ namespace LinguaReadApi.Services.News
             _locks = locks;
             _logger = logger;
             _timeProvider = timeProvider ?? TimeProvider.System;
+            _environment = environment;
         }
 
         private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
@@ -641,7 +644,7 @@ namespace LinguaReadApi.Services.News
                 string? path = null;
                 try
                 {
-                    var directory = BookAssetStorage.NewsImageDirectory(text.UserId, WebRoot);
+                    var directory = BookAssetStorage.NewsImageDirectory(text.UserId, BookAssetStorage.ResolveWebRoot(WebRoot, _environment));
                     Directory.CreateDirectory(directory);
                     path = Path.Combine(directory, text.TextId + photo.Extension);
                     await File.WriteAllBytesAsync(path, photo.Bytes);
@@ -834,7 +837,7 @@ namespace LinguaReadApi.Services.News
             if (stale.Count == 0) return 0;
             _context.Texts.RemoveRange(stale);
             await _context.SaveChangesAsync(cancellationToken);
-            BookAssetStorage.DeleteNewsImages(userId, stale.Select(t => t.TextId), _logger, WebRoot);
+            BookAssetStorage.DeleteNewsImages(userId, stale.Select(t => t.TextId), _logger, WebRoot, _environment);
             _logger.LogInformation("Deleted {Count} unopened news articles older than {Days} days for user {UserId}", stale.Count, days, userId);
             return stale.Count;
         }

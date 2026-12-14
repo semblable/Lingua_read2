@@ -58,11 +58,7 @@ namespace LinguaReadApi.Controllers
 
         /// <summary>Where uploaded media lives; tests point it at a temp directory. Null is the app's wwwroot.</summary>
         internal string? WebRoot { get; init; }
-        private string EffectiveWebRoot => WebRoot ?? (!string.IsNullOrEmpty(_env?.WebRootPath)
-            ? _env.WebRootPath
-            : _env != null
-                ? Path.Combine(_env.ContentRootPath, "wwwroot")
-                : Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"));
+        private string EffectiveWebRoot => BookAssetStorage.ResolveWebRoot(WebRoot, _env);
 
         // GET: api/texts
         [HttpGet]
@@ -1489,7 +1485,7 @@ namespace LinguaReadApi.Controllers
             }
 
             // A news article's lead photo; best-effort, after the commit.
-            BookAssetStorage.DeleteNewsImages(userId, [id], _logger, EffectiveWebRoot);
+            BookAssetStorage.DeleteNewsImages(userId, [id], _logger, WebRoot, _env);
 
             return NoContent(); // Standard response for successful DELETE
         }

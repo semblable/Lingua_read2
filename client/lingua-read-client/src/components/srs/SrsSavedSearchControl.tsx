@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { Alert, Button, Form, Modal } from 'react-bootstrap';
+import { Alert, Button, Form } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { deleteSrsSavedSearch, getSrsSavedSearches, saveSrsSavedSearch, type SrsSavedDeckSearch } from '../../utils/api/srsDeckTools';
 import { savedDeckFilters, type DeckBrowserState } from '../../utils/srsDeckBrowserQuery';
 

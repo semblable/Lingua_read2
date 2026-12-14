@@ -773,9 +773,7 @@ static async Task<bool> CallerOwnsProtectedContentAsync(HttpContext context)
     try
     {
         var hostEnv = context.RequestServices.GetRequiredService<IWebHostEnvironment>();
-        var webRoot = !string.IsNullOrEmpty(hostEnv.WebRootPath)
-            ? hostEnv.WebRootPath
-            : Path.Combine(hostEnv.ContentRootPath, "wwwroot");
+        var webRoot = BookAssetStorage.ResolveWebRoot(environment: hostEnv);
         var prefixRoot = Path.GetFullPath(Path.Combine(webRoot, matchedPrefix));
         var prefixRootWithSep = EnsureTrailingSeparator(prefixRoot);
         var ownerRoot = Path.GetFullPath(Path.Combine(prefixRoot, ownerSegment));
@@ -872,12 +870,10 @@ app.Use(async (context, next) =>
 // requests the gate has checked can reach a file. Do NOT add a catch-all app.UseStaticFiles():
 // "//audiobooks/1/track_1.mp3" fails the gate's prefix test, and a wwwroot-wide file provider
 // trims the leading slashes and would serve it without authentication.
+var configuredWebRoot = BookAssetStorage.ResolveWebRoot(environment: app.Environment);
 foreach (var prefix in protectedStaticPrefixes)
 {
-    var webRoot = !string.IsNullOrEmpty(builder.Environment.WebRootPath)
-        ? builder.Environment.WebRootPath
-        : Path.Combine(builder.Environment.ContentRootPath, "wwwroot");
-    var directory = Path.Combine(webRoot, prefix.TrimStart('/'));
+    var directory = Path.Combine(configuredWebRoot, prefix.TrimStart('/'));
     Directory.CreateDirectory(directory); // PhysicalFileProvider requires the root to exist
     app.UseStaticFiles(new StaticFileOptions
     {
@@ -887,6 +883,57 @@ foreach (var prefix in protectedStaticPrefixes)
         ContentTypeProvider = UploadedContentTypes.For(prefix),
         OnPrepareResponse = UploadedContentTypes.SandboxScriptableFiles
     });
+}
+
+// Previous news importers wrote to the working directory's wwwroot even when the host
+// configured another root. Add a fallback for those raster photos after the usual media gate.
+if (!accountRuntime.IsNewMode && BookAssetStorage.PreviousNewsWebRoot(configuredWebRoot) is { } previousNewsWebRoot)
+{
+    var previousNewsAssets = Path.Combine(previousNewsWebRoot, "epub_assets");
+    if (Directory.Exists(previousNewsAssets))
+    {
+        app.UseWhen(context => TryGetPreviousNewsImageTextId(context.Request.Path, out _), branch =>
+        {
+            branch.Use(async (context, next) =>
+            {
+                // The media gate already verified the owner. Require the article to still reference
+                // this fallback file, including after a deletion whose file cleanup failed.
+                TryGetPreviousNewsImageTextId(context.Request.Path, out var textId);
+                var ownerId = Guid.Parse(context.User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+                var relativePath = context.Request.Path.Value!.TrimStart('/');
+                var db = context.RequestServices.GetRequiredService<AppDbContext>();
+                if (!await db.Texts.AsNoTracking().AnyAsync(t => t.TextId == textId && t.UserId == ownerId &&
+                    t.StructuredContent != null && t.StructuredContent.Contains(relativePath), context.RequestAborted))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                await next();
+            });
+            branch.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = new PhysicalFileProvider(previousNewsAssets),
+                RequestPath = "/epub_assets",
+                ContentTypeProvider = UploadedContentTypes.For("/epub_assets")
+            });
+        });
+    }
+}
+
+static bool TryGetPreviousNewsImageTextId(PathString path, out int textId)
+{
+    textId = 0;
+    if (!path.StartsWithSegments("/epub_assets", out var rest) || rest.Value is not { } value)
+        return false;
+
+    var parts = value.Split('/');
+    if (parts.Length != 4 || !Guid.TryParseExact(parts[1], "D", out _) || parts[2] != BookAssetStorage.NewsImageFolder)
+        return false;
+
+    return Path.GetExtension(parts[3]) is ".jpg" or ".png" or ".gif" or ".webp" or ".avif" &&
+        int.TryParse(Path.GetFileNameWithoutExtension(parts[3]), NumberStyles.None, CultureInfo.InvariantCulture, out textId) &&
+        textId > 0;
 }
 
 // Apply CORS before authentication - Redundant comment, UseCors moved up

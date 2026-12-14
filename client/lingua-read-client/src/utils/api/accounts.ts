@@ -22,14 +22,14 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
 
 let unconfirmedContext: string | null = null;
 
-export async function signOutAccount(retry = false) {
+export async function signOutAccount(retry = false): Promise<boolean> {
   let context: string | null | undefined;
   try {
     context = retry ? (unconfirmedContext ?? localStorage.getItem(lockedContext)) : accountSession()?.sessionContext;
   } catch {
     context = retry ? unconfirmedContext : accountSession()?.sessionContext;
   }
-  if (!context) return;
+  if (!context) return false;
   unconfirmedContext = context;
   try { localStorage.setItem(lockedContext, context); } catch { /* keep in-memory fallback */ }
   invalidateAccount();
@@ -45,8 +45,9 @@ export async function signOutAccount(retry = false) {
         if (localStorage.getItem(lockedContext) === context) localStorage.removeItem(lockedContext);
       } catch { /* continue logout */ }
       window.location.replace('/');
-      return;
+      return true;
     }
   } catch { /* keep lockedContext and unconfirmedContext for retry */ }
   window.dispatchEvent(new Event('linguaread:logout-unconfirmed'));
+  return false;
 }

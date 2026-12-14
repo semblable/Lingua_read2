@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { Alert, Button, Form, Modal } from 'react-bootstrap';
+import { Alert, Button, Form } from 'react-bootstrap';
+import { Modal } from './SessionPortals';
 import { parseTermsCsv, type Row } from '../utils/termsCsv';
 import { accountSession } from '../utils/accountSession';
 import { fetchApi } from '../utils/api/client';

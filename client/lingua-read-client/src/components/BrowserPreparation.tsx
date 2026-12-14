@@ -3,11 +3,33 @@ import { Alert, Button } from 'react-bootstrap';
 import { normalizeAuthUserId, useAuthStore, verifySyncSession } from '../utils/store';
 import { migrateLegacyBookmarks } from '../utils/bookmarkSync';
 import { readLegacyBrowserWork } from '../utils/legacyBrowserWork';
+import { acknowledgeAudioPosition, parseAudioPosition, pendingDownloadPositionPrefix } from '../utils/legacyAudioPositions';
 import { productionSyncHandlers } from '../utils/offline/handlers';
 import { drain } from '../utils/offline/syncQueue';
 import { pendingDownloadPositions } from '../utils/offline/downloadProgress';
-import { updateAudioLessonProgress } from '../utils/api/audiobook';
+import { getAudiobookProgress, getAudioLessonProgress, updateAudioLessonProgress } from '../utils/api/audiobook';
 import { offlineSessionRevision } from '../utils/offline/events';
+
+async function verifySavedAudioPositions(positions: Awaited<ReturnType<typeof readLegacyBrowserWork>>['positions'], owner: string) {
+  const session = offlineSessionRevision();
+  const installation = localStorage.getItem('linguaReadLegacyInstallation');
+  for (const [key, raw] of positions) {
+    if (session !== offlineSessionRevision()) return;
+    const position = parseAudioPosition(raw);
+    const match = /^audioPos:(book|lesson):(?:([^:]+):)?([1-9]\d*)$/.exec(key);
+    if (!position || !match) continue;
+    const [, kind, encodedOwner, id] = match;
+    if ((encodedOwner && encodedOwner !== encodeURIComponent(owner)) ||
+        (position.origin && (position.origin.owner !== owner ||
+          (position.origin.installation && position.origin.installation !== installation)))) continue;
+
+    const matchesServer = kind === 'book'
+      ? await getAudiobookProgress(id).then(progress => progress?.currentAudiobookPosition === position.position &&
+          progress?.currentAudiobookTrackId === position.trackId).catch(() => false)
+      : await getAudioLessonProgress(id).then(progress => progress?.currentPosition === position.position).catch(() => false);
+    if (session === offlineSessionRevision() && matchesServer) acknowledgeAudioPosition(key, raw);
+  }
+}
 
 export function BrowserPreparation() {
   const [busy, setBusy] = useState(false);
@@ -34,13 +56,17 @@ export function BrowserPreparation() {
         }
         const result = await drain(productionSyncHandlers);
         failed = result.failed > 0 || !!result.authRequired;
+        if (owner && normalizeAuthUserId(useAuthStore.getState().user?.id) === owner) {
+          await verifySavedAudioPositions(work.positions, owner);
+        }
         work = await readLegacyBrowserWork();
         if (work.malformedBookmarks) throw new Error('Invalid bookmark storage');
       }
       const { queue, bookmarkCount, positions } = work;
       const conflicts = queue.filter(op => op.conflictingWord).length;
+      const downloads = positions.filter(([key]) => key.startsWith(pendingDownloadPositionPrefix)).length;
       const counts = [queue.length + ' pending edits', conflicts + ' conflicts', bookmarkCount + ' local bookmarks',
-        positions.length + ' pending download positions'].join(', ');
+        downloads + ' pending download positions', (positions.length - downloads) + ' unconfirmed listening positions'].join(', ');
       setReport(counts + '. ' + (failed || queue.length || bookmarkCount || positions.length
         ? 'Postpone conversion. Resolve conflicts and finish syncing in this browser.'
         : 'No pending items found here. Verify recent changes on the server and check every other browser separately.'));

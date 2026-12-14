@@ -12,6 +12,10 @@ import type { ListeningActivityTracker } from '../../audio/listeningActivity';
 import type { DownloadedLesson } from '../../utils/offline/audioLessons';
 import { readOfflineAccount } from '../../utils/storage';
 import { rememberDownloadPosition } from '../../utils/offline/downloadProgress';
+import { offlineSessionRevision } from '../../utils/offline/events';
+import { newClientEventId } from '../../utils/offline/clientEventId';
+import { legacyOfflineRetired } from '../../utils/accountSession';
+import { acknowledgeAudioPosition } from '../../utils/legacyAudioPositions';
 
 export type LatestPlaybackStateSnapshot = {
   isBookMode: boolean;
@@ -258,6 +262,7 @@ export const useAudiobookProgress = ({
   }, [book?.bookId, contentKey, downloadedLesson, isBookMode, positionStorageKey, queueInitialSeek, sourceTracks, textId, setCurrentTrackIndex, setIsInitialized, setIsLoading]);
 
   const saveProgress = useCallback(async (force = false) => {
+    if (legacyOfflineRetired()) return;
     const audio = audioRef.current || latestAudioElementRef.current;
     const {
       isBookMode: isBookModeSnapshot,
@@ -284,16 +289,22 @@ export const useAudiobookProgress = ({
     const track = playlistSnapshot[currentTrackIndexSnapshot];
     if (!track) return;
 
+    const session = offlineSessionRevision();
     const timestamp = Date.now();
     const clientUpdatedAt = new Date(timestamp).toISOString();
+    let snapshot: string | undefined;
     if (positionStorageKey) {
       try {
-        localStorage.setItem(positionStorageKey, JSON.stringify({
+        const owner = downloadedLesson?.owner ?? readOfflineAccount()?.id;
+        snapshot = JSON.stringify({
           position: currentPos,
           trackId: track.trackId,
           trackIndex: currentTrackIndexSnapshot,
-          timestamp
-        }));
+          timestamp,
+          saveId: newClientEventId(),
+          ...(owner ? { origin: { owner, installation: localStorage.getItem('linguaReadLegacyInstallation') } } : {}),
+        });
+        localStorage.setItem(positionStorageKey, snapshot);
       } catch { /* quota exceeded or unavailable */ }
     }
     if (downloadedLesson && textIdSnapshot != null) {
@@ -307,20 +318,28 @@ export const useAudiobookProgress = ({
     lastServerUpdateRef.current = Date.now();
     try {
       const isPageLifecycleSave = lifecycleSaveRef.current || document.hidden;
+      let result: unknown;
       if (isBookModeSnapshot && bookId != null) {
-        await updateAudiobookProgress(bookId, {
+        result = await updateAudiobookProgress(bookId, {
           currentAudiobookTrackId: (track.trackId as number | null) ?? null,
           currentAudiobookPosition: currentPos
         }, {
           keepalive: isPageLifecycleSave
         });
       } else if (textIdSnapshot != null) {
-        await updateAudioLessonProgress(textIdSnapshot, {
+        result = await updateAudioLessonProgress(textIdSnapshot, {
           currentPosition: currentPos
         }, {
           keepalive: isPageLifecycleSave,
           ...(downloadedLesson ? { downloadOwner: downloadedLesson.owner, clientUpdatedAt } : {})
         });
+      }
+      // The API also returns 200 for a stale save it ignored. Queued and
+      // interrupted saves have no confirmation that this position is durable.
+      const message = (result as { message?: unknown } | null)?.message;
+      if (positionStorageKey && snapshot && session === offlineSessionRevision() && typeof message === 'string' &&
+          /^(Audiobook|Audio lesson) progress updated successfully(?: \(recovered from race condition\))?\.$/.test(message)) {
+        acknowledgeAudioPosition(positionStorageKey, snapshot);
       }
     } catch (e) {
       if ((lifecycleSaveRef.current || document.hidden) && isLifecycleNetworkError(e)) {

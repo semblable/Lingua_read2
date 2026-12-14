@@ -320,7 +320,7 @@ check "health-watch alerts when TLS cert is expiring"  sent "TLS certificate for
 
 # Staging's refresh stops the api on purpose; health-watch stays out of its way.
 hw_reset
-( exec 9>/tmp/refresh-from-prod.lock; flock -n 9; watch STUB_INSPECT="$API_EXITED"; watch STUB_INSPECT="$API_EXITED" )
+( exec 9>/backups/.refresh-from-prod.lock; flock -n 9; watch STUB_INSPECT="$API_EXITED"; watch STUB_INSPECT="$API_EXITED" )
 check "health-watch is silent during a staging refresh" silent
 
 if [ "$failures" -gt 0 ]; then

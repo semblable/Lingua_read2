@@ -65,6 +65,63 @@ public class SrsDeckBrowserTests
         return Assert.IsType<T>(ok.Value);
     }
 
+    [Theory]
+    [InlineData(false, 6, 2, SrsSuspendReasons.Ignored, null)]
+    [InlineData(false, 2, 6, null, SrsSuspendReasons.Ignored)]
+    [InlineData(false, 2, 6, SrsSuspendReasons.Manual, SrsSuspendReasons.Manual)]
+    [InlineData(true, 6, 2, SrsSuspendReasons.Ignored, null)]
+    [InlineData(true, 2, 6, null, SrsSuspendReasons.Ignored)]
+    [InlineData(true, 2, 6, SrsSuspendReasons.Leech, SrsSuspendReasons.Leech)]
+    public async Task RestoreAndUndoRemoval_ReconcileSuspensionAfterWordEdit(
+        bool undoRemoval, int initialStatus, int editedStatus, string? initialReason, string? restoredReason)
+    {
+        using var context = CreateContext();
+        var userId = Guid.NewGuid();
+        context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        var word = new Word { UserId = userId, LanguageId = 1, Term = "casa", Status = initialStatus };
+        var card = new SrsCardReview
+        {
+            UserId = userId, Word = word, CreatedAt = FixedNowUtc, NextReviewAt = FixedNowUtc,
+            IsSuspended = initialReason != null, SuspendReason = initialReason,
+        };
+        context.SrsCardReviews.Add(card);
+        await context.SaveChangesAsync();
+        var decks = CreateController(context, userId);
+        var words = CreateWordsController(context, userId);
+
+        var removed = Unwrap(await decks.BulkUpdateDeckCards(1, new()
+        {
+            OperationId = "remove", Action = "remove", CardIds = [card.SrsCardReviewId],
+        }));
+        Assert.Equal(1, removed.AffectedCount);
+        Assert.IsType<NoContentResult>(await words.UpdateWord(word.WordId, new UpdateWordDto { Status = editedStatus }));
+        Assert.True(card.IsRemoved);
+        Assert.Equal(initialReason, card.SuspendReason);
+        Assert.Empty(Unwrap(await decks.GetDueCards(languageId: 1)));
+
+        if (undoRemoval)
+        {
+            var undone = Unwrap(await decks.UndoBulkDeckCards(1, "remove"));
+            Assert.Equal(1, undone.UndoneCount);
+        }
+        else
+        {
+            var restored = Unwrap(await decks.BulkUpdateDeckCards(1, new()
+            {
+                OperationId = "restore", Action = "restore", CardIds = [card.SrsCardReviewId],
+            }));
+            Assert.Equal(1, restored.AffectedCount);
+        }
+
+        var info = Unwrap(await decks.GetCardInfo(card.SrsCardReviewId));
+        Assert.False(info.IsRemoved);
+        Assert.Equal(editedStatus, info.WordStatus);
+        Assert.Equal(restoredReason, info.SuspendReason);
+        Assert.Equal(restoredReason != null, info.IsSuspended);
+        var dueIds = Unwrap(await decks.GetDueCards(languageId: 1)).Select(c => c.SrsCardReviewId);
+        Assert.Equal(restoredReason == null ? [card.SrsCardReviewId] : Array.Empty<int>(), dueIds);
+    }
+
     [Fact]
     public async Task ScheduleRepair_PreservesHistoryAndBudget_AndRejectsStaleReviewsAndUndo()
     {

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Overlay, Popover, Button, Badge, Spinner } from 'react-bootstrap';
+import { Popover, Button, Badge, Spinner } from 'react-bootstrap';
+import { Overlay } from './SessionPortals';
 import { translateSelectionWithContext } from '../utils/api';
 import {
   WORD_STATUS_LABELS as STATUS_LABELS,

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Modal, Button, Form, Alert, Spinner } from 'react-bootstrap';
+import { Button, Form, Alert, Spinner } from 'react-bootstrap';
+import { Modal } from './SessionPortals';
 import { getAllLanguages, logManualActivity } from '../utils/api'; // Use named imports
 
 interface LanguageOption {

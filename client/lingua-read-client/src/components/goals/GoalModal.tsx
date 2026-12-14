@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useState, useSyncExternalStore } from 'react';
-import { Modal, Button, Form, Alert, Spinner, ButtonGroup } from 'react-bootstrap';
+import { Button, Form, Alert, Spinner, ButtonGroup } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import {
   getAllLanguages,
   createGoal,

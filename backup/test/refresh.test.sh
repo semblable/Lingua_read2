@@ -119,6 +119,12 @@ refuses() {
 }
 stage_word() { psql_db stage -c 'SELECT "Fixture" FROM "Words"'; }
 
+mkdir -p /backups
+(
+  exec 8>/backups/.refresh-from-prod.lock
+  flock -n 8
+  assert "deployment excludes refresh before any staging changes" refuses 'a deployment or another refresh is already running'
+)
 assert "missing record is rejected" refuses 'staging installation.json is missing'
 jq '.Target = "wrong-target"' /valid-record.json > /api-record.json
 assert "wrong record target is rejected" refuses 'staging installation.json does not match'

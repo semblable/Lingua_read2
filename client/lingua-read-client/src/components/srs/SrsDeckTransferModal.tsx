@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
-import { Alert, Button, Form, Modal, Table } from 'react-bootstrap';
+import { Alert, Button, Form, Table } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { saveAs } from 'file-saver';
 import {
   exportSrsDeck, importSrsDeck, previewSrsDeckImport,

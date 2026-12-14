@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
-import { Alert, Badge, Col, Modal, Row, Spinner, Table } from 'react-bootstrap';
+import { Alert, Badge, Col, Row, Spinner, Table } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { ApiError } from '../../utils/api/client';
 import { getSrsCardInfo, getSrsCardInfoByWord, type SrsCardInfo } from '../../utils/api/srs';
 import { WORD_STATUS_LABELS, WORD_STATUS_VARIANTS, type WordStatus } from '../../types/wordStatus';

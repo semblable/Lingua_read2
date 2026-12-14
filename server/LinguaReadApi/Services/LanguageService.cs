@@ -14,6 +14,7 @@ namespace LinguaReadApi.Services
     {
         private readonly AppDbContext _context;
         private readonly IMemoryCache _cache;
+        private readonly IWebHostEnvironment? _environment;
 
         // The full language list (with dictionaries and sentence-split exceptions) is read
         // on every DeepL/Gemini/OpenRouter call — i.e. on every word click in the reader —
@@ -24,10 +25,11 @@ namespace LinguaReadApi.Services
         private const string LanguagesCacheKey = "LanguageService.AllLanguages";
         private static readonly TimeSpan LanguagesCacheTtl = TimeSpan.FromMinutes(5);
 
-        public LanguageService(AppDbContext context, IMemoryCache cache)
+        public LanguageService(AppDbContext context, IMemoryCache cache, IWebHostEnvironment? environment = null)
         {
             _context = context;
             _cache = cache;
+            _environment = environment;
         }
 
         /// <summary>Where uploaded media lives; tests point it at a temp directory. Null is the app's wwwroot.</summary>
@@ -334,13 +336,13 @@ namespace LinguaReadApi.Services
                 // Best-effort, after the commit: a disk failure must not undo the reset.
                 foreach (var bookId in bookIdsToDelete)
                 {
-                    BookAssetStorage.DeleteBookAssets(userId, bookId, webRoot: WebRoot);
+                    BookAssetStorage.DeleteBookAssets(userId, bookId, webRoot: BookAssetStorage.ResolveWebRoot(WebRoot, _environment));
                 }
                 foreach (var audioPath in audioFilePathsToDelete)
                 {
-                    BookAssetStorage.DeleteAudioLessonFile(audioPath, webRoot: WebRoot);
+                    BookAssetStorage.DeleteAudioLessonFile(audioPath, webRoot: BookAssetStorage.ResolveWebRoot(WebRoot, _environment));
                 }
-                BookAssetStorage.DeleteNewsImages(userId, standaloneTextIds, webRoot: WebRoot);
+                BookAssetStorage.DeleteNewsImages(userId, standaloneTextIds, webRoot: WebRoot, environment: _environment);
 
                 return true;
             });

@@ -1,7 +1,8 @@
 import { isMultiUser } from '../utils/accountSession';
 import { StudyImage } from '../components/StudyImage';
 import React, { useState, useEffect, useCallback, useMemo, useContext, useRef } from 'react'; // Add useCallback, useMemo
-import { Container, Card, Button, Alert, Spinner, ListGroup, Badge, ProgressBar, Modal, Form, Dropdown } from 'react-bootstrap'; // Add Form
+import { Container, Card, Button, Alert, Spinner, ListGroup, Badge, ProgressBar, Form, Dropdown } from 'react-bootstrap';
+import { Modal } from '../components/SessionPortals'; // Add Form
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { LinkContainer } from 'react-router-bootstrap';
 import type { Book } from '../utils/api/books';

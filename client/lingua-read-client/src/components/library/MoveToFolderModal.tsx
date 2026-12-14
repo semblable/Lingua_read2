@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Modal, ListGroup, Button, Spinner } from 'react-bootstrap';
+import { ListGroup, Button, Spinner } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { resolveFolderColor } from './folderColors';
 import type { LibraryFolder } from '../../utils/store';
 

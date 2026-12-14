@@ -1,9 +1,9 @@
 import { readLegacyQueue } from './offline/syncQueue';
+import { readUnsyncedAudioPositions } from './legacyAudioPositions';
 
 export async function readLegacyBrowserWork() {
   const queue = await readLegacyQueue();
-  const positions = Object.keys(localStorage).filter(key => key.startsWith('audioPos:pending:'))
-    .map(key => [key, localStorage.getItem(key)] as const);
+  const positions = readUnsyncedAudioPositions();
   const imported = localStorage.getItem('linguaReadBookmarksImported') === '1';
   const bookmarks = imported ? null : localStorage.getItem('linguaReadBookmarks');
   const bookmarkAnchors = imported ? null : localStorage.getItem('linguaReadLastBookmark');

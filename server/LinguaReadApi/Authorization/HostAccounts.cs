@@ -186,6 +186,7 @@ internal static class HostAccounts
             if (!await db.UserSettings.AnyAsync(x => x.UserId == ownerId, ct))
                 db.UserSettings.Add(ManualStudySettings.Create(ownerId, now));
             installation.Mode = mode;
+            installation.EmailNormalizationVersion = AccountEmailUpgrade.CurrentVersion;
             installation.Generation = Guid.NewGuid();
             installation.ConversionCheckpoint = checkpoint;
             Audit(db, null, ownerId, "convert-legacy", now);

@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useCallback, useEffect } from 'react'; // Added useEffect
-import { Modal, Button, Spinner, Row, Col } from 'react-bootstrap';
+import { Button, Spinner, Row, Col } from 'react-bootstrap';
+import { Modal } from './SessionPortals';
 import { containModalTabKey } from '../utils/keyboard';
 
 // Parser for the <o s="N">...</o><t s="N">...</t> format

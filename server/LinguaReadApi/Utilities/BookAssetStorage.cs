@@ -21,13 +21,20 @@ namespace LinguaReadApi.Utilities
         // named by the integer book id, so no book's folder can be "news".
         public const string NewsImageFolder = "news";
 
-        // The controllers resolve wwwroot this way rather than through IWebHostEnvironment; keep
-        // the two in step so cleanup targets the same directories the upload paths wrote to.
-        // `webRoot` exists so tests can point at a temp directory without mutating the process-wide
-        // current directory, which would race the WebApplicationFactory-based tests running in
-        // parallel.
-        private static string ResolveWebRoot(string? webRoot)
-            => webRoot ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+        // The override lets controller tests use scratch storage without changing the working directory.
+        internal static string ResolveWebRoot(string? webRoot = null, IWebHostEnvironment? environment = null)
+            => webRoot ?? (!string.IsNullOrEmpty(environment?.WebRootPath)
+                ? environment.WebRootPath
+                : Path.Combine(environment?.ContentRootPath ?? Directory.GetCurrentDirectory(), "wwwroot"));
+
+        internal static string? PreviousNewsWebRoot(string webRoot)
+        {
+            var previousRoot = ResolveWebRoot();
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(webRoot)), previousRoot, comparison)
+                ? null
+                : previousRoot;
+        }
 
         /// <summary>
         /// Best-effort cleanup. Callers invoke it after the database delete has committed, so a
@@ -102,15 +109,26 @@ namespace LinguaReadApi.Utilities
         /// simply not found, so callers pass every text they deleted rather than tracking which
         /// ones were news articles: an article whose feed was removed is no longer marked as one.
         /// </summary>
-        public static void DeleteNewsImages(Guid userId, IEnumerable<int> textIds, ILogger? logger = null, string? webRoot = null)
+        public static void DeleteNewsImages(Guid userId, IEnumerable<int> textIds, ILogger? logger = null,
+            string? webRoot = null, IWebHostEnvironment? environment = null)
         {
-            var directory = NewsImageDirectory(userId, webRoot);
+            var ids = textIds.ToHashSet();
+            if (ids.Count == 0) return;
+
+            var root = ResolveWebRoot(webRoot, environment);
+            DeleteNewsImagesInDirectory(NewsImageDirectory(userId, root), ids, logger);
+            if (environment != null && PreviousNewsWebRoot(root) is { } previousRoot)
+            {
+                DeleteNewsImagesInDirectory(NewsImageDirectory(userId, previousRoot), ids, logger);
+            }
+        }
+
+        private static void DeleteNewsImagesInDirectory(string directory, HashSet<int> ids, ILogger? logger)
+        {
             List<string> files;
             try
             {
                 if (!Directory.Exists(directory)) return;
-                var ids = textIds.ToHashSet();
-                if (ids.Count == 0) return;
                 // The extension follows the downloaded image's type, so match on the name alone.
                 files = Directory.EnumerateFiles(directory)
                     .Where(file => int.TryParse(Path.GetFileNameWithoutExtension(file), NumberStyles.None, CultureInfo.InvariantCulture, out var textId)

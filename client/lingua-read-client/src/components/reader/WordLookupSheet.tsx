@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
-import { Modal } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { containModalTabKey } from '../../utils/keyboard';
 

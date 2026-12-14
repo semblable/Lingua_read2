@@ -1,7 +1,8 @@
 import storage from '../utils/storage';
 import { hasModalKeyboardOwner, isInteractiveKeyboardTarget } from '../utils/keyboard';
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
-import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, Modal } from 'react-bootstrap';
+import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar } from 'react-bootstrap';
+import { Modal } from '../components/SessionPortals';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { getAllLanguages, getSrsDeckCards, getSrsDueCards, submitSrsReview, getSrsStats, updateUserSettings, undoSrsReview, cancelQueuedSrsReview, getSrsForecast, suspendSrsCard, unsuspendSrsCard, burySrsCard, updateSrsCard, getSrsHeatmap, getSrsAnalytics, getSrsSuspendedCards } from '../utils/api';

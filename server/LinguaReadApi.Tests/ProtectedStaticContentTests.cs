@@ -10,7 +10,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
+using LinguaReadApi.Services.News;
 using Xunit;
+using static LinguaReadApi.Tests.NewsTestHarness;
 
 namespace LinguaReadApi.Tests;
 
@@ -91,6 +93,107 @@ public class ProtectedStaticContentTests : IClassFixture<WebApplicationFactory<P
         var response = await client.GetAsync(path);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task NewsPhotos_CustomWebRoot_ImportsServesAndDeletesNewAndPreviousPhotos()
+    {
+        var ownerId = Guid.NewGuid();
+        var webRoot = Path.Combine(Path.GetTempPath(), $"lingua-news-webroot-{ownerId:N}");
+        var relativeDirectory = $"epub_assets/{ownerId}/news";
+        var previousDirectory = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", relativeDirectory);
+        var newDirectory = Path.Combine(webRoot, relativeDirectory);
+        Directory.CreateDirectory(webRoot);
+        Directory.CreateDirectory(previousDirectory);
+        try
+        {
+            var imageBytes = Jpeg();
+            var now = DateTimeOffset.UtcNow;
+            const string photoUrl = "https://img.example.com/photo.jpg";
+            string ArticleWithPhoto(string title) => $"""<p><img src="{photoUrl}" width="1200" height="675"></p>""" + ArticleBody(title, 8);
+            var web = new FakeWeb();
+            web.ServeFeed(FeedUrl, Rss("Notícias",
+                new Item("Uma", "https://news.example.com/uma", now, ContentHtml: ArticleWithPhoto("Uma")),
+                new Item("Outra", "https://news.example.com/outra", now, ContentHtml: ArticleWithPhoto("Outra"))));
+            web.ServeBytes(photoUrl, imageBytes, "image/jpeg");
+
+            using var app = _factory.WithWebHostBuilder(builder =>
+            {
+                builder.UseWebRoot(webRoot);
+                builder.ConfigureServices(services => services.AddSingleton(new NewsFetcher(new HttpClient(web))));
+            });
+            using var client = app.CreateClient();
+            int currentId;
+            int previousId;
+            int folderId;
+            await using (var scope = app.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                db.Users.Add(new User { Id = ownerId, UserName = $"reader-{ownerId:N}", SecurityStamp = "news-session" });
+                var language = new Language { Name = "Portuguese", Code = "pt" };
+                db.Languages.Add(language);
+                var feed = new NewsFeed { UserId = ownerId, Language = language, Title = "Notícias", Url = FeedUrl, Enabled = true };
+                db.NewsFeeds.Add(feed);
+                await db.SaveChangesAsync();
+
+                var imported = await scope.ServiceProvider.GetRequiredService<NewsFeedImporter>()
+                    .ImportAsync(feed.NewsFeedId, CancellationToken.None);
+                Assert.Equal(2, imported.Imported);
+                var articles = await db.Texts.Where(text => text.UserId == ownerId).OrderBy(text => text.TextId).ToListAsync();
+                currentId = articles[0].TextId;
+                previousId = articles[1].TextId;
+                folderId = articles[1].FolderId!.Value;
+            }
+
+            var currentPath = Path.Combine(newDirectory, $"{currentId}.jpg");
+            var previousPath = Path.Combine(previousDirectory, $"{previousId}.jpg");
+            Assert.True(File.Exists(currentPath));
+            Assert.False(File.Exists(previousPath));
+            File.Move(Path.Combine(newDirectory, $"{previousId}.jpg"), previousPath);
+            var duplicatePath = Path.Combine(previousDirectory, $"{currentId}.jpg");
+            await File.WriteAllBytesAsync(duplicatePath, Jpeg(size: 99));
+
+            var jwt = CreateJwt(app, ownerId);
+            async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string? token = null)
+            {
+                using var request = new HttpRequestMessage(method, path);
+                if (token != null) request.Headers.Add("Cookie", $".LinguaRead.Auth={token}");
+                request.Headers.Add("X-Requested-With", "XMLHttpRequest");
+                return await client.SendAsync(request);
+            }
+
+            string PhotoPath(int textId) => $"/{relativeDirectory}/{textId}.jpg";
+            Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Get, PhotoPath(previousId))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Get, PhotoPath(previousId), CreateJwt(app))).StatusCode);
+            foreach (var id in new[] { currentId, previousId })
+            {
+                using var photo = await SendAsync(HttpMethod.Get, PhotoPath(id), jwt);
+                Assert.Equal(HttpStatusCode.OK, photo.StatusCode);
+                Assert.Equal("image/jpeg", photo.Content.Headers.ContentType?.MediaType);
+                Assert.Equal(imageBytes, await photo.Content.ReadAsByteArrayAsync());
+            }
+
+            var oldBookFile = Path.Combine(previousDirectory, "..", "123.jpg");
+            await File.WriteAllBytesAsync(oldBookFile, imageBytes);
+            var oldBookPath = $"/epub_assets/{ownerId}/123.jpg";
+            Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, oldBookPath, jwt)).StatusCode);
+
+            Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/texts/{currentId}", jwt)).StatusCode);
+            Assert.False(File.Exists(currentPath));
+            Assert.False(File.Exists(duplicatePath));
+            var folderDeletePath = $"/api/folders/delete-items?folderIds={folderId}&textIds={previousId}";
+            Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, folderDeletePath, jwt)).StatusCode);
+            Assert.False(File.Exists(previousPath));
+            // A disk-level cleanup failure must leave the deleted photo inaccessible.
+            await File.WriteAllBytesAsync(previousPath, imageBytes);
+            Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, PhotoPath(currentId), jwt)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, PhotoPath(previousId), jwt)).StatusCode);
+        }
+        finally
+        {
+            Directory.Delete(webRoot, recursive: true);
+            Directory.Delete(Path.GetDirectoryName(previousDirectory)!, recursive: true);
+        }
     }
 
     [Theory]
@@ -363,11 +466,11 @@ public class ProtectedStaticContentTests : IClassFixture<WebApplicationFactory<P
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
-    private string CreateJwt()
+    private string CreateJwt(WebApplicationFactory<Program>? application = null, Guid? userId = null)
     {
-        using var scope = _factory.Services.CreateScope();
+        using var scope = (application ?? _factory).Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var id = Guid.Parse(UserId.ToString());
+        var id = userId ?? Guid.Parse(UserId);
         var user = db.Users.Find(id);
         if (user == null)
         {
@@ -379,7 +482,7 @@ public class ProtectedStaticContentTests : IClassFixture<WebApplicationFactory<P
         var token = new JwtSecurityToken(
             issuer: JwtIssuer,
             audience: JwtAudience,
-            claims: new[] { new Claim(ClaimTypes.NameIdentifier, UserId), new Claim("security_stamp", user.SecurityStamp!) },
+            claims: new[] { new Claim(ClaimTypes.NameIdentifier, id.ToString()), new Claim("security_stamp", user.SecurityStamp!) },
             expires: DateTime.UtcNow.AddMinutes(5),
             signingCredentials: new SigningCredentials(securityKey, SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);

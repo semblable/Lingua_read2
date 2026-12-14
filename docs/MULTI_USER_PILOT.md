@@ -13,6 +13,12 @@ legacy persistence and shared-local isolation in Docker, and Deploy / staging.
 This is the baseline. The [evidence log](DEPLOYMENT_EVIDENCE.md#multi-user-pilot)
 separates that run from the working tree and the private staging drills.
 
+The [next staging baseline](https://github.com/semblable/Lingua_read2/actions/runs/49145099202)
+passed at `77d0e36b`. The external health and compression checks ran with
+certificate verification disabled on staging. They cannot establish trusted
+HTTPS. The [follow-up fixes](MULTI_USER_IMPLEMENTATION_PLAN.md#review-follow-up-after-77d0e36b)
+change the database schema. Read the upgrade notes before reusing a pilot.
+
 1. Repeat the [three isolated Docker fixtures](../client/lingua-read-client/app-smoke/README.md)
    and the [upgrade and rollback drill](../verification/README.md#previous-release-cutover).
    These passed on the candidate, including browser isolation, real queued
@@ -121,6 +127,62 @@ A recovery mail request can require a retry after a service restart. To
 pause the pilot, disable all three controls. Use host recovery if the operator
 loses access to the verified mailbox.
 
+## Upgrading an existing pilot
+
+1. Stop incoming traffic, scheduled tasks and all API writers. Record the
+   installed version and preserve a restorable checkpoint of the database,
+   media, keys, installation record and configuration. Use the same mode,
+   project and volumes with deployment intent `start`. Start one API instance.
+2. The `20261213202634_UpgradeAccountKeysAndTags` migration checks book tags
+   per owner, including databases that already applied `AddAccountModes`.
+   If two names match after whitespace trimming and lowercasing, or a name
+   becomes invalid, the migration stops and identifies the owner and tag IDs.
+   Resolve the names on the prior compatible installation and retry. Preserve
+   the original book links.
+3. Online startup checks verified addresses, active invitation reservations
+   and pending address changes before migration. Domains use punycode and
+   the part before `@` must be ASCII. A collision or unsupported address
+   stops the upgrade and identifies the affected holders without printing
+   their addresses. On the prior compatible installation, verify a supported
+   replacement, cancel and reissue affected invitations, or replace or let a
+   pending address change expire. Use host operator recovery if needed.
+   Keep distinct accounts separate and take a new checkpoint after repairs.
+4. The email change is transactional and restartable. A pending normalization
+   version of zero after schema migration means the next startup retries it.
+   Never edit the version by hand. Verify sign-in, a pending link, password
+   reset and a second restart. Staged restore also reconciles old keys, then
+   revokes the restored grants. Reissue links after a restore.
+5. To roll back across the schema change, restore the matching checkpoint
+   offline. Do not start a previous image against the upgraded database.
+   See the [deployment safeguards](#deployment-and-refresh-safeguards).
+
+## Deployment and refresh safeguards
+
+Deploy and nightly staging refresh share an exclusive file lock on the
+Compose project's `backup_data` volume. The first upgrade also acquires the
+running older sidecar's private lock. The deploy checks the durable
+`/backups/prod-refresh/cutover` marker even if the backup container has
+stopped or been removed. The guard requires Bash and Python 3 on the host.
+An active refresh, failed inspection or inaccessible volume stops deployment.
+Wait for an active refresh to finish and retry the deployment.
+
+If a cutover marker remains, keep staging offline. Preserve the entire
+`prod-refresh` directory. Compare the recorded database OIDs, media snapshot
+and installation record. Recover a matching set and verify it in isolation
+before clearing the marker. Never remove the marker to bypass a failed check.
+
+Before recreating the API, deployment requires database readiness, an
+unambiguous account schema result and a compatible target image. Check
+database connectivity and migration history if the guard fails. Roll back
+across schema boundaries only by restoring an offline checkpoint with
+matching media, keys, configuration and images. The automatic database dump
+alone is insufficient.
+
+On legacy hosts with a custom web root, include the old working directory's
+`wwwroot/epub_assets/<owner>/news/` in backups until those photos have been
+moved to the configured root or deleted.
+
+
 ## Host commands and cutover
 
 For a native installation use the published API directory with the same
@@ -161,6 +223,10 @@ the previous credentials and requires a fresh proof by email.
 2. While still in legacy mode, open Settings and check the data section on
    **each** browser. Sync work and verify the saved changes. Postpone conversion
    for conflicts or missing devices. Close all tabs and installed app windows.
+   Check unconfirmed listening positions as well as downloaded lessons.
+   An older browser can hold the only copy of a streaming position. Reopen
+   the matching book or lesson as its original owner, confirm the track and
+   position, save online and run the browser check again.
    Late browsers containing ambiguous unsynced work are blocked. Preserve their
    storage for host-assisted recovery with the original legacy installation.
    The browser verifies a separate IndexedDB copy in

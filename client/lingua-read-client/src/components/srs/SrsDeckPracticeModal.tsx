@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
-import { Alert, Button, Modal, Spinner } from 'react-bootstrap';
+import { Alert, Button, Spinner } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import type { Language } from '../../utils/api/languages';
 import type { SrsExampleSentenceDisplay } from '../../utils/api/settings';
 import { getSrsPracticeCards, type SrsPractice, type SrsPracticeRequest } from '../../utils/api/srsDeckTools';

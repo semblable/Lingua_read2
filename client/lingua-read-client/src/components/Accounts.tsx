@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
 import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
@@ -6,6 +6,7 @@ import { authStatus, AuthStatusUnavailable } from '../utils/api/auth';
 import { getAllLanguages, updateUserSettings } from '../utils/api';
 import type { Language } from '../utils/api/languages';
 import { SettingsContext } from '../contexts/SettingsContext';
+import { SessionPortalContext } from '../contexts/SessionPortalContext';
 import { useAuthStore } from '../utils/store';
 import { OperatorPanel } from './OperatorPanel';
 
@@ -36,6 +37,7 @@ export function AccountGate({ error }: { error?: string }) {
   const [problem, setProblem] = useState('');
   const [notice, setNotice] = useState('');
   const [preservedSession, setPreservedSession] = useState(false);
+  const [unconfirmedLogout, setUnconfirmedLogout] = useState(false);
   const [busy, setBusy] = useState(false);
   const change = (next: Action) => {
     setProblem('');
@@ -106,14 +108,28 @@ export function AccountGate({ error }: { error?: string }) {
     } finally { setBusy(false); }
   }
 
+  async function signOut(retry: boolean) {
+    if (busy) return;
+    setBusy(true);
+    if (!await signOutAccount(retry)) {
+      setUnconfirmedLogout(true);
+      setBusy(false);
+    }
+  }
+
+  if (unconfirmedLogout) return frame(<>
+    <h1 className="h4">Sign-out unconfirmed</h1>
+    <p role="alert">The session may still be active on the server. Reconnect and retry sign-out.</p>
+    <Button disabled={busy} onClick={() => void signOut(true)}>Retry sign-out</Button>
+  </>);
   if (error) return frame(<>
     <h1 className="h4">Unable to open LinguaRead</h1>
     <Alert variant="warning">{error}</Alert>
     <Button onClick={() => hasGrant() ? void useAuthStore.getState().checkAuth() : location.reload()}>Retry</Button>
-    {error.includes('Sign-out') && <Button variant="link" onClick={() => void signOutAccount(true)}>Retry sign-out</Button>}
+    {error.includes('Sign-out') && <Button variant="link" disabled={busy} onClick={() => void signOut(true)}>Retry sign-out</Button>}
   </>);
-  if (notice) return frame(<><p role="status">{notice}</p><a href="/">Return to LinguaRead</a>
-    {preservedSession && <Button variant="link" onClick={() => void signOutAccount()}>Sign out to switch accounts</Button>}
+  if (notice) return frame(<><p role="status">{notice}</p>{!busy && <a href="/">Return to LinguaRead</a>}
+    {preservedSession && <Button variant="link" disabled={busy} onClick={() => void signOut(false)}>Sign out to switch accounts</Button>}
   </>);
   const needsEmail = ['login','forgot-password','bootstrap'].includes(action);
   const newPassword = ['create','verify','reset-password'].includes(action);
@@ -182,21 +198,22 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [checking, setChecking] = useState(() => typeof document !== 'undefined' && document.hidden);
   const [offlineCheck, setOfflineCheck] = useState(false);
   const [retryingOffline, setRetryingOffline] = useState(false);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const blockInputRef = useRef(checking);
-
-  useLayoutEffect(() => {
-    if (contentRef.current) contentRef.current.hidden = checking || offlineCheck;
-  }, [checking, offlineCheck]);
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  const retryPanel = useRef<HTMLDivElement>(null);
+  const blocked = checking || offlineCheck;
 
   useEffect(() => {
-    blockInputRef.current = checking && !offlineCheck && !locked;
-  }, [checking, offlineCheck, locked]);
-
-  useEffect(() => {
+    if (!content) return;
     let alive = true;
+    let retired = false;
     let request = 0;
     let timeout = 0;
+    const blockContent = (block: boolean) => {
+      // Apply before React commits, including on pagehide before a history snapshot.
+      content.hidden = block;
+      content.inert = block;
+      setChecking(block);
+    };
     const deadlineExpired = () => {
       const session = accountSession();
       if (!session) return true;
@@ -205,33 +222,39 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         .filter(Number.isFinite);
       return deadlines.some(d => d <= Date.now());
     };
-    const lock = () => { setLocked(true); };
-    const logoutUnconfirmed = () => { blockInputRef.current = false; setUnconfirmedLogout(true); setLocked(true); };
+    const hide = () => {
+      ++request;
+      blockContent(true);
+    };
+    const lock = () => {
+      retired = true;
+      hide();
+      clearTimeout(timeout);
+      setLocked(true);
+    };
+    const logoutUnconfirmed = () => { setUnconfirmedLogout(true); lock(); };
     const unavailable = () => {
-      blockInputRef.current = false;
-      setChecking(true);
+      hide();
       setOfflineCheck(true);
       setRetryingOffline(false);
     };
     const recheck = async () => {
-      const current = ++request;
-      if (document.hidden) {
-        if (contentRef.current) contentRef.current.hidden = true;
-        setChecking(true);
-        return;
-      }
+      if (retired) return;
+      hide();
+      const current = request;
+      if (document.hidden) return;
       try {
         const result = await authStatus();
         if (!alive || request !== current) return;
-        if (!result.account?.isAuthenticated || result.account.sessionContext !== accountSession()?.sessionContext)
+        const session = accountSession();
+        if (!result.account?.isAuthenticated || result.account.sessionContext !== session?.sessionContext ||
+            result.account.userId !== session?.userId || result.account.accountMode !== session?.accountMode)
           return invalidateAccount();
         bindAccount(result.account);
         schedule(result.account);
-        blockInputRef.current = false;
-        if (contentRef.current) contentRef.current.hidden = false;
         setOfflineCheck(false);
         setRetryingOffline(false);
-        setChecking(false);
+        blockContent(false);
       } catch (error) {
         if (!alive || request !== current) return;
         if (error instanceof AuthStatusUnavailable && !deadlineExpired()) {
@@ -246,60 +269,30 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       const earliestDeadline = deadlines.length > 0 ? Math.min(...deadlines) : Infinity;
       const targetAt = Math.min(earliestDeadline, Date.now() + 300000);
       clearTimeout(timeout);
-      timeout = window.setTimeout(() => {
-        if (deadlineExpired()) {
-          if (contentRef.current) contentRef.current.hidden = true;
-          setChecking(true);
-        }
-        void recheck();
-      }, Math.max(1000, targetAt - Date.now()));
+      const delay = targetAt - Date.now();
+      timeout = window.setTimeout(() => void recheck(), delay > 0 ? delay : 1000);
     }
-    const hide = () => {
-      ++request;
-      blockInputRef.current = true;
-      if (contentRef.current) contentRef.current.hidden = true;
-      setChecking(true);
-    };
-    const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted) hide();
-      if (!document.hidden) void recheck();
-    };
     const onVisibilityChange = () => {
       if (document.hidden) hide();
-      else {
-        hide();
-        void recheck();
-      }
-    };
-    const onOffline = () => { ++request; unavailable(); };
-    const silentWake = () => {
-      if (document.hidden) return;
-      if (deadlineExpired()) hide();
-      void recheck();
+      else void recheck();
     };
     const manualRecheck = () => { void recheck(); };
     const storage = (e: StorageEvent) => {
       if (e.key === sessionEvent || e.key === lockedContext) invalidateAccount();
-      if (e.key === credentialsChanged) {
-        hide();
-        if (!document.hidden) void recheck();
-      }
+      if (e.key === credentialsChanged) void recheck();
     };
     const stopChannel = subscribeAccountEvents(type => {
       if (type === 'session-changed') invalidateAccount();
-      else if (type === 'credentials-changed') {
-        hide();
-        if (!document.hidden) void recheck();
-      }
+      else if (type === 'credentials-changed') void recheck();
     });
     const blockInteraction = (event: Event) => {
-      if (blockInputRef.current) {
+      if (content.isConnected && content.hidden && (!(event.target instanceof Node) || !retryPanel.current?.contains(event.target))) {
         event.stopImmediatePropagation();
       }
     };
     const events = { 'linguaread:locked': lock, 'linguaread:logout-unconfirmed': logoutUnconfirmed,
-      'linguaread:recheck': manualRecheck, 'linguaread:unavailable': onOffline, storage,
-      pagehide: hide, pageshow: onPageShow, focus: silentWake, online: silentWake, offline: onOffline,
+      'linguaread:recheck': manualRecheck, 'linguaread:unavailable': unavailable, storage,
+      pagehide: hide, pageshow: manualRecheck, focus: manualRecheck, online: manualRecheck, offline: unavailable,
       pointerdown: noteActivity, keydown: noteActivity };
     window.addEventListener('keydown', blockInteraction, true);
     window.addEventListener('pointerdown', blockInteraction, true);
@@ -316,7 +309,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       for (const [name, handler] of Object.entries(events)) window.removeEventListener(name, handler as EventListener);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [content]);
   if (locked) return frame(<>
     <h1 className="h4">{unconfirmedLogout ? 'Sign-out unconfirmed' : 'Study session closed'}</h1>
     <p>{unconfirmedLogout
@@ -327,15 +320,19 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       : <a className="btn btn-primary" href="/">Continue</a>}
   </>);
   return <>
-    {offlineCheck && frame(<>
+    {offlineCheck && <div ref={retryPanel} onKeyDown={event => event.stopPropagation()}>{frame(<>
       <h1 className="h4">Unable to verify session</h1>
       <p>Reconnect to the server and try again.</p>
       <Button disabled={retryingOffline} onClick={() => {
         setRetryingOffline(true);
         window.dispatchEvent(new Event('linguaread:recheck'));
       }}>{retryingOffline ? 'Checking…' : 'Retry'}</Button>
-    </>)}
-    <div ref={contentRef} hidden={checking || offlineCheck}>{children}</div>
+    </>)}</div>}
+    <div ref={setContent} hidden={blocked} inert={blocked}>
+      {content && <SessionPortalContext.Provider value={{ container: content, blocked }}>
+        {children}
+      </SessionPortalContext.Provider>}
+    </div>
   </>;
 }
 

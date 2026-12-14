@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Modal, Button, Alert, Spinner, Badge, Form, ButtonGroup } from 'react-bootstrap';
+import { Button, Alert, Spinner, Badge, Form, ButtonGroup } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { Link } from 'react-router-dom';
 import { getNewsFeedEntries, importNewsFeedEntries } from '../../utils/api';
 import type { NewsEntryOutcome, NewsFeedEntry, NewsFeedFetchResult } from '../../utils/api';

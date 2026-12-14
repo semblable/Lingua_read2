@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Modal, Form, Button, Alert } from 'react-bootstrap';
+import { Form, Button, Alert } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { FOLDER_COLORS } from './folderColors';
 
 interface CreateFolderModalProps {

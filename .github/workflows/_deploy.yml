@@ -148,32 +148,66 @@ jobs:
             # no long-lived registry credential on the host.
             echo "$GHCR_TOKEN" | $DOCKER login ghcr.io -u "$GHCR_ACTOR" --password-stdin
 
-            # Staging's nightly refresh-from-prod runs inside the backup container, which this deploy
-            # recreates below. Never interrupt a running refresh or deploy over an unresolved
-            # cutover marker (/backups/prod-refresh/cutover).
-            if [ -n "$(dc --profile backup ps -q backup 2>/dev/null || true)" ]; then
-              if dc --profile backup exec -T backup test -f /backups/prod-refresh/cutover 2>/dev/null; then
-                echo "::error::Unresolved staging refresh cutover marker (/backups/prod-refresh/cutover); recover staging before deploying."
-                exit 1
-              fi
-              for i in $(seq 1 45); do
-                if ! dc --profile backup exec -T backup pgrep -f refresh-from-prod.sh >/dev/null 2>&1; then
-                  break
-                fi
-                if [ "$i" = 1 ]; then
-                  echo "Waiting for the running staging refresh to finish (up to 7.5 min)..."
-                fi
-                if [ "$i" = 45 ]; then
-                  echo "::error::The staging refresh is still running; refusing to interrupt cutover/rollback. Re-run deploy once refresh completes."
+            # BEGIN refresh guard
+            # A running sidecar can also hold the old /tmp lock during the first upgrade.
+            # Without one, mount the same named volume in an isolated helper. Never infer
+            # an empty volume from a failed lookup or a missing container.
+            backup_id=$(dc --profile backup ps -q backup)
+            all_backup_ids=$(dc --profile backup ps -aq backup)
+            backup_config=$(dc --profile backup config --format json | python3 -c '
+            import json, sys
+            c = json.load(sys.stdin)
+            print(c["volumes"]["backup_data"]["name"], c["services"]["backup"]["image"])
+            ')
+            read -r backup_volume backup_image <<< "$backup_config"
+            [[ "$backup_volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && -n "$backup_image" ]] || exit 1
+            volumes=$($DOCKER volume ls --format '{{.Name}}')
+            if grep -Fxq "$backup_volume" <<< "$volumes"; then
+              # The guard lives through the DB, API and nginx switch. EOF releases both
+              # flocks, including on an SSH disconnect. No Docker socket in the helper.
+              guard_script='
+                set -eu
+                exec 8>/tmp/refresh-from-prod.lock
+                flock -n 8 || exit 1
+                exec 9>/backups/.refresh-from-prod.lock
+                flock -n 9 || exit 1
+                if [ -e /backups/prod-refresh/cutover ]; then
+                  echo "Unresolved staging refresh cutover. Recover staging before deploying." >&2
                   exit 1
                 fi
-                sleep 10
-              done
-              if dc --profile backup exec -T backup test -f /backups/prod-refresh/cutover 2>/dev/null; then
-                echo "::error::Unresolved staging refresh cutover marker (/backups/prod-refresh/cutover); recover staging before deploying."
+                echo locked
+                cat >/dev/null
+              '
+              generation=shared
+              if [ -n "$backup_id" ]; then
+                mounted=$($DOCKER inspect --format '{{range .Mounts}}{{if eq .Destination "/backups"}}{{.Name}}{{end}}{{end}}' "$backup_id")
+                [ "$mounted" = "$backup_volume" ] || { echo "::error::Unexpected backup volume"; exit 1; }
+                # Only the previous generation requires a lock in its private /tmp.
+                generation=$($DOCKER exec "$backup_id" sh -ec 'if grep -qF /backups/.refresh-from-prod.lock /refresh-from-prod.sh; then echo shared; else test "$?" = 1; echo legacy; fi')
+              fi
+              if [ "$generation" = legacy ]; then
+                guard_command=(exec -i "$backup_id" sh)
+              else
+                guard_command=(run --rm -i --network none --mount "type=volume,src=$backup_volume,dst=/backups" --entrypoint sh "$backup_image")
+              fi
+              coproc REFRESH_GUARD { $DOCKER "${guard_command[@]}" -ec "$guard_script"; }
+              guard_pid=$REFRESH_GUARD_PID
+              guard_input=${REFRESH_GUARD[1]}
+              if ! read -r -t 90 state <&"${REFRESH_GUARD[0]}" || [ "$state" != locked ]; then
+                echo "::error::Refresh active, unresolved cutover or backup volume unavailable. Check staging before retrying."
                 exit 1
               fi
+            elif [ -n "$backup_id$all_backup_ids" ]; then
+              echo "::error::Backup container exists without its configured volume."
+              exit 1
             fi
+            require_refresh_guard() {
+              if [ -n "${guard_pid:-}" ] && ! kill -0 "$guard_pid" 2>/dev/null; then
+                echo "::error::Lost staging refresh lock during deploy."
+                exit 1
+              fi
+            }
+            # END refresh guard
 
             # Safety snapshot before rolling the stack (protects against bad migrations
             # and the Postgres minor-version pull below). Keeps the last 3 dumps.
@@ -221,20 +255,43 @@ jobs:
 
             # Pull db too so postgres:18 minor releases are applied (guarded by the dump above).
             dc pull db api nginx
+            require_refresh_guard
             dc up -d db
-            # Refuse to start a pre-multi-user API image against a database that already has AccountInstallations.
-            for i in $(seq 1 15); do
+            # BEGIN account schema guard
+            # Only a successful query returning f establishes a pre-account schema.
+            db_ready=""
+            for i in $(seq 1 60); do
               if dc exec -T db sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; then
+                db_ready=yes
                 break
               fi
               sleep 1
             done
-            if [ "$(dc exec -T db sh -c 'psql -X -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT to_regclass('\''public.\"AccountInstallations\"'\'') IS NOT NULL"' 2>/dev/null || echo f)" = "t" ]; then
-              if ! dc run --rm --no-deps --entrypoint sh api -c 'grep -qaF "20261212202735_AddAccountModes" /app/LinguaReadApi.dll'; then
-                echo "::error::Target API image predates multi-user AccountInstallations schema; rolling back across account-mode boundaries requires an offline checkpoint restore."
-                exit 1
-              fi
+            if [ "$db_ready" != yes ]; then
+              echo "::error::Database readiness timed out. API recreation refused."
+              exit 1
             fi
+            if ! marker=$(dc exec -T db sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT to_regclass('\''public.\"AccountInstallations\"'\'') IS NOT NULL"'); then
+              echo "::error::Could not determine account schema. API recreation refused."
+              exit 1
+            fi
+            case "$marker" in
+              t)
+                upgraded=$(dc exec -T db sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT EXISTS (SELECT 1 FROM public.\"__EFMigrationsHistory\" WHERE \"MigrationId\" = '\''20261213202634_UpgradeAccountKeysAndTags'\'')"')
+                case "$upgraded" in
+                  t) required_schema=20261213202634_UpgradeAccountKeysAndTags ;;
+                  f) required_schema=20261212202735_AddAccountModes ;;
+                  *) echo "::error::Could not verify account upgrade history."; exit 1 ;;
+                esac
+                if ! dc run --rm --no-deps --entrypoint sh api -c 'grep -qaF "$1" /app/LinguaReadApi.dll' sh "$required_schema"; then
+                  echo "::error::Target API image predates the account schema or could not be verified. An older image requires an offline checkpoint restore."
+                  exit 1
+                fi ;;
+              f) ;;
+              *) echo "::error::Unexpected account schema result. API recreation refused."; exit 1 ;;
+            esac
+            # END account schema guard
+            require_refresh_guard
             dc up -d --force-recreate api
             api_container_id=$(dc ps -q api)
             if [ -z "$api_container_id" ]; then
@@ -265,6 +322,7 @@ jobs:
             fi
 
             # nginx may exit once on first TLS init; give it up to 15 s to stabilize.
+            require_refresh_guard
             dc up -d --force-recreate nginx || true
             nginx_ok=""
             for i in $(seq 1 15); do
@@ -286,6 +344,7 @@ jobs:
             # Uses --profile backup so the service is invisible to normal dc up/pull/ps commands.
             if [ -f "secrets/rclone.conf" ]; then
               dc --profile backup pull backup
+              require_refresh_guard
               dc --profile backup up -d --force-recreate backup
               # The sidecar reads container state, events and logs through the host's /var/run
               # (bind-mounted non-recursively, see docker-compose.yml). Prove it reaches dockerd and
@@ -317,6 +376,17 @@ jobs:
               echo "Backup sidecar reaches dockerd $($DOCKER version --format '{{.Server.Version}}') via a non-recursive /var/run bind"
             else
               echo "Skipping backup service: secrets/rclone.conf not found (run setup.sh to enable)"
+            fi
+
+            # The first upgrade stops the old lock holder when replacing it.
+            # Subsequent deployments use a helper independent of the sidecar.
+            if [ -n "${guard_pid:-}" ]; then
+              exec {guard_input}>&-
+              if [ "$generation" = legacy ] && [ -f "secrets/rclone.conf" ]; then
+                wait "$guard_pid" || true
+              else
+                wait "$guard_pid"
+              fi
             fi
 
             # Monitoring dashboard (Beszel + Dozzle on 127.0.0.1) where the environment sets

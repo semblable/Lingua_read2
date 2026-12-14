@@ -1,5 +1,6 @@
 import React from 'react';
-import { Overlay, Popover, Button, Badge } from 'react-bootstrap';
+import { Popover, Button, Badge } from 'react-bootstrap';
+import { Overlay } from './SessionPortals';
 import {
   WORD_STATUS_LABELS as STATUS_LABELS,
   WORD_STATUS_VARIANTS as STATUS_VARIANTS,

@@ -60,8 +60,9 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 export PGHOST=db PGPORT=5432 PGUSER="${POSTGRES_USER:?}" PGPASSWORD="${POSTGRES_PASSWORD:?}"
 export PGOPTIONS="-c client_min_messages=warning"   # no NOTICEs for DROP ... IF EXISTS
 
-exec 9>/tmp/refresh-from-prod.lock
-flock -n 9 || die "another refresh is already running"
+mkdir -p /backups
+exec 9>/backups/.refresh-from-prod.lock
+flock -n 9 || die "a deployment or another refresh is already running"
 
 API=""
 STAGING_MARKER_PENDING=0

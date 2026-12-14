@@ -1,6 +1,7 @@
 import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } from '../utils/accountSession';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useContext, useId } from 'react';
-import { Container, Card, Spinner, Alert, Button, Modal, Row, Col, Badge, ProgressBar, OverlayTrigger, Tooltip } from 'react-bootstrap';
+import { Container, Card, Spinner, Alert, Button, Row, Col, Badge, ProgressBar, Tooltip } from 'react-bootstrap';
+import { Modal, OverlayTrigger } from '../components/SessionPortals';
 import { useParams, useNavigate } from 'react-router-dom';
 import type { ListImperativeAPI } from 'react-window';
 import {

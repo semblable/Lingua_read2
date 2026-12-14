@@ -11,6 +11,7 @@ if [ -z "$image" ]; then
   docker build -q -t "$image" "$here/.." > /dev/null
 fi
 docker run --rm -i --entrypoint bash "$image" -s < "$here/backup.test.sh"
+python3 "$here/../../verification/deploy_guards.py" "$image"
 
 fixture="lingua-backup-test-$$-${RANDOM}"
 docker network create --internal "$fixture" > /dev/null

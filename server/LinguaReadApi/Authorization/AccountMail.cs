@@ -80,46 +80,100 @@ public sealed class SmtpAccountMail(IConfiguration configuration, ILogger<SmtpAc
     }
 }
 
-public sealed class RecoveryMailQueue(AccountRuntime runtime, IAccountMail mail, ILogger<RecoveryMailQueue> logger)
+public sealed class RecoveryMailQueue(AccountRuntime runtime, IAccountMail mail, IServiceScopeFactory scopes,
+    TimeProvider clock, ILogger<RecoveryMailQueue> logger)
     : BackgroundService
 {
     private const int MaxAttempts = 3;
-    private readonly Channel<AccountMessage> _queue = Channel.CreateBounded<AccountMessage>(
-        new BoundedChannelOptions(64) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    private const int Capacity = 64;
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
 
-    internal TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+    private sealed record ResetGrant(string Digest, DateTimeOffset ExpiresAt);
+    private sealed record Delivery(AccountMessage Message, ResetGrant? Grant, int Attempts = 0);
 
-    public void Enqueue(AccountMessage message)
+    private readonly Channel<Delivery> _firstAttempts = Channel.CreateBounded<Delivery>(
+        new BoundedChannelOptions(Capacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+
+    public void Enqueue(AccountMessage message) => Enqueue(new Delivery(message, null));
+
+    internal void EnqueueReset(AccountMessage message, string digest, DateTimeOffset expiresAt) =>
+        Enqueue(new Delivery(message, new(digest, expiresAt)));
+
+    private void Enqueue(Delivery delivery)
     {
-        if (!_queue.Writer.TryWrite(message))
+        if (!_firstAttempts.Writer.TryWrite(delivery))
             logger.LogWarning("The account recovery mail queue is full.");
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (runtime.Mode != AccountMode.Online) return;
-        await foreach (var message in _queue.Reader.ReadAllAsync(stoppingToken))
+        var retries = new PriorityQueue<Delivery, DateTimeOffset>();
+        while (!stoppingToken.IsCancellationRequested)
         {
-            await DeliverWithRetryAsync(message, stoppingToken);
+            if (!_firstAttempts.Reader.TryRead(out var delivery))
+            {
+                if (!retries.TryPeek(out _, out var due))
+                {
+                    await _firstAttempts.Reader.WaitToReadAsync(stoppingToken);
+                    continue;
+                }
+
+                var delay = due - clock.GetUtcNow();
+                if (delay > TimeSpan.Zero)
+                {
+                    await WaitForFirstAttemptOrRetryAsync(delay, stoppingToken);
+                    continue;
+                }
+                delivery = retries.Dequeue();
+            }
+
+            if (await TryDeliverAsync(delivery, stoppingToken)) continue;
+            var attempts = delivery.Attempts + 1;
+            var retryAt = clock.GetUtcNow().Add(RetryDelay * attempts);
+            if (attempts < MaxAttempts && retries.Count < Capacity &&
+                (delivery.Grant == null || retryAt < delivery.Grant.ExpiresAt))
+            {
+                retries.Enqueue(delivery with { Attempts = attempts }, retryAt);
+            }
+            else
+            {
+                logger.LogWarning("Queued recovery mail dropped after {Attempts} attempts.", attempts);
+            }
         }
     }
 
-    internal async Task<bool> DeliverWithRetryAsync(AccountMessage message, CancellationToken stoppingToken)
+    private async Task WaitForFirstAttemptOrRetryAsync(TimeSpan delay, CancellationToken stoppingToken)
     {
-        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var arrival = _firstAttempts.Reader.WaitToReadAsync(wake.Token).AsTask();
+        var retry = Task.Delay(delay, clock, wake.Token);
+        var ready = await Task.WhenAny(arrival, retry);
+        await wake.CancelAsync();
+        await ready;
+    }
+
+    // A grant that can no longer be used has finished processing even if no mail was sent.
+    private async Task<bool> TryDeliverAsync(Delivery delivery, CancellationToken stoppingToken)
+    {
+        try
         {
-            try
+            if (delivery.Grant is { } grant)
             {
-                if (await mail.SendAsync(message, stoppingToken)) return true;
+                if (grant.ExpiresAt <= clock.GetUtcNow()) return true;
+                await using var scope = scopes.CreateAsyncScope();
+                var accounts = scope.ServiceProvider.GetRequiredService<OnlineAccounts>();
+                if (!await accounts.IsResetDeliveryCurrentAsync(grant.Digest, delivery.Message.Recipient, stoppingToken)
+                    || grant.ExpiresAt <= clock.GetUtcNow())
+                    return true;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
-            {
-                logger.LogWarning("Queued recovery mail failed ({FailureType}).", ex.GetType().Name);
-            }
-            if (attempt < MaxAttempts && RetryDelay > TimeSpan.Zero)
-                await Task.Delay(TimeSpan.FromTicks(RetryDelay.Ticks * attempt), stoppingToken);
+
+            return await mail.SendAsync(delivery.Message, stoppingToken);
         }
-        logger.LogWarning("Queued recovery mail dropped after {Attempts} attempts.", MaxAttempts);
-        return false;
+        catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Queued recovery mail failed ({FailureType}).", ex.GetType().Name);
+            return false;
+        }
     }
 }

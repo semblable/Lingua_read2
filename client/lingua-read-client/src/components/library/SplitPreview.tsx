@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Modal, Button, Form, Alert, Badge, ProgressBar } from 'react-bootstrap';
+import { Button, Form, Alert, Badge, ProgressBar } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import type { SplitPreview as SplitPreviewType, ChapterPreview } from '../../utils/api/books';
 import './SplitPreview.css';
 

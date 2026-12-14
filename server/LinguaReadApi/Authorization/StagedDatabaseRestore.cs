@@ -60,6 +60,10 @@ internal static class StagedDatabaseRestore
                 if (expectedMode == AccountMode.Legacy && !inspected.Users.SequenceEqual([LocalMode.OwnerId]))
                     throw new InvalidOperationException("The archive does not contain the expected legacy owner.");
                 InstallationStartup.CheckSchema(stage, inspected, migrations);
+                var now = DateTimeOffset.UtcNow;
+                var emailUpgradePending = inspected.Marker is { } marked && AccountEmailUpgrade.IsRequired(marked);
+                if (emailUpgradePending)
+                    await AccountEmailUpgrade.PreflightAsync(stage, inspected.Marker!, now, ct);
                 stage.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
                 await stage.Database.MigrateAsync(ct);
                 var installed = await stage.AccountInstallations.SingleOrDefaultAsync(ct);
@@ -67,13 +71,18 @@ internal static class StagedDatabaseRestore
                 {
                     installed = new AccountInstallation
                     {
-                        Id = expectedId, Mode = expectedMode, Generation = Guid.NewGuid(), Ready = true
+                        Id = expectedId, Mode = expectedMode, Generation = Guid.NewGuid(), Ready = true,
+                        EmailNormalizationVersion = AccountEmailUpgrade.CurrentVersion
                     };
                     stage.AccountInstallations.Add(installed);
                     await stage.SaveChangesAsync(ct);
                 }
+                if (emailUpgradePending)
+                {
+                    await AccountEmailUpgrade.ApplyAsync(stage, installed.Id, now, ct);
+                    installed = await stage.AccountInstallations.SingleAsync(ct);
+                }
                 await InstallationStartup.VerifyReadyAsync(stage, installed, ct);
-                var now = DateTimeOffset.UtcNow;
                 installed.Generation = recoveryGeneration ?? Guid.NewGuid();
                 installed.IssuanceEnabled = false;
                 installed.RedemptionEnabled = false;

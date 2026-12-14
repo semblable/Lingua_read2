@@ -91,6 +91,53 @@ test('two profiles study independently and a stale tab cannot act after switchin
   await expect(page.getByLabel('Reader text size')).toBeHidden();
   await context.setOffline(false);
   await expect(page.getByLabel('Reader text size')).toHaveValue('26');
+
+  const folderResponse = await context.request.post('/api/folders', {
+    headers: { ...protocol, 'X-LinguaRead-Context': status.sessionContext, 'X-Requested-With': 'XMLHttpRequest' },
+    data: { name: 'Private folder A' },
+  });
+  expect(folderResponse.ok()).toBe(true);
+  const { folderId } = await folderResponse.json();
+  await page.goto(`/library/${folderId}`);
+  await page.getByRole('button', { name: 'Edit Folder' }).click();
+  const dialog = page.getByRole('dialog');
+  const draft = page.locator('.modal input[type=text]');
+  await expect(draft).toHaveValue('Private folder A');
+  await draft.fill('Private draft A');
+
+  let unavailable = true;
+  await page.route('**/api/auth/status', route => unavailable ? route.fulfill({ status: 503 }) : route.continue());
+  await context.setOffline(true);
+  await expect(page.getByRole('heading', { name: 'Unable to verify session' })).toBeVisible();
+  await expect(dialog).toBeHidden();
+  await expect(draft).toBeHidden();
+  await draft.evaluate((input: HTMLInputElement) => input.focus());
+  await expect(draft).not.toBeFocused();
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await expect(retry).toBeFocused();
+
+  const onlineCheck = page.waitForResponse(response => response.url().endsWith('/api/auth/status') && response.status() === 503);
+  await context.setOffline(false);
+  await onlineCheck;
+  unavailable = false;
+  await retry.press('Enter');
+  await expect(dialog).toBeVisible();
+  await expect(draft).toHaveValue('Private draft A');
+
+  // Simulate a background return while a status request waits on the server.
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await expect(draft).toHaveValue('Private draft A');
+  await expect(dialog).toBeVisible();
+
+  await page.route('**/api/auth/status', route => route.fulfill({
+    json: { accountMode: 'shared-local', isAuthenticated: false },
+  }));
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await expect(page.getByRole('heading', { name: 'Study session closed' })).toBeVisible();
+  await expect(draft).toHaveCount(0);
 });
 
 test('a returning legacy browser retires its worker and preserves pending edits for recovery', async ({ page, context, browser, baseURL }) => {

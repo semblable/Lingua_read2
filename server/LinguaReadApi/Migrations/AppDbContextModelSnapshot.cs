@@ -17,7 +17,7 @@ namespace LinguaReadApi.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "unaccent");
@@ -267,6 +267,9 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<string>("ConversionCheckpoint")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<int>("EmailNormalizationVersion")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("Generation")
                         .HasColumnType("uuid");

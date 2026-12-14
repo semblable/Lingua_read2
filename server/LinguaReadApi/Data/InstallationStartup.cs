@@ -21,6 +21,7 @@ internal static class InstallationStartup
     private const string HistoryTable = "__EFMigrationsHistory";
     private const string MarkerTable = "AccountInstallations";
     private const string LegacyBaseline = "20261212095315_AddSrsCardRemoval";
+    private const string AccountModesBaseline = "20261212202735_AddAccountModes";
     // Migrations applied to deployed databases before their feature was reverted in source.
     // Ignored only when their immediate predecessor is present, leaving __EFMigrationsHistory untouched.
     private static readonly KeyValuePair<string, string>[] RetiredMigrations =
@@ -147,9 +148,16 @@ internal static class InstallationStartup
             if (decision.Mode == AccountMode.Legacy && observed.Marker == null &&
                 observed.Tables.Contains("Tags") && observed.Users.SequenceEqual([LocalMode.OwnerId]))
                 await CheckLegacyTagsAsync(sql, cancellationToken);
-            if (observed.Marker is { Ready: true } ready &&
-                observed.History.Count > 0 && observed.History[^1] == knownHistory[^1])
-                await VerifyReadyAsync(db, ready, cancellationToken);
+            var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+            var emailUpgradePending = false;
+            if (observed.Marker is { Ready: true } ready)
+            {
+                emailUpgradePending = AccountEmailUpgrade.IsRequired(ready);
+                if (emailUpgradePending)
+                    await AccountEmailUpgrade.PreflightAsync(db, ready, clock.GetUtcNow(), cancellationToken);
+                else if (observed.History.Count > 0 && observed.History[^1] == knownHistory[^1])
+                    await VerifyReadyAsync(db, ready, cancellationToken);
+            }
 
             var key = ResolveSigningKey(configuration, host, decision.Mode);
             runtime.Configure(decision.Mode, configuration, decision.Id, key);
@@ -178,6 +186,7 @@ internal static class InstallationStartup
                 }
                 DbInitializer.Initialize(services, seedOwner: !runtime.IsNewMode);
                 await VerifyAndBackfillAsync(db, marker, cancellationToken);
+                marker.EmailNormalizationVersion = AccountEmailUpgrade.CurrentVersion;
                 marker.Ready = true;
                 await db.SaveChangesAsync(cancellationToken);
             }
@@ -187,7 +196,9 @@ internal static class InstallationStartup
                 // existing single-owner install.
                 DbInitializer.Initialize(services);
             }
-            if (observed.Marker is { Ready: true } upgradedReady &&
+            if (emailUpgradePending)
+                await AccountEmailUpgrade.ApplyAsync(db, decision.Id, clock.GetUtcNow(), cancellationToken);
+            else if (observed.Marker is { Ready: true } upgradedReady &&
                 (observed.History.Count == 0 || observed.History[^1] != knownHistory[^1]))
                 await VerifyReadyAsync(db, upgradedReady, cancellationToken);
             if (!host.Ready) WriteRecord(recordPath, host with { Ready = true });
@@ -232,7 +243,7 @@ internal static class InstallationStartup
         {
             all.RemoveWhere(x => x.StartsWith("Account", StringComparison.Ordinal) || x == "TermsImportReceipts");
         }
-        if (applied != LegacyBaseline && applied != knownHistory[^1])
+        if (applied != LegacyBaseline && applied != AccountModesBaseline && applied != knownHistory[^1])
         {
             // Earlier supported releases legitimately have a subset of the
             // current tables. EF still requires their exact history prefix.
@@ -253,7 +264,8 @@ internal static class InstallationStartup
         }
     }
 
-    internal static async Task VerifyReadyAsync(AppDbContext db, AccountInstallation marker, CancellationToken ct)
+    internal static async Task VerifyReadyAsync(AppDbContext db, AccountInstallation marker, CancellationToken ct,
+        bool requireCanonicalEmail = true)
     {
         if (marker.Mode == AccountMode.Legacy)
         {
@@ -285,7 +297,8 @@ internal static class InstallationStartup
             else if (verified.Remove(account.Id, out var claim))
             {
                 if (!account.EmailConfirmed || account.Email != claim.Address || account.NormalizedEmail != claim.AddressKey ||
-                    AccountAddress.TryNormalize(claim.Address)?.Key != claim.AddressKey || account.PasswordHash == null)
+                    account.PasswordHash == null ||
+                    requireCanonicalEmail && AccountAddress.TryNormalize(claim.Address) != new AccountAddress(claim.AddressKey, claim.Address))
                     throw new InvalidOperationException("An online account has an inconsistent verified address.");
             }
             else if (access.Role != AccountAccess.Operator || access.Enabled || account.Email != null ||
@@ -404,11 +417,14 @@ internal static class InstallationStartup
         var users = tables.Contains("Users") ? await Read("""
             SELECT "Id" FROM "Users" ORDER BY "Id"
             """, reader => reader.GetGuid(0)) : [];
-        var markers = tables.Contains(MarkerTable) ? await Read("""
-            SELECT "Id", "Mode", "Generation", "Ready" FROM "AccountInstallations"
-            """, reader => new AccountInstallation
+        var includesEmailVersion = history.Contains(AccountEmailUpgrade.SchemaMigration);
+        var markerQuery = includesEmailVersion
+            ? """SELECT "Id", "Mode", "Generation", "Ready", "EmailNormalizationVersion" FROM "AccountInstallations" """
+            : """SELECT "Id", "Mode", "Generation", "Ready", 0 FROM "AccountInstallations" """;
+        var markers = tables.Contains(MarkerTable) ? await Read(markerQuery, reader => new AccountInstallation
         {
-            Id = reader.GetGuid(0), Mode = reader.GetString(1), Generation = reader.GetGuid(2), Ready = reader.GetBoolean(3)
+            Id = reader.GetGuid(0), Mode = reader.GetString(1), Generation = reader.GetGuid(2), Ready = reader.GetBoolean(3),
+            EmailNormalizationVersion = reader.GetInt32(4)
         }) : [];
         if (markers.Count > 1)
             throw new InvalidOperationException("Installation check failed before migration. Multiple installation markers exist.");

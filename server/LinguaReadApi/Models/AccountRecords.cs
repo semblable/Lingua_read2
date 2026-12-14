@@ -12,6 +12,7 @@ public sealed class AccountInstallation
     public bool IssuanceEnabled { get; set; }
     public bool RedemptionEnabled { get; set; }
     public bool LearnerAccessEnabled { get; set; }
+    public int EmailNormalizationVersion { get; set; }
     public string? ConversionCheckpoint { get; set; }
 }
 

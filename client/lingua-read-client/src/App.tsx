@@ -5,7 +5,7 @@ import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, readOfflineAccount, safeLocalStora
 import { loginReturnPath } from './utils/helpers';
 import React, { useContext, useEffect, useRef, Suspense, lazy } from 'react';
 import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { lockOfflineSession, normalizeAuthUserId, useAuthStore, verifySyncSession } from './utils/store';
+import { hasBootedLegacy, lockOfflineSession, normalizeAuthUserId, useAuthStore, verifySyncSession } from './utils/store';
 import './App.css';
 import { getInitialSettings, SettingsContext } from './contexts/SettingsContext';
 import { SettingsProvider } from './contexts/SettingsProvider';
@@ -165,17 +165,30 @@ function App() {
   }, [checkAuth]);
 
   useEffect(() => {
+    const handleModeChange = (event: StorageEvent) => {
+      if (event.key !== modeKey || !isAccountMode(event.newValue) || isMultiUser()) return;
+      if (hasBootedLegacy()) {
+        lockOfflineSession();
+        window.location.replace('/');
+        return;
+      }
+      // Reusing the document keeps a scrubbed recovery link in memory.
+      const duringStartup = useAuthStore.getState().isLoading;
+      void checkAuth({ background: true }).then(() => {
+        if (duringStartup && !isMultiUser() && !hasBootedLegacy()) return checkAuth({ background: true });
+      });
+    };
+    window.addEventListener('storage', handleModeChange);
+    return () => window.removeEventListener('storage', handleModeChange);
+  }, [checkAuth]);
+
+  useEffect(() => {
     if (isLoading || isMultiUser()) return;
     const recheck = () => {
       const keepReader = /^\/texts\/\d+$/.test(window.location.pathname);
       void checkAuth({ background: true, keepReader });
     };
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === modeKey && isAccountMode(event.newValue)) {
-        lockOfflineSession();
-        window.location.replace('/');
-        return;
-      }
       if (event.key === SIGNED_OUT_KEY && event.newValue === '1') {
         lockOfflineSession();
         return;

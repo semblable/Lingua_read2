@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Modal, Form, Button, Alert } from 'react-bootstrap';
+import { Form, Button, Alert } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 import { DEFAULT_FOLDER_COLOR, FOLDER_COLORS } from './folderColors';
 import type { LibraryFolder } from '../../utils/store';
 

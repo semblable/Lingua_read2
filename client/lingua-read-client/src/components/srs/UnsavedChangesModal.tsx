@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import { Button, Modal } from 'react-bootstrap';
+import { Button } from 'react-bootstrap';
+import { Modal } from '../SessionPortals';
 
 type Props = {
   show: boolean;

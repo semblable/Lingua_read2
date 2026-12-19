@@ -434,6 +434,7 @@ public partial class SrsController
         var card = await CardContentQuery(userId)
             .FirstOrDefaultAsync(c => c.SrsCardReviewId == cardId, cancellationToken);
         if (card == null) return NotFound();
+        if (card.IsRemoved) return CardRemoved();
 
         var selection = request.Example;
         var additional = request.AdditionalExamples ?? [];

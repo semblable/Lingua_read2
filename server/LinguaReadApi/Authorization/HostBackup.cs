@@ -62,6 +62,12 @@ internal static class HostBackup
         start.Environment.Remove("PGSERVICE");
         start.Environment.Remove("PGSERVICEFILE");
         start.Environment.Remove("PGOPTIONS");
+        start.Environment.Remove("PGSSLROOTCERT");
+        start.Environment.Remove("PGSSLCERT");
+        start.Environment.Remove("PGSSLKEY");
+        start.Environment.Remove("PGSSLCRL");
+        start.Environment.Remove("PGPASSFILE");
+        start.Environment.Remove("PGCHANNELBINDING");
         start.Environment["PGHOST"] = connection.Host;
         start.Environment["PGPORT"] = connection.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         start.Environment["PGDATABASE"] = connection.Database;

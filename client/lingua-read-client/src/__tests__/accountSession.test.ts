@@ -28,10 +28,14 @@ describe('connected study', () => {
     expect((await drain({} as Parameters<typeof drain>[0])).attempted).toBe(0);
     const lock = vi.fn();
     window.addEventListener('linguaread:locked', lock);
-    expect(() => checkSessionResponse(409, { code: 'stale_context' })).toThrow();
-    expect(() => accountHeaders()).toThrow();
-    invalidateAccount();
-    expect(lock).toHaveBeenCalledTimes(1);
+    try {
+      expect(() => checkSessionResponse(409, { code: 'stale_context' })).toThrow();
+      expect(() => accountHeaders()).toThrow();
+      invalidateAccount();
+      expect(lock).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('linguaread:locked', lock);
+    }
   });
 
   it('invalidates authenticated session on 401 session_required and 409 stale_context, but not 401 invalid_credentials', async () => {

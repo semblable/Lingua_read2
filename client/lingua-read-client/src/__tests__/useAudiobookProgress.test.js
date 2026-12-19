@@ -214,7 +214,11 @@ describe('useAudiobookProgress', () => {
     mode.update.mockReturnValueOnce(new Promise(() => {}));
     void result.current.saveProgress(true);
     unmount();
-    finishEarlierSave({ message: 'Audiobook progress updated successfully.' });
+    finishEarlierSave({
+      message: mode.name === 'book'
+        ? 'Audiobook progress updated successfully.'
+        : 'Audio lesson progress updated successfully.'
+    });
     await earlierSave;
 
     const [[key, raw]] = readUnsyncedAudioPositions();
@@ -227,11 +231,19 @@ describe('useAudiobookProgress', () => {
     const { result, ctx } = renderProgress(mode.overrides);
     await act(async () => {});
     ctx.audioRef.current.currentTime = 187;
-    mode.update.mockResolvedValueOnce({ message: 'Audio lesson progress is older than stored value; ignored.' });
+    mode.update.mockResolvedValueOnce({
+      message: mode.name === 'book'
+        ? 'Audiobook progress is older than stored value; ignored.'
+        : 'Audio lesson progress is older than stored value; ignored.'
+    });
     await act(async () => { await result.current.saveProgress(true); });
     expect(readUnsyncedAudioPositions()).toHaveLength(1);
 
-    mode.update.mockResolvedValueOnce({ message: 'Audio lesson progress updated successfully.' });
+    mode.update.mockResolvedValueOnce({
+      message: mode.name === 'book'
+        ? 'Audiobook progress updated successfully.'
+        : 'Audio lesson progress updated successfully.'
+    });
     await act(async () => { await result.current.saveProgress(true); });
     expect(readUnsyncedAudioPositions()).toEqual([]);
     expect(JSON.parse(localStorage.getItem(mode.storageKey))).toMatchObject({ position: 187 });

@@ -235,6 +235,7 @@ namespace LinguaReadApi.Controllers
         [HttpPost("setup")]
         public async Task<IActionResult> Setup([FromBody] SetupRequest request)
         {
+            if (RequestAccounts() != null) return NotFound();
             if (LocalMode.IsEnabled(_configuration)) return LocalModeUnavailable();
             // A fresh Internet-facing install must not be claimable by its first visitor.
             var setupToken = _configuration["Auth:SetupToken"];
@@ -339,6 +340,7 @@ namespace LinguaReadApi.Controllers
         [HttpPost("mpv-token")]
         public async Task<IActionResult> CreateMpvToken()
         {
+            if (RequestAccounts() != null) return NotFound();
             if (User.HasClaim("scope", "mpv"))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Scoped mpv tokens cannot mint new tokens." });
@@ -377,6 +379,7 @@ namespace LinguaReadApi.Controllers
         [HttpPost("mpv-token/revoke")]
         public async Task<IActionResult> RevokeMpvTokens()
         {
+            if (RequestAccounts() != null) return NotFound();
             if (User.HasClaim("scope", "mpv"))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Scoped mpv tokens cannot revoke tokens." });

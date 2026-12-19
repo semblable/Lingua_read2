@@ -1,3 +1,4 @@
+using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -59,5 +60,32 @@ public sealed class TagKeyUpgradeTests
         await db.Database.ExecuteSqlRawAsync("""INSERT INTO "Tags" ("Name") VALUES (E'\tParis\t')""");
         await db.Database.MigrateAsync();
         Assert.Equal("paris", (await db.Tags.AsNoTracking().SingleAsync()).NormalizedName);
+    }
+
+    [PostgresStudyFact]
+    public async Task StartupPreflightAndReconcile_NormalizesNonAsciiSpaces_AndDetectsCollisions()
+    {
+        await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+        await using var db = target.Context();
+        await db.Database.MigrateAsync();
+        var owner = Guid.NewGuid();
+        db.Users.Add(new User { Id = owner, UserName = "tagowner" });
+        var nbspTag = new Tag { UserId = owner, Name = "\u00A0Paris\u00A0", NormalizedName = "\u00A0paris\u00A0" };
+        var ideoTag = new Tag { UserId = owner, Name = "\u3000Tokyo\u3000", NormalizedName = "\u3000tokyo\u3000" };
+        var book = new Book { UserId = owner, Title = "Tags", Language = new Language { Name = "French", Code = "fr" } };
+        db.Tags.AddRange(nbspTag, ideoTag);
+        db.BookTags.AddRange(new BookTag { Book = book, Tag = nbspTag }, new BookTag { Book = book, Tag = ideoTag });
+        await db.SaveChangesAsync();
+
+        await InstallationStartup.ReconcileTagKeysAsync(db, CancellationToken.None);
+        Assert.Equal("paris", (await db.Tags.AsNoTracking().SingleAsync(t => t.TagId == nbspTag.TagId)).NormalizedName);
+        Assert.Equal("tokyo", (await db.Tags.AsNoTracking().SingleAsync(t => t.TagId == ideoTag.TagId)).NormalizedName);
+        Assert.Equal(2, await db.BookTags.CountAsync());
+
+        // Adding a conflicting NBSP/ideographic variant is detected by PreflightTagsAsync.
+        db.Tags.Add(new Tag { UserId = owner, Name = "Paris\u3000", NormalizedName = "paris\u3000" });
+        await db.SaveChangesAsync();
+        var err = await Assert.ThrowsAsync<InvalidOperationException>(() => InstallationStartup.PreflightTagsAsync(db, CancellationToken.None));
+        Assert.Contains("colliding book tags", err.Message);
     }
 }

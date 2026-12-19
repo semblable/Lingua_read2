@@ -28,13 +28,17 @@ internal static class HostAccounts
                 host.Id != marker.Id || host.Target != target ||
                 host.Mode != marker.Mode && host.PendingMode != marker.Mode)
                 throw new InvalidOperationException("The selected database does not match the ready host installation.");
-            if (!db.Database.GetMigrations().SequenceEqual(observed.History))
+            var migrations = db.Database.GetMigrations().ToArray();
+            if (!migrations.SequenceEqual(observed.History))
                 throw new InvalidOperationException("Run the guarded version of the API before using this host command.");
+            InstallationStartup.CheckSchema(db, observed, migrations);
+            var emailUpgradePending = AccountEmailUpgrade.IsRequired(marker);
 
             if (command is ["status"])
             {
                 Console.WriteLine($"Installation {marker.Id:D} ({marker.Mode})");
                 if (host.PendingMode != null) Console.WriteLine($"Pending conversion to {host.PendingMode}.");
+                if (emailUpgradePending) Console.WriteLine("Pending online email normalization upgrade.");
                 var identities = await db.AccountAccess.AsNoTracking().OrderBy(x => x.DisplayName).ToListAsync(ct);
                 foreach (var identity in identities)
                     Console.WriteLine($"{identity.UserId:D} {identity.Role} {(identity.Enabled ? "active" : "disabled")} {identity.DisplayName}");
@@ -44,6 +48,8 @@ internal static class HostAccounts
 
             if (command.Length < 2 || !Guid.TryParseExact(command[1], "D", out var installationId) || installationId != marker.Id)
                 throw new InvalidOperationException("Supply the installation ID reported by the host status command.");
+            if (emailUpgradePending && command[0] != "restore")
+                throw new InvalidOperationException("Run the guarded version of the API to complete the pending email normalization upgrade before using this host command.");
             if (host.PendingMode != null && command[0] != "convert")
                 throw new InvalidOperationException("Complete the recorded conversion before making other changes.");
 
@@ -76,7 +82,7 @@ internal static class HostAccounts
                     Console.WriteLine($"Saved a PostgreSQL archive for installation {marker.Id:D}.");
                     return;
                 case ["restore", _, var restorePath, "REPLACE"]:
-                    await StagedDatabaseRestore.RestoreAsync(db, configuration, marker, restorePath, ct);
+                    await StagedDatabaseRestore.RestoreAsync(db, configuration, marker, restorePath, ct, requireExclusiveLiveDb: true);
                     Console.WriteLine($"Restored installation {marker.Id:D} with fresh session credentials.");
                     return;
                 case ["presets-list", _] when marker.Mode == AccountMode.SharedLocal:
@@ -93,17 +99,16 @@ internal static class HostAccounts
                             ?? throw new InvalidOperationException("The preset file is empty.");
                         if (preset.LanguageId != 0 || string.IsNullOrWhiteSpace(preset.Name) || string.IsNullOrWhiteSpace(preset.Code))
                             throw new InvalidOperationException("A new preset needs a name, language code and no existing ID.");
-                        var sanitized = LinguaReadApi.Controllers.LanguagesController.ToPreset(preset);
-                        sanitized.LanguageId = 0;
                         var created = await AtomicAsync(db, async () =>
                         {
+                            var sanitized = LinguaReadApi.Controllers.LanguagesController.ToPreset(preset);
+                            sanitized.LanguageId = 0;
                             db.Languages.Add(sanitized);
                             Audit(db, null, null, "presets-add", clock.GetUtcNow());
                             await db.SaveChangesAsync(ct);
                             return sanitized;
                         });
-                        (services.GetRequiredService<ILanguageService>() as LanguageService)?.InvalidateLanguagesCache();
-                        Console.WriteLine($"Created preset {created.LanguageId} {created.Code}.");
+                        Console.WriteLine($"Created preset {created.LanguageId} {created.Code}. Restart the API or wait up to 5 minutes for live language caches to reload.");
                     }
                     return;
                 default:
@@ -148,7 +153,7 @@ internal static class HostAccounts
         {
             Console.Write("Profile display name: ");
             (display, normalized) = ProfileName(Console.ReadLine());
-            var hasPassword = await db.Users.AsNoTracking().AnyAsync(x => x.Id == ownerId && x.PasswordHash != null, ct);
+            var hasPassword = await db.Users.AsNoTracking().AnyAsync(x => x.Id == ownerId && x.PasswordHash != null && x.PasswordHash != "", ct);
             Console.Write(hasPassword
                 ? "Press Enter to keep password protection, or type OPEN to remove it: "
                 : "This legacy account has no password. Type OPEN to keep it open: ");
@@ -176,7 +181,7 @@ internal static class HostAccounts
             user.AccessFailedCount = 0;
             user.LockoutEnd = null;
             user.LockoutEnabled = true;
-            if (unlock || mode == AccountMode.Online) user.PasswordHash = null;
+            if (unlock || mode == AccountMode.Online || string.IsNullOrEmpty(user.PasswordHash)) user.PasswordHash = null;
             var local = mode == AccountMode.SharedLocal;
             db.AccountAccess.Add(new AccountAccess
             {

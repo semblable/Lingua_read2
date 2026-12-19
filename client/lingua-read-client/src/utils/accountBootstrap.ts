@@ -1,37 +1,23 @@
-import { bindAccount, modeKey, lockedContext, type AccountStatus } from './accountSession';
+import { bindAccount, credentialsChangedEvent, lockedContext, modeKey, sessionEvent, type AccountStatus } from './accountSession';
+import { hasGrant } from './accountLinks';
 import { preserveLegacyBrowserWork, readLegacyBrowserWork } from './legacyBrowserWork';
 import { clearAllDownloadedLessons } from './offline/audioLessons';
 import { OFFLINE_ACCOUNT_KEY } from './storage';
 import { readUnsyncedAudioPositions, retireAcknowledgedAudioPositions } from './legacyAudioPositions';
 
 const PUBLIC_DICTIONARY_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1']);
-const RETIRED_LOCAL_KEYS = new Set([
-  'cachedSettings',
-  'linguaReadBookmarks',
-  'linguaReadLastBookmark',
-  'linguaReadBookmarksImported',
-  'linguaReadLastAuthUserId',
-  'linguaReadTtsVoices',
-  'linguaReadSignedOut',
-  'linguaReadLegacyInstallation'
-]);
+const RETAINED_MULTI_USER_KEYS = new Set([modeKey, sessionEvent, credentialsChangedEvent, lockedContext]);
 
 function clearRetiredLegacyStorage() {
   try {
     for (const key of Object.keys(localStorage)) {
-      if (RETIRED_LOCAL_KEYS.has(key) ||
-          key.startsWith('linguaReadSentenceProgress:') ||
-          key.startsWith('language-focus:')) {
+      if (!RETAINED_MULTI_USER_KEYS.has(key)) {
         localStorage.removeItem(key);
       }
     }
   } catch { /* ignore blocked storage */ }
   try {
-    for (const key of Object.keys(sessionStorage)) {
-      if (key.startsWith('lesson-study:')) {
-        sessionStorage.removeItem(key);
-      }
-    }
+    sessionStorage.clear();
   } catch { /* ignore blocked storage */ }
 }
 
@@ -39,16 +25,22 @@ function clearRetiredLegacyStorage() {
 // ambiguous work untouched and keep this browser out of shared use until the
 // owner has recovered it. In particular do not call clearOfflineState here.
 export async function prepareAccountBrowser(account: AccountStatus) {
-  localStorage.setItem(modeKey, account.accountMode);
-  localStorage.removeItem(OFFLINE_ACCOUNT_KEY);
+  let modeWritten = false;
+  try { localStorage.removeItem(OFFLINE_ACCOUNT_KEY); } catch { /* ignore */ }
+  try {
+    localStorage.setItem(modeKey, account.accountMode);
+    modeWritten = true;
+  } catch { /* Preserve or inspect legacy work before failing on quota/blocked storage. */ }
   if ('serviceWorker' in navigator) {
     const registration = await navigator.serviceWorker.getRegistration('/');
     if (registration && new URL(registration.scope).pathname === '/') {
       await registration.unregister();
     }
     if (navigator.serviceWorker.controller) {
-      if (registration) window.location.reload();
-      throw new Error('Close all LinguaRead tabs and reopen this page to finish updating.');
+      if (registration && !hasGrant()) window.location.reload();
+      throw new Error(hasGrant()
+        ? 'Close all LinguaRead tabs and reopen your account link to finish updating.'
+        : 'Close all LinguaRead tabs and reopen this page to finish updating.');
     }
     if (await navigator.serviceWorker.getRegistration('/')) {
       throw new Error('Close all LinguaRead tabs and reopen this page to finish updating.');
@@ -83,5 +75,6 @@ export async function prepareAccountBrowser(account: AccountStatus) {
   }
   retireAcknowledgedAudioPositions();
   clearRetiredLegacyStorage();
+  if (!modeWritten) localStorage.setItem(modeKey, account.accountMode);
   bindAccount(account);
 }

@@ -265,6 +265,30 @@ namespace LinguaReadApi.Controllers
                 return BadRequest("Folder not found");
             }
 
+            List<DetectedChapter>? preparedChapters = null;
+            if (!string.IsNullOrEmpty(createBookDto.Content))
+            {
+                preparedChapters = SplitBookContent(createBookDto.Content, null, null, createBookDto.SplitMethod, createBookDto.MaxSegmentSize, createBookDto.SubSplitOversized);
+                if (createBookDto.ChapterGroupings != null && createBookDto.ChapterGroupings.Any())
+                {
+                    if (!TryValidateChapterGroupings(preparedChapters, createBookDto.ChapterGroupings, out var groupingError))
+                    {
+                        return BadRequest(new { message = groupingError });
+                    }
+                    preparedChapters = ApplyChapterGroupings(preparedChapters, createBookDto.ChapterGroupings, createBookDto.ChapterTitles);
+                }
+                else
+                {
+                    for (int i = 0; i < preparedChapters.Count; i++)
+                    {
+                        if (createBookDto.ChapterTitles != null && i < createBookDto.ChapterTitles.Count && !string.IsNullOrWhiteSpace(createBookDto.ChapterTitles[i]))
+                        {
+                            preparedChapters[i].Title = createBookDto.ChapterTitles[i];
+                        }
+                    }
+                }
+            }
+
             // 1. Declare variables to be assigned and used outside the transaction block
             Book book = null!;
             var tagsToAssociate = new List<Tag>();
@@ -298,8 +322,8 @@ namespace LinguaReadApi.Controllers
                     {
                         var distinctNormalizedTags = createBookDto.Tags
                             .Where(t => !string.IsNullOrWhiteSpace(t))
-                            .Select(t => t.Trim().ToLowerInvariant()) // Normalize: trim, lowercase
-                            .Distinct()                              // Ensure uniqueness
+                            .Select(Tag.NormalizeName) // Normalize: trim, lowercase
+                            .Distinct()                // Ensure uniqueness
                             .ToList();
 
                         if (distinctNormalizedTags.Any())
@@ -363,34 +387,17 @@ namespace LinguaReadApi.Controllers
 
                     // 7. Create initial text parts
                     createdTexts.Clear();
-                    if (!string.IsNullOrEmpty(createBookDto.Content))
+                    if (preparedChapters != null)
                     {
-                        var chapters = SplitBookContent(createBookDto.Content, null, null, createBookDto.SplitMethod, createBookDto.MaxSegmentSize, createBookDto.SubSplitOversized);
-                        
-                        if (createBookDto.ChapterGroupings != null && createBookDto.ChapterGroupings.Any())
+                        for (int i = 0; i < preparedChapters.Count; i++)
                         {
-                            chapters = ApplyChapterGroupings(chapters, createBookDto.ChapterGroupings, createBookDto.ChapterTitles);
-                        }
-                        else
-                        {
-                            for (int i = 0; i < chapters.Count; i++)
-                            {
-                                if (createBookDto.ChapterTitles != null && i < createBookDto.ChapterTitles.Count && !string.IsNullOrWhiteSpace(createBookDto.ChapterTitles[i]))
-                                {
-                                    chapters[i].Title = createBookDto.ChapterTitles[i];
-                                }
-                            }
-                        }
-
-                        for (int i = 0; i < chapters.Count; i++)
-                        {
-                            var chap = chapters[i];
+                            var chap = preparedChapters[i];
                             var text = new Text
                             {
-                                Title = chap.Title,
+                                Title = ClampTextTitle(chap.Title, $"Part {i + 1}"),
                                 Content = chap.Content,
                                 SegmentationProfile = segmentationProfile,
-                            StructuredContent = null,
+                                StructuredContent = null,
                                 LanguageId = book.LanguageId,
                                 UserId = userId,
                                 BookId = book.BookId,
@@ -630,7 +637,7 @@ namespace LinguaReadApi.Controllers
             {
                 var distinctNormalizedTags = uploadDto.Tags
                     .Where(t => !string.IsNullOrWhiteSpace(t))
-                    .Select(t => t.Trim().ToLowerInvariant())
+                    .Select(Tag.NormalizeName)
                     .Distinct()
                     .ToList();
 
@@ -739,6 +746,11 @@ namespace LinguaReadApi.Controllers
                     
                     if (groupings != null && groupings.Any())
                     {
+                        if (!TryValidateChapterGroupings(chapters, groupings, out var groupingError))
+                        {
+                            CleanupBookAssets(userId, book.BookId);
+                            return BadRequest(new { message = groupingError });
+                        }
                         chapters = ApplyChapterGroupings(chapters, groupings, uploadDto.ChapterTitles);
                     }
                     else
@@ -758,7 +770,7 @@ namespace LinguaReadApi.Controllers
                         var chap = chapters[i];
                         var text = new Text
                         {
-                            Title = chap.Title,
+                            Title = ClampTextTitle(chap.Title, $"Part {i + 1}"),
                             Content = chap.Content,
                             SegmentationProfile = segmentationProfile,
                             StructuredContent = chap.Blocks != null ? JsonSerializer.Serialize(chap.Blocks, StructuredContentJsonOptions) : null,
@@ -778,6 +790,11 @@ namespace LinguaReadApi.Controllers
                     
                     if (groupings != null && groupings.Any())
                     {
+                        if (!TryValidateChapterGroupings(chapters, groupings, out var groupingError))
+                        {
+                            CleanupBookAssets(userId, book.BookId);
+                            return BadRequest(new { message = groupingError });
+                        }
                         chapters = ApplyChapterGroupings(chapters, groupings, uploadDto.ChapterTitles);
                     }
                     else
@@ -797,7 +814,7 @@ namespace LinguaReadApi.Controllers
                         var chap = chapters[i];
                         var text = new Text
                         {
-                            Title = chap.Title,
+                            Title = ClampTextTitle(chap.Title, $"Part {i + 1}"),
                             Content = chap.Content,
                             SegmentationProfile = segmentationProfile,
                             StructuredContent = null,
@@ -1031,6 +1048,10 @@ namespace LinguaReadApi.Controllers
 
             if (request.ChapterGroupings != null && request.ChapterGroupings.Any())
             {
+                if (!TryValidateChapterGroupings(chapters, request.ChapterGroupings, out var groupingError))
+                {
+                    return BadRequest(new { message = groupingError });
+                }
                 chapters = ApplyChapterGroupings(chapters, request.ChapterGroupings, request.ChapterTitles);
             }
             else
@@ -1125,6 +1146,10 @@ namespace LinguaReadApi.Controllers
             // 3. Apply custom titles / merges via groupings
             if (request.ChapterGroupings != null && request.ChapterGroupings.Any())
             {
+                if (!TryValidateChapterGroupings(chapters, request.ChapterGroupings, out var groupingError))
+                {
+                    return BadRequest(new { message = groupingError });
+                }
                 chapters = ApplyChapterGroupings(chapters, request.ChapterGroupings, request.ChapterTitles);
             }
             else
@@ -1182,7 +1207,7 @@ namespace LinguaReadApi.Controllers
                         var chap = chapters[i];
                         var text = new Text
                         {
-                            Title = chap.Title,
+                            Title = ClampTextTitle(chap.Title, $"Part {i + 1}"),
                             Content = chap.Content,
                             SegmentationProfile = segmentationProfile,
                             StructuredContent = chap.Blocks != null ? JsonSerializer.Serialize(chap.Blocks, StructuredContentJsonOptions) : null,
@@ -1424,48 +1449,6 @@ namespace LinguaReadApi.Controllers
             }
             
             return result;
-        }
-
-        private static StructuredEpubImportResult BuildStructuredEpubImport(
-            EpubBook epubBook,
-            string? bookTitle,
-            string? sourceFileStem,
-            Guid userId,
-            int bookId,
-            string splitMethod,
-            int maxSegmentSize)
-        {
-            var artifactKeys = BuildEpubArtifactKeys(bookTitle, sourceFileStem);
-            var relativeAssetRoot = Path.Combine("epub_assets", userId.ToString(), bookId.ToString()).Replace('\\', '/');
-            var absoluteAssetRoot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "epub_assets", userId.ToString(), bookId.ToString());
-            Directory.CreateDirectory(absoluteAssetRoot);
-
-            var extractionContext = new EpubExtractionContext(epubBook, absoluteAssetRoot, relativeAssetRoot);
-            var extractedBlocks = new List<ReaderContentBlock>();
-            string? coverImagePath = SaveEpubCoverImage(extractionContext);
-
-            foreach (EpubLocalTextContentFile textFile in epubBook.ReadingOrder)
-            {
-                var fileBlocks = ExtractStructuredBlocksFromHtml(textFile, artifactKeys, extractionContext).ToList();
-                foreach (var b in fileBlocks)
-                {
-                    b.Meta ??= new Dictionary<string, string>();
-                    b.Meta["sourceFile"] = textFile.FilePath;
-                }
-                extractedBlocks.AddRange(fileBlocks);
-            }
-
-            var filteredBlocks = FilterIgnorableArtifactBlocks(extractedBlocks, artifactKeys);
-            if (string.IsNullOrWhiteSpace(coverImagePath))
-            {
-                coverImagePath = filteredBlocks
-                    .FirstOrDefault(block => string.Equals(block.Type, ReaderContentBlockTypes.Image, StringComparison.OrdinalIgnoreCase))
-                    ?.ImageUrl;
-            }
-
-            var parts = SplitStructuredContent(filteredBlocks, splitMethod, maxSegmentSize);
-            var plainText = string.Join("\n\n", parts.Select(part => part.PlainText).Where(part => !string.IsNullOrWhiteSpace(part)));
-            return new StructuredEpubImportResult(parts, plainText, coverImagePath);
         }
 
         private static IEnumerable<ReaderContentBlock> ExtractStructuredBlocksFromHtml(
@@ -1759,7 +1742,8 @@ namespace LinguaReadApi.Controllers
             // The archive path's extension is attacker-controlled (a manifest can call "x.html" an
             // image), so it only survives if it's an image extension.
             var extension = ImageFileExtension.From(imageFile.FilePath, imageFile.ContentMimeType);
-            if (!extractionContext.AllowSvg && string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase))
+            if (!extractionContext.AllowSvg &&
+                (string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase) || LooksLikeSvgOrXml(imageFile.Content)))
             {
                 return null;
             }
@@ -1847,7 +1831,8 @@ namespace LinguaReadApi.Controllers
             if (extractionContext.Book.Content.Cover != null && extractionContext.Book.Content.Cover.Content.Length > 0)
             {
                 var extension = ImageFileExtension.From(extractionContext.Book.Content.Cover.FilePath, extractionContext.Book.Content.Cover.ContentMimeType);
-                if (!extractionContext.AllowSvg && string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase))
+                if (!extractionContext.AllowSvg &&
+                    (string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase) || LooksLikeSvgOrXml(extractionContext.Book.Content.Cover.Content)))
                 {
                     return null;
                 }
@@ -1859,6 +1844,10 @@ namespace LinguaReadApi.Controllers
 
             if (extractionContext.Book.CoverImage != null && extractionContext.Book.CoverImage.Length > 0)
             {
+                if (!extractionContext.AllowSvg && LooksLikeSvgOrXml(extractionContext.Book.CoverImage))
+                {
+                    return null;
+                }
                 var extension = ImageFileExtension.From("cover", null);
                 var relativePath = $"{extractionContext.RelativeAssetRoot}/cover{extension}";
                 var absolutePath = Path.Combine(extractionContext.AbsoluteAssetRoot, $"cover{extension}");
@@ -1867,6 +1856,29 @@ namespace LinguaReadApi.Controllers
             }
 
             return null;
+        }
+
+        private static bool LooksLikeSvgOrXml(ReadOnlySpan<byte> bytes)
+        {
+            Span<char> prefix = stackalloc char[64];
+            var len = 0;
+            for (var i = 0; i < bytes.Length && i < 512 && len < prefix.Length; i++)
+            {
+                var b = bytes[i];
+                if (b == 0 || b == 0xEF || b == 0xBB || b == 0xBF || b == 0xFE || b == 0xFF)
+                    continue;
+                if (len == 0 && b <= 0x20)
+                    continue;
+                if (b < 0x80)
+                    prefix[len++] = char.ToLowerInvariant((char)b);
+                else
+                    break;
+            }
+            var span = prefix[..len];
+            return span.StartsWith("<svg", StringComparison.Ordinal) ||
+                   span.StartsWith("<?xml", StringComparison.Ordinal) ||
+                   span.StartsWith("<!doctype svg", StringComparison.Ordinal) ||
+                   span.Contains("<svg", StringComparison.Ordinal);
         }
 
         private static List<ReaderContentBlock> FilterIgnorableArtifactBlocks(IEnumerable<ReaderContentBlock> blocks, HashSet<string> artifactKeys)
@@ -2135,13 +2147,44 @@ namespace LinguaReadApi.Controllers
             }
         }
 
-        private static string StripCommentsAndElements(string html, string[] elements, CancellationToken cancellationToken = default)
+        private static int FindTagEnd(string html, int searchFrom, out int lastQuotePos, out bool sawGt)
+        {
+            var quote = '\0';
+            lastQuotePos = -1;
+            sawGt = false;
+            for (var i = searchFrom; i < html.Length; i++)
+            {
+                var c = html[i];
+                if (c == '>')
+                {
+                    sawGt = true;
+                    if (quote == '\0') return i;
+                }
+                else if (quote != '\0')
+                {
+                    if (c == quote)
+                    {
+                        quote = '\0';
+                        lastQuotePos = i;
+                    }
+                }
+                else if (c is '\'' or '"')
+                {
+                    quote = c;
+                    lastQuotePos = i;
+                }
+            }
+            return -1;
+        }
+
+        internal static string StripCommentsAndElements(string html, string[] elements, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrEmpty(html)) return string.Empty;
 
             var sb = new StringBuilder(html.Length);
             var index = 0;
-            var cachedGtFrom = -1;
+            var cachedNoGtFrom = int.MaxValue;
+            var cachedGtFrom = int.MaxValue;
             var cachedGt = -1;
             var missingCommentEndFrom = int.MaxValue;
             var cachedCloseSearchStart = new int[elements.Length];
@@ -2149,6 +2192,23 @@ namespace LinguaReadApi.Controllers
             var cachedCloseEnd = new int[elements.Length];
             var cachedCloseExhaustedFrom = new int[elements.Length];
             Array.Fill(cachedCloseExhaustedFrom, int.MaxValue);
+
+            int FindOpenTagEnd(int searchFromPos)
+            {
+                if (searchFromPos >= cachedNoGtFrom) return -1;
+                if (searchFromPos >= cachedGtFrom && searchFromPos <= cachedGt) return cachedGt;
+                var end = FindTagEnd(html, searchFromPos, out var lastQuotePos, out var sawGt);
+                if (end >= 0)
+                {
+                    cachedGtFrom = lastQuotePos >= 0 ? lastQuotePos + 1 : searchFromPos;
+                    cachedGt = end;
+                }
+                else if (!sawGt)
+                {
+                    cachedNoGtFrom = Math.Min(cachedNoGtFrom, searchFromPos);
+                }
+                return end;
+            }
 
             while (index < html.Length)
             {
@@ -2170,7 +2230,7 @@ namespace LinguaReadApi.Controllers
                     var endComment = html.IndexOf("-->", tagStart + 4, StringComparison.Ordinal);
                     if (endComment < 0)
                     {
-                        sb.Append(html, tagStart, html.Length - tagStart);
+                        // An unclosed comment runs to the end of the document.
                         break;
                     }
                     index = endComment + 3;
@@ -2196,24 +2256,25 @@ namespace LinguaReadApi.Controllers
                 {
                     var matchedElement = elements[matchedIndex];
                     var openSearchFrom = tagStart + 1 + matchedElement.Length;
-                    int openTagEnd;
-                    if (cachedGtFrom >= 0 && openSearchFrom >= cachedGtFrom && (cachedGt < 0 || openSearchFrom <= cachedGt))
-                    {
-                        openTagEnd = cachedGt;
-                    }
-                    else
-                    {
-                        openTagEnd = html.IndexOf('>', openSearchFrom);
-                        cachedGtFrom = openSearchFrom;
-                        cachedGt = openTagEnd;
-                    }
-
+                    var openTagEnd = FindOpenTagEnd(openSearchFrom);
                     if (openTagEnd < 0)
                     {
                         sb.Append(html, tagStart, html.Length - tagStart);
                         break;
                     }
 
+                    var beforeEnd = openTagEnd - 1;
+                    while (beforeEnd >= openSearchFrom && char.IsWhiteSpace(html[beforeEnd])) beforeEnd--;
+                    if (beforeEnd >= openSearchFrom && html[beforeEnd] == '/')
+                    {
+                        // Self-closing tag (e.g. <script src="a.js"/>) has no body or closing tag.
+                        index = openTagEnd + 1;
+                        continue;
+                    }
+
+                    var isRawText = matchedElement.Equals("script", StringComparison.OrdinalIgnoreCase) ||
+                        matchedElement.Equals("style", StringComparison.OrdinalIgnoreCase) ||
+                        matchedElement.Equals("title", StringComparison.OrdinalIgnoreCase);
                     var searchStart = openTagEnd + 1;
                     var closeEnd = -1;
                     if (searchStart < cachedCloseExhaustedFrom[matchedIndex])
@@ -2226,9 +2287,12 @@ namespace LinguaReadApi.Controllers
                         }
                         else
                         {
+                            var openPrefix = $"<{matchedElement}";
                             var closePrefix = $"</{matchedElement}";
                             var searchFrom = searchStart;
                             var foundCloseStart = -1;
+                            var depth = 1;
+                            var sawNested = false;
                             while (searchFrom < html.Length)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
@@ -2237,13 +2301,35 @@ namespace LinguaReadApi.Controllers
                                 searchFrom = candidate + 1;
 
                                 var tag = html.AsSpan(candidate);
-                                if (candidate < missingCommentEndFrom && tag.StartsWith("<!--", StringComparison.Ordinal))
+                                if (!isRawText && candidate < missingCommentEndFrom && tag.StartsWith("<!--", StringComparison.Ordinal))
                                 {
-                                    // A commented-out closing tag cannot close the element. Keep
-                                    // scanning malformed files when the comment has no terminator.
+                                    // A commented-out closing tag cannot close a container element.
                                     var commentEnd = html.IndexOf("-->", candidate + 4, StringComparison.Ordinal);
                                     if (commentEnd >= 0) searchFrom = commentEnd + 3;
                                     else missingCommentEndFrom = candidate;
+                                    continue;
+                                }
+
+                                if (!isRawText &&
+                                    candidate + openPrefix.Length <= html.Length &&
+                                    tag.StartsWith(openPrefix, StringComparison.OrdinalIgnoreCase) &&
+                                    (candidate + openPrefix.Length == html.Length ||
+                                     char.IsWhiteSpace(html[candidate + openPrefix.Length]) ||
+                                     html[candidate + openPrefix.Length] is '>' or '/'))
+                                {
+                                    var innerOpenEnd = FindOpenTagEnd(candidate + openPrefix.Length);
+                                    if (innerOpenEnd >= 0)
+                                    {
+                                        var innerBeforeEnd = innerOpenEnd - 1;
+                                        while (innerBeforeEnd >= candidate + openPrefix.Length && char.IsWhiteSpace(html[innerBeforeEnd]))
+                                            innerBeforeEnd--;
+                                        if (!(innerBeforeEnd >= candidate + openPrefix.Length && html[innerBeforeEnd] == '/'))
+                                        {
+                                            depth++;
+                                            sawNested = true;
+                                        }
+                                        searchFrom = innerOpenEnd + 1;
+                                    }
                                     continue;
                                 }
 
@@ -2252,18 +2338,29 @@ namespace LinguaReadApi.Controllers
                                 while (afterName < html.Length && char.IsWhiteSpace(html[afterName])) afterName++;
                                 if (afterName < html.Length && html[afterName] == '>')
                                 {
-                                    foundCloseStart = candidate;
-                                    closeEnd = afterName + 1;
-                                    break;
+                                    depth--;
+                                    if (depth == 0)
+                                    {
+                                        foundCloseStart = candidate;
+                                        closeEnd = afterName + 1;
+                                        break;
+                                    }
+                                    searchFrom = afterName + 1;
                                 }
-                                searchFrom = afterName;
+                                else
+                                {
+                                    searchFrom = afterName;
+                                }
                             }
 
                             if (closeEnd > 0)
                             {
-                                cachedCloseSearchStart[matchedIndex] = searchStart;
-                                cachedCloseStart[matchedIndex] = foundCloseStart;
-                                cachedCloseEnd[matchedIndex] = closeEnd;
+                                if (!sawNested)
+                                {
+                                    cachedCloseSearchStart[matchedIndex] = searchStart;
+                                    cachedCloseStart[matchedIndex] = foundCloseStart;
+                                    cachedCloseEnd[matchedIndex] = closeEnd;
+                                }
                             }
                             else
                             {
@@ -3125,7 +3222,7 @@ namespace LinguaReadApi.Controllers
                     {
                         desiredTagNamesLower = updateBookDto.Tags
                             .Where(t => !string.IsNullOrWhiteSpace(t))
-                            .Select(t => t.Trim().ToLowerInvariant())
+                            .Select(Tag.NormalizeName)
                             .Distinct()
                             .ToList();
 
@@ -3445,6 +3542,56 @@ namespace LinguaReadApi.Controllers
             }
         }
 
+        private static bool TryValidateChapterGroupings(
+            List<DetectedChapter> chapters,
+            List<List<int>>? groupings,
+            out string? error)
+        {
+            error = null;
+            if (groupings == null || groupings.Count == 0) return true;
+            if (groupings.Count > chapters.Count)
+            {
+                error = "Too many chapter groups.";
+                return false;
+            }
+            var seen = new HashSet<int>();
+            foreach (var group in groupings)
+            {
+                if (group == null || group.Count == 0)
+                {
+                    error = "Chapter groups cannot be empty.";
+                    return false;
+                }
+                foreach (var idx in group)
+                {
+                    if (idx < 1 || idx > chapters.Count)
+                    {
+                        error = "Chapter grouping index is out of range.";
+                        return false;
+                    }
+                    if (!seen.Add(idx))
+                    {
+                        error = "Chapter groupings cannot repeat chapters.";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        internal static string ClampTextTitle(string? title, string fallback, string? suffix = null)
+        {
+            const int maxLength = 200;
+            var cleanSuffix = suffix ?? string.Empty;
+            var clean = string.IsNullOrWhiteSpace(title) ? fallback : title.Trim();
+            if (clean.Length + cleanSuffix.Length <= maxLength)
+                return clean + cleanSuffix;
+            var budget = Math.Max(0, maxLength - cleanSuffix.Length);
+            if (budget > 0 && char.IsHighSurrogate(clean[budget - 1]))
+                budget--;
+            return clean[..budget] + cleanSuffix;
+        }
+
         private List<DetectedChapter> ApplyChapterGroupings(
             List<DetectedChapter> chapters,
             List<List<int>>? groupings,
@@ -3478,9 +3625,11 @@ namespace LinguaReadApi.Controllers
                 {
                     var merged = new DetectedChapter
                     {
-                        Title = (titles != null && g < titles.Count && !string.IsNullOrWhiteSpace(titles[g]))
-                            ? titles[g]
-                            : groupChapters.First().Title,
+                        Title = ClampTextTitle(
+                            titles != null && g < titles.Count && !string.IsNullOrWhiteSpace(titles[g])
+                                ? titles[g]
+                                : groupChapters.First().Title,
+                            $"Part {mergedChapters.Count + 1}"),
                         Content = string.Join("\n\n", groupChapters.Select(c => c.Content).Where(t => !string.IsNullOrWhiteSpace(t))),
                         Blocks = groupChapters.Any(c => c.Blocks != null)
                             ? groupChapters.SelectMany(c => c.Blocks ?? new List<ReaderContentBlock>()).ToList()
@@ -3609,7 +3758,7 @@ namespace LinguaReadApi.Controllers
                                 {
                                     subSplitChapters.Add(new DetectedChapter
                                     {
-                                        Title = $"{chap.Title} - Part {i + 1}",
+                                        Title = ClampTextTitle(chap.Title, "Chapter", $" - Part {i + 1}"),
                                         Content = parts[i].PlainText,
                                         Blocks = parts[i].Blocks
                                     });
@@ -3626,7 +3775,7 @@ namespace LinguaReadApi.Controllers
                                 {
                                     subSplitChapters.Add(new DetectedChapter
                                     {
-                                        Title = $"{chap.Title} - Part {i + 1}",
+                                        Title = ClampTextTitle(chap.Title, "Chapter", $" - Part {i + 1}"),
                                         Content = textParts[i]
                                     });
                                 }

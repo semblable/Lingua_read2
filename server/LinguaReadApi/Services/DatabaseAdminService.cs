@@ -42,6 +42,7 @@ public sealed class DatabaseAdminService(IServiceProvider services, IConfigurati
                 await backupStream.CopyToAsync(file);
             await WithLegacyInstallationAsync((db, marker) =>
                 StagedDatabaseRestore.RestoreAsync(db, configuration, marker, archive, CancellationToken.None));
+            (services.GetService<ILanguageService>() as LanguageService)?.InvalidateLanguagesCache();
             return true;
         }
         catch (Exception ex)

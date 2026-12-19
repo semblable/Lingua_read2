@@ -155,6 +155,7 @@ services:
     image: ghcr.io/semblable/lingua-read-backup:${BACKUP_IMAGE_TAG:-latest}
     profiles: ["backup"]
     restart: unless-stopped
+    stop_grace_period: 60s
     depends_on:
       db:
         condition: service_healthy

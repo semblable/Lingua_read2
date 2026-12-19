@@ -1,4 +1,5 @@
-import { accountSession, invalidateAccount, isMultiUser, modeKey } from './accountSession';
+import { accountSession, invalidateAccount, isMultiUser, legacyOfflineRetired, modeKey } from './accountSession';
+import { hasGrant } from './accountLinks';
 import { prepareAccountBrowser } from './accountBootstrap';
 import { create } from 'zustand';
 import { authStatus, authLogin, authLogout, authSetup } from './api';
@@ -145,6 +146,22 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
           return;
         }
         if (isMultiUser()) return invalidateAccount();
+        if (legacyOfflineRetired()) {
+          if (hasGrant()) {
+            const refreshed = await authStatus();
+            if (revision !== authRevision) return;
+            if (refreshed.account) {
+              await prepareAccountBrowser(refreshed.account);
+              if (revision !== authRevision) return;
+              set({ isLoading: false, needsSetup: false, offlineAccess: false, localMode: false,
+                statusError: undefined, isAuthenticated: refreshed.authenticated,
+                user: refreshed.authenticated ? { id: refreshed.account.userId, username: refreshed.account.displayName } : null });
+              return;
+            }
+          }
+          window.location.replace('/');
+          return;
+        }
         legacyBooted = true;
         storage.setItem(modeKey, 'legacy-owner');
         set({ statusError: undefined });

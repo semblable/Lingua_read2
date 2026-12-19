@@ -67,6 +67,7 @@ seed "$B/db/db-175d.sql.gz"                175
 seed "$B/db/old-year/04/db-174d.sql.gz"    174
 seed "$B/db/fixture/db-10d.backup"         10
 seed "$B/db/fixture/db-3d.backup"          3
+seed "$B/db/fixture/db-inprogress.backup.partial" 0
 seed "$B/logs/fixture/api-40d.log"         40
 seed "$B/logs/fixture/api-20d.log"         20
 seed "$B/errors/fixture/api-40d.err"       40
@@ -115,6 +116,7 @@ check "a 174-day-old .sql.gz is not uploaded"          not_uploaded db/old-year/
 check "a 40-day-old log is not uploaded"               not_uploaded logs/fixture/api-40d.log
 check "a 40-day-old error extract is not uploaded"     not_uploaded errors/fixture/api-40d.err
 check "prod-refresh/ is not uploaded"                  not_uploaded prod-refresh/prod.backup
+check "a .partial dump is not uploaded"                not_uploaded db/fixture/db-inprogress.backup.partial
 
 check "Drive keeps a 60-day-old dump"                  exists "$DRIVE/db/fixture/db-60d.backup"
 check "Drive drops a 100-day-old dump"                 absent "$DRIVE/db/fixture/db-100d.backup"
@@ -170,6 +172,7 @@ check "dump still uploads when docker ps fails"        found "$DRIVE/db/$month" 
 check "webhook warns when docker ps fails"             grep -qF 'docker ps failed' /tmp/webhook.log
 
 # A fatal error (e.g. pg_dump failure) must exit non-zero, remove partial dump + rclone creds, and ping the failure webhook.
+rm -f "$B/db/fixture/db-inprogress.backup.partial"
 cat > /stubs/pg_dump <<'EOF'
 #!/bin/sh
 while [ $# -gt 0 ]; do
@@ -187,6 +190,51 @@ check "backup.sh exits non-zero when pg_dump fails"    [ "$fail_status" -ne 0 ]
 check "partial dump file is cleaned up on failure"     none_found "$B/db" -name '*.partial'
 check "/tmp/rclone.conf is absent after failure"       [ ! -e /tmp/rclone.conf ]
 check "webhook alerts when backup.sh fails"            grep -qF 'FAILED (exit' /tmp/webhook.log
+
+# Exclusive refresh/deploy lock blocks backup.sh cleanly without creating dumps.
+rm -f "$B/db/$month"/db-*.backup
+lock_rc=0
+(
+  exec 8>"$B/.refresh-from-prod.lock"
+  flock -n 8
+  set +e
+  BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-locked.log 2>&1
+  exit $?
+) || lock_rc=$?
+check "backup.sh refuses while exclusive refresh lock is held"  [ "$lock_rc" -ne 0 ]
+check "backup.sh reports active lock reason"                      grep -qF 'refresh or deploy lock is active' /tmp/backup-locked.log
+
+# SIGTERM during pg_dump triggers the EXIT failure webhook and cleans partial dumps and /tmp/rclone.conf.
+cat > /stubs/pg_dump <<'EOF'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = -f ]; then
+    echo partial > "$2"
+    echo $$ > /tmp/pg_dump.pid
+    sleep 30 &
+    wait $! || exit 143
+    exit 0
+  fi
+  shift
+done
+exit 1
+EOF
+chmod +x /stubs/pg_dump
+: > /tmp/webhook.log
+rm -f /tmp/pg_dump.pid
+BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-term.log 2>&1 &
+backup_pid=$!
+for _ in $(seq 1 30); do
+  if [ -s /tmp/pg_dump.pid ]; then break; fi
+  sleep 0.1
+done
+kill -TERM "$backup_pid" "$(cat /tmp/pg_dump.pid)" 2>/dev/null || true
+term_status=0
+wait "$backup_pid" || term_status=$?
+check "backup.sh exits non-zero on SIGTERM"              [ "$term_status" -ne 0 ]
+check "SIGTERM removes partial dump file"              none_found "$B/db" -name '*.partial'
+check "SIGTERM cleans /tmp/rclone.conf"                [ ! -e /tmp/rclone.conf ]
+check "SIGTERM triggers failure webhook"               grep -qF 'FAILED (exit' /tmp/webhook.log
 
 # --- notify.sh ------------------------------------------------------------------
 : > /tmp/webhook.log

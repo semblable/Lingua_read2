@@ -224,9 +224,13 @@ namespace LinguaReadApi.Services
         public async Task<bool> ResetLanguageContentAsync(int languageId, Guid userId)
         {
             var strategy = _context.Database.CreateExecutionStrategy();
+            var bookIdsToDelete = new List<int>();
+            var audioFilePathsToDelete = new List<string>();
+            var standaloneTextIds = new List<int>();
 
-            return await strategy.ExecuteAsync(async () =>
+            var reset = await strategy.ExecuteAsync(async () =>
             {
+                _context.ChangeTracker.Clear();
                 var languageExists = await _context.Languages
                     .AsNoTracking()
                     .AnyAsync(l => l.LanguageId == languageId);
@@ -245,22 +249,25 @@ namespace LinguaReadApi.Services
 
                 // The ExecuteDeleteAsync calls below bypass the change tracker, so nothing can tell
                 // afterwards which rows existed. Capture the media identities now and clean the disk
-                // up after the commit.
-                var bookIdsToDelete = await _context.Books
+                // up after the commit (preserving them across a lost-commit-ACK retry).
+                var books = await _context.Books
                     .Where(b => b.UserId == userId && b.LanguageId == languageId)
                     .Select(b => b.BookId)
                     .ToListAsync();
-                var audioFilePathsToDelete = await _context.Texts
+                if (books.Count > 0) bookIdsToDelete = books;
+                var audioPaths = await _context.Texts
                     .Where(t => t.UserId == userId && t.LanguageId == languageId
                              && t.IsAudioLesson && t.AudioFilePath != null)
                     .Select(t => t.AudioFilePath!)
                     .ToListAsync();
+                if (audioPaths.Count > 0) audioFilePathsToDelete = audioPaths;
                 // Candidates for a news article's lead photo: any text outside a book, since an
                 // article whose feed was removed is no longer marked as one.
-                var standaloneTextIds = await _context.Texts
+                var textIds = await _context.Texts
                     .Where(t => t.UserId == userId && t.LanguageId == languageId && t.BookId == null)
                     .Select(t => t.TextId)
                     .ToListAsync();
+                if (textIds.Count > 0) standaloneTextIds = textIds;
 
                 // SrsPhrase.WordId is Restrict, so remove phrases tied to this user's words in this language
                 // before deleting the words themselves.
@@ -332,20 +339,23 @@ namespace LinguaReadApi.Services
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync();
-
-                // Best-effort, after the commit: a disk failure must not undo the reset.
-                foreach (var bookId in bookIdsToDelete)
-                {
-                    BookAssetStorage.DeleteBookAssets(userId, bookId, webRoot: BookAssetStorage.ResolveWebRoot(WebRoot, _environment));
-                }
-                foreach (var audioPath in audioFilePathsToDelete)
-                {
-                    BookAssetStorage.DeleteAudioLessonFile(audioPath, webRoot: BookAssetStorage.ResolveWebRoot(WebRoot, _environment));
-                }
-                BookAssetStorage.DeleteNewsImages(userId, standaloneTextIds, webRoot: WebRoot, environment: _environment);
-
                 return true;
             });
+
+            if (!reset) return false;
+
+            // Best-effort, after the retriable commit: a disk failure must not undo the reset.
+            foreach (var bookId in bookIdsToDelete)
+            {
+                BookAssetStorage.DeleteBookAssets(userId, bookId, webRoot: BookAssetStorage.ResolveWebRoot(WebRoot, _environment));
+            }
+            foreach (var audioPath in audioFilePathsToDelete)
+            {
+                BookAssetStorage.DeleteAudioLessonFile(audioPath, webRoot: BookAssetStorage.ResolveWebRoot(WebRoot, _environment));
+            }
+            BookAssetStorage.DeleteNewsImages(userId, standaloneTextIds, webRoot: WebRoot, environment: _environment);
+
+            return true;
         }
 
         public async Task<IEnumerable<Language>> GetLanguagesForTranslationAsync()

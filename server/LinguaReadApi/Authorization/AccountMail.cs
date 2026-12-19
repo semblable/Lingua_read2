@@ -20,6 +20,7 @@ internal sealed record AccountAddress(string Key, string Value)
             return null;
         try
         {
+            if (address.Host.EndsWith('.')) return null;
             var asciiHost = Idn.GetAscii(address.Host);
             var canonical = $"{address.User}@{asciiHost}";
             if (canonical.Length > 254 || !MailAddress.TryCreate(canonical, out _)) return null;
@@ -86,59 +87,130 @@ public sealed class RecoveryMailQueue(AccountRuntime runtime, IAccountMail mail,
 {
     private const int MaxAttempts = 3;
     private const int Capacity = 64;
-    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
+    private const int FreshBurstLimit = 2;
+    private static readonly TimeSpan[] RetryBackoff = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30)];
 
-    private sealed record ResetGrant(string Digest, DateTimeOffset ExpiresAt);
+    private sealed record ResetGrant(Guid UserId, string Digest, DateTimeOffset ExpiresAt);
     private sealed record Delivery(AccountMessage Message, ResetGrant? Grant, int Attempts = 0);
 
-    private readonly Channel<Delivery> _firstAttempts = Channel.CreateBounded<Delivery>(
-        new BoundedChannelOptions(Capacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    private readonly object _queueLock = new();
+    private readonly Queue<Delivery> _notifications = new();
+    private readonly Queue<Guid> _resetOrder = new();
+    private readonly Dictionary<Guid, Delivery> _freshResets = new();
+    private readonly PriorityQueue<Delivery, DateTimeOffset> _retries = new();
+    private readonly Channel<byte> _wakeSignal = Channel.CreateBounded<byte>(
+        new BoundedChannelOptions(1) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
 
-    public void Enqueue(AccountMessage message) => Enqueue(new Delivery(message, null));
+    public void Enqueue(AccountMessage message)
+    {
+        var accepted = false;
+        lock (_queueLock)
+        {
+            if (_notifications.Count < Capacity)
+            {
+                _notifications.Enqueue(new Delivery(message, null));
+                accepted = true;
+            }
+        }
+        if (accepted) _wakeSignal.Writer.TryWrite(0);
+        else logger.LogWarning("The account notification mail queue is full.");
+    }
 
     internal void EnqueueReset(AccountMessage message, string digest, DateTimeOffset expiresAt) =>
-        Enqueue(new Delivery(message, new(digest, expiresAt)));
+        EnqueueReset(Guid.NewGuid(), message, digest, expiresAt);
 
-    private void Enqueue(Delivery delivery)
+    internal void EnqueueReset(Guid userId, AccountMessage message, string digest, DateTimeOffset expiresAt)
     {
-        if (!_firstAttempts.Writer.TryWrite(delivery))
-            logger.LogWarning("The account recovery mail queue is full.");
+        var delivery = new Delivery(message, new(userId, digest, expiresAt));
+        var accepted = false;
+        lock (_queueLock)
+        {
+            if (_freshResets.ContainsKey(userId))
+            {
+                // Coalesce in place for the same user without consuming another slot.
+                _freshResets[userId] = delivery;
+                accepted = true;
+            }
+            else if (_freshResets.Count < Capacity)
+            {
+                _freshResets[userId] = delivery;
+                _resetOrder.Enqueue(userId);
+                accepted = true;
+            }
+        }
+        if (accepted) _wakeSignal.Writer.TryWrite(0);
+        else logger.LogWarning("The account recovery mail queue is full.");
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (runtime.Mode != AccountMode.Online) return;
-        var retries = new PriorityQueue<Delivery, DateTimeOffset>();
+        var freshBurst = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
-            if (!_firstAttempts.Reader.TryRead(out var delivery))
+            Delivery? delivery = null;
+            TimeSpan? waitDelay = null;
+            lock (_queueLock)
             {
-                if (!retries.TryPeek(out _, out var due))
+                var now = clock.GetUtcNow();
+                if (_notifications.Count > 0)
                 {
-                    await _firstAttempts.Reader.WaitToReadAsync(stoppingToken);
-                    continue;
+                    delivery = _notifications.Dequeue();
                 }
+                else
+                {
+                    var retryDue = _retries.TryPeek(out _, out var dueAt) && dueAt <= now;
+                    if (_freshResets.Count > 0 && (!retryDue || freshBurst < FreshBurstLimit))
+                    {
+                        while (_resetOrder.Count > 0)
+                        {
+                            var userId = _resetOrder.Dequeue();
+                            if (_freshResets.Remove(userId, out var reset))
+                            {
+                                delivery = reset;
+                                freshBurst = retryDue ? freshBurst + 1 : 0;
+                                break;
+                            }
+                        }
+                    }
+                    else if (retryDue)
+                    {
+                        delivery = _retries.Dequeue();
+                        freshBurst = 0;
+                    }
+                    else if (_retries.TryPeek(out _, out var nextDue))
+                    {
+                        waitDelay = nextDue - now;
+                    }
+                }
+            }
 
-                var delay = due - clock.GetUtcNow();
-                if (delay > TimeSpan.Zero)
-                {
+            if (delivery == null)
+            {
+                if (waitDelay is { } delay && delay > TimeSpan.Zero)
                     await WaitForFirstAttemptOrRetryAsync(delay, stoppingToken);
-                    continue;
-                }
-                delivery = retries.Dequeue();
+                else
+                    await _wakeSignal.Reader.WaitToReadAsync(stoppingToken);
+                while (_wakeSignal.Reader.TryRead(out _)) { }
+                continue;
             }
 
             if (await TryDeliverAsync(delivery, stoppingToken)) continue;
             var attempts = delivery.Attempts + 1;
-            var retryAt = clock.GetUtcNow().Add(RetryDelay * attempts);
-            if (attempts < MaxAttempts && retries.Count < Capacity &&
-                (delivery.Grant == null || retryAt < delivery.Grant.ExpiresAt))
+            var retryDelay = attempts <= RetryBackoff.Length ? RetryBackoff[attempts - 1] : RetryBackoff[^1];
+            var retryAt = clock.GetUtcNow().Add(retryDelay);
+            lock (_queueLock)
             {
-                retries.Enqueue(delivery with { Attempts = attempts }, retryAt);
-            }
-            else
-            {
-                logger.LogWarning("Queued recovery mail dropped after {Attempts} attempts.", attempts);
+                var supersededInFresh = delivery.Grant is { } g && _freshResets.ContainsKey(g.UserId);
+                if (!supersededInFresh && attempts < MaxAttempts && _retries.Count < Capacity &&
+                    (delivery.Grant == null || retryAt < delivery.Grant.ExpiresAt))
+                {
+                    _retries.Enqueue(delivery with { Attempts = attempts }, retryAt);
+                }
+                else
+                {
+                    logger.LogWarning("Queued recovery mail dropped after {Attempts} attempts.", attempts);
+                }
             }
         }
     }
@@ -146,7 +218,7 @@ public sealed class RecoveryMailQueue(AccountRuntime runtime, IAccountMail mail,
     private async Task WaitForFirstAttemptOrRetryAsync(TimeSpan delay, CancellationToken stoppingToken)
     {
         using var wake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var arrival = _firstAttempts.Reader.WaitToReadAsync(wake.Token).AsTask();
+        var arrival = _wakeSignal.Reader.WaitToReadAsync(wake.Token).AsTask();
         var retry = Task.Delay(delay, clock, wake.Token);
         var ready = await Task.WhenAny(arrival, retry);
         await wake.CancelAsync();

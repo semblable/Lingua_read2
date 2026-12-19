@@ -17,7 +17,8 @@ internal sealed record InstallationDecision(Guid Id, string Mode, bool IsPending
 
 internal static class InstallationStartup
 {
-    private const long StartupLock = 7310196457830185711;
+        private const long StartupLock = 7310196457830185711;
+    internal const long AdvisoryLockKey = StartupLock;
     private const string HistoryTable = "__EFMigrationsHistory";
     private const string MarkerTable = "AccountInstallations";
     private const string LegacyBaseline = "20261212095315_AddSrsCardRemoval";
@@ -148,6 +149,9 @@ internal static class InstallationStartup
             if (decision.Mode == AccountMode.Legacy && observed.Marker == null &&
                 observed.Tables.Contains("Tags") && observed.Users.SequenceEqual([LocalMode.OwnerId]))
                 await CheckLegacyTagsAsync(sql, cancellationToken);
+            if (observed.Tables.Contains("Tags") && observed.History.Count > 0 &&
+                string.CompareOrdinal(observed.History[^1], AccountModesBaseline) >= 0)
+                await PreflightTagsAsync(db, cancellationToken);
             var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
             var emailUpgradePending = false;
             if (observed.Marker is { Ready: true } ready)
@@ -201,23 +205,75 @@ internal static class InstallationStartup
             else if (observed.Marker is { Ready: true } upgradedReady &&
                 (observed.History.Count == 0 || observed.History[^1] != knownHistory[^1]))
                 await VerifyReadyAsync(db, upgradedReady, cancellationToken);
+            await ReconcileTagKeysAsync(db, cancellationToken);
             if (!host.Ready) WriteRecord(recordPath, host with { Ready = true });
         }, cancellationToken);
     }
 
-    // Mirror AddAccountModes before writing even a pending host record. Only
+    // Mirror Tag.NormalizeName before writing even a pending host record. Only
     // the original owner can decide whether two equivalent labels should merge.
     private static async Task CheckLegacyTagsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await using var check = new NpgsqlCommand("""
-            SELECT EXISTS (
-                SELECT 1 FROM "Tags" GROUP BY lower(regexp_replace("Name", '^[[:space:]]+|[[:space:]]+$', '', 'g'))
-                HAVING count(*) > 1 OR length(lower(regexp_replace("Name", '^[[:space:]]+|[[:space:]]+$', '', 'g'))) NOT BETWEEN 1 AND 50
-            )
-            """, connection);
-        if (await check.ExecuteScalarAsync(ct) is true)
-            throw new InvalidOperationException("Installation check failed before migration. " +
-                "Rename invalid or colliding legacy book tags on the original installation before upgrading.");
+        await using var check = new NpgsqlCommand("""SELECT "Name" FROM "Tags" ORDER BY "TagId" """, connection);
+        await using var reader = await check.ExecuteReaderAsync(ct);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct))
+        {
+            var normalized = Tag.NormalizeName(reader.IsDBNull(0) ? null : reader.GetString(0));
+            if (normalized.Length is 0 or > 50 || !seen.Add(normalized))
+                throw new InvalidOperationException("Installation check failed before migration. " +
+                    "Rename invalid or colliding legacy book tags on the original installation before upgrading.");
+        }
+    }
+
+    internal static async Task<List<(int TagId, Guid UserId, string NormalizedName)>> PreflightTagsAsync(
+        AppDbContext db, CancellationToken ct)
+    {
+        var rows = await db.Tags.AsNoTracking()
+            .Select(t => new { t.TagId, t.UserId, t.Name, t.NormalizedName })
+            .OrderBy(t => t.TagId)
+            .ToListAsync(ct);
+        var mismatches = new List<(int TagId, Guid UserId, string NormalizedName)>();
+        foreach (var ownerGroup in rows.GroupBy(r => r.UserId))
+        {
+            foreach (var keyGroup in ownerGroup.GroupBy(r => Tag.NormalizeName(r.Name), StringComparer.Ordinal))
+            {
+                if (keyGroup.Key.Length is 0 or > 50 || keyGroup.Count() > 1)
+                {
+                    var ids = string.Join(",", keyGroup.OrderBy(r => r.TagId).Select(r => r.TagId));
+                    throw new InvalidOperationException(
+                        $"Invalid or colliding book tags for owner {ownerGroup.Key:D}, tag IDs {{{ids}}}. Correct the names before retrying the upgrade.");
+                }
+                var row = keyGroup.First();
+                if (!string.Equals(row.NormalizedName, keyGroup.Key, StringComparison.Ordinal))
+                    mismatches.Add((row.TagId, row.UserId, keyGroup.Key));
+            }
+        }
+        return mismatches;
+    }
+
+    internal static async Task ReconcileTagKeysAsync(AppDbContext db, CancellationToken ct)
+    {
+        var mismatches = await PreflightTagsAsync(db, ct);
+        if (mismatches.Count == 0) return;
+        await AccountLifecycle.AtomicAsync(db, async () =>
+        {
+            var currentMismatches = await PreflightTagsAsync(db, ct);
+            if (currentMismatches.Count == 0) return true;
+            var ids = currentMismatches.Select(m => m.TagId).ToList();
+            var tags = await db.Tags.Where(t => ids.Contains(t.TagId)).ToDictionaryAsync(t => t.TagId, ct);
+            if (db.Database.IsRelational())
+            {
+                // Uppercase placeholders cannot collide with lowercase Tag.NormalizeName keys during swaps.
+                foreach (var (tagId, _, _) in currentMismatches)
+                    tags[tagId].NormalizedName = $"__RECONCILE_{tagId}";
+                await db.SaveChangesAsync(ct);
+            }
+            foreach (var (tagId, _, normalized) in currentMismatches)
+                tags[tagId].NormalizedName = normalized;
+            await db.SaveChangesAsync(ct);
+            return true;
+        });
     }
 
     private static async Task VerifyAndBackfillAsync(AppDbContext db, AccountInstallation marker,
@@ -335,6 +391,7 @@ internal static class InstallationStartup
         var target = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{builder.Host.ToLowerInvariant()}:{builder.Port}/{builder.Database}")));
         builder.Pooling = false;
+        builder.KeepAlive = 30;
         await using var connection = new NpgsqlConnection(builder.ConnectionString);
         await connection.OpenAsync(cancellationToken);
         await using var lockCommand = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", connection);
@@ -342,6 +399,10 @@ internal static class InstallationStartup
         lockCommand.CommandTimeout = 600;
         await lockCommand.ExecuteNonQueryAsync(cancellationToken);
         await action(db, connection, recordPath, target);
+        await using var unlockCommand = new NpgsqlCommand("SELECT pg_advisory_unlock(@key)", connection);
+        unlockCommand.Parameters.AddWithValue("key", StartupLock);
+        if (await unlockCommand.ExecuteScalarAsync(cancellationToken) is not true)
+            throw new InvalidOperationException("Lost the PostgreSQL startup lock before completing.");
     }
 
     private static async Task<FileStream> OpenHostLockAsync(string path, CancellationToken cancellationToken)
@@ -349,11 +410,20 @@ internal static class InstallationStartup
         for (var attempt = 0; ; attempt++)
         {
             try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException) when (attempt < 1200)
+            catch (IOException ex) when (attempt < 1200 && IsLockContention(ex))
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
             }
         }
+    }
+
+    private static bool IsLockContention(IOException ex)
+    {
+        if (ex.GetType() != typeof(IOException)) return false;
+        var hr = ex.HResult;
+        return OperatingSystem.IsWindows()
+            ? hr is unchecked((int)0x80070020) or unchecked((int)0x80070021)
+            : hr is 11 or 35 or 13;
     }
 
     internal static InstallationRecord? ReadRecord(string path)

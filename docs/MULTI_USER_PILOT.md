@@ -17,7 +17,9 @@ The [next staging baseline](https://github.com/semblable/Lingua_read2/actions/ru
 passed at `77d0e36b`. The external health and compression checks ran with
 certificate verification disabled on staging. They cannot establish trusted
 HTTPS. The [follow-up fixes](MULTI_USER_IMPLEMENTATION_PLAN.md#review-follow-up-after-77d0e36b)
-change the database schema. Read the upgrade notes before reusing a pilot.
+change the database schema. Subsequent post-`38a64195` review hardening is
+tracked in [review follow-up after 38a64195](MULTI_USER_IMPLEMENTATION_PLAN.md#review-follow-up-after-38a64195)
+without adding a new EF migration. Read the upgrade notes before reusing a pilot.
 
 1. Repeat the [three isolated Docker fixtures](../client/lingua-read-client/app-smoke/README.md)
    and the [upgrade and rollback drill](../verification/README.md#previous-release-cutover).
@@ -171,8 +173,12 @@ If a cutover marker remains, keep staging offline. Preserve the entire
 and installation record. Recover a matching set and verify it in isolation
 before clearing the marker. Never remove the marker to bypass a failed check.
 
-Before recreating the API, deployment requires database readiness, an
-unambiguous account schema result and a compatible target image. Check
+Before recreating the API, deployment stages uploaded Compose files and `.env`
+updates under `.deploy-staging` (with `BACKUP_ENV` preserved for the backup
+sidecar) and promotes them only after database readiness, an unambiguous
+dynamic `__EFMigrationsHistory` account schema result and a compatible target
+image check pass. Pre-deploy dumps are written under `predeploy` (`0700`
+directory, `0600` dump files). Check
 database connectivity and migration history if the guard fails. Roll back
 across schema boundaries only by restoring an offline checkpoint with
 matching media, keys, configuration and images. The automatic database dump
@@ -251,7 +257,15 @@ the previous credentials and requires a fresh proof by email.
 
 Host backup creates a PostgreSQL archive only. Both `host restore` and
 legacy in-app restore replace database contents after checking a staged copy.
-Use only a trusted archive from the same installation and mode. The PostgreSQL
+`host restore` requires exclusive access to the live database (stop the API
+and other database connections before running it) and purges pending claims,
+enrollments and grants before running the online email-normalization upgrade
+preflight. While an online email-normalization upgrade is pending, `host status`
+reports it and mutating `host` commands other than `restore` refuse to run.
+Online email-change requests return uniform `204` responses without sending mail
+when the target address is unavailable, and operator enrollment/invite reissue
+can preempt an unverified pending email-change grant. Use only a trusted
+archive from the same installation and mode. The PostgreSQL
 role needs permission to create a temporary database. Ensure space for both
 databases and a second dump. Restore matching keys (including `installation.json`
 in `api_dp_keys`) and media separately. Restore revokes credentials and pauses

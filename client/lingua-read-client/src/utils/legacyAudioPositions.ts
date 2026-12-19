@@ -8,6 +8,7 @@ const acknowledgementKey = (key: string) => acknowledgementPrefix + key.slice(po
 type AudioPosition = {
   position: number;
   trackId?: number | string | null;
+  timestamp?: number;
   origin?: { owner: string; installation: string | null };
 };
 
@@ -32,6 +33,32 @@ export function acknowledgeAudioPosition(key: string, raw: string): void {
     // An in-flight save must only acknowledge the snapshot it actually sent.
     if (legacyOfflineRetired() || localStorage.getItem(key) !== raw) return;
     if (parseAudioPosition(raw)) localStorage.setItem(acknowledgementKey(key), raw);
+  } catch { /* Keep the original snapshot when storage is unavailable. */ }
+}
+
+export function acknowledgeSyncedAudioPosition(
+  kind: 'book' | 'lesson',
+  owner: string | undefined,
+  id: number | string,
+  position: number | null,
+  trackId?: number | string | null
+): void {
+  if (position === null || legacyOfflineRetired()) return;
+  try {
+    const installation = localStorage.getItem('linguaReadLegacyInstallation');
+    const keys = owner
+      ? [`${positionPrefix}${kind}:${encodeURIComponent(owner)}:${id}`, `${positionPrefix}${kind}:${id}`]
+      : [`${positionPrefix}${kind}:${id}`];
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue;
+      const parsed = parseAudioPosition(raw);
+      if (!parsed || parsed.position !== position) continue;
+      if (kind === 'book' && trackId !== undefined && parsed.trackId !== trackId) continue;
+      if (parsed.origin && ((owner && parsed.origin.owner !== owner) ||
+          (parsed.origin.installation && parsed.origin.installation !== installation))) continue;
+      acknowledgeAudioPosition(key, raw);
+    }
   } catch { /* Keep the original snapshot when storage is unavailable. */ }
 }
 

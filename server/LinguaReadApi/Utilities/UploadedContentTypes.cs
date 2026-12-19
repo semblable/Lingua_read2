@@ -58,9 +58,10 @@ namespace LinguaReadApi.Utilities
             _ => throw new ArgumentOutOfRangeException(nameof(prefix), prefix, "No content types are defined for this static prefix."),
         };
 
-        /// <summary>StaticFileOptions.OnPrepareResponse hook: sandboxes SVG responses.</summary>
+        /// <summary>StaticFileOptions.OnPrepareResponse hook: adds nosniff and sandboxes SVG responses.</summary>
         public static void SandboxScriptableFiles(StaticFileResponseContext context)
         {
+            context.Context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             if (context.File.Name.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
             {
                 context.Context.Response.Headers.ContentSecurityPolicy = SvgPolicy;

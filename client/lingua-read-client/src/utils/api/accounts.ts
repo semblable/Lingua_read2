@@ -1,15 +1,28 @@
 import { API_URL } from './client';
-import { accountAbortSignal, accountHeaders, accountSession, announceChange, checkSessionResponse, invalidateAccount, lockedContext, protocol } from '../accountSession';
+import { authStatus } from './auth';
+import { accountAbortSignal, accountHeaders, accountSession, announceChange, checkSessionResponse, invalidateAccount, isMultiUser, lockedContext, protocol } from '../accountSession';
 
 export type Profile = { id: string; displayName: string; isLocked: boolean };
 
 export async function accountRequest<T = void>(path: string, data?: unknown, method = data === undefined ? 'GET' : 'POST'): Promise<T> {
-  const response = await fetch(API_URL + path, {
-    method, credentials: 'same-origin', cache: 'no-store',
-    headers: { ...protocol, ...accountHeaders(true), 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-    signal: accountAbortSignal(),
-    body: data === undefined ? undefined : JSON.stringify(data)
-  });
+  const signal = accountAbortSignal();
+  let response: Response;
+  try {
+    response = await fetch(API_URL + path, {
+      method, credentials: 'same-origin', cache: 'no-store',
+      headers: { ...protocol, ...accountHeaders(true), 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      signal,
+      body: data === undefined ? undefined : JSON.stringify(data)
+    });
+  } catch (error) {
+    if (isMultiUser() && !signal?.aborted && error instanceof TypeError) {
+      window.dispatchEvent(new Event('linguaread:unavailable'));
+    }
+    throw error;
+  }
+  if (isMultiUser() && (response.status === 502 || response.status === 504)) {
+    window.dispatchEvent(new Event('linguaread:unavailable'));
+  }
   const result = await response.json().catch(() => null);
   if (!response.ok) {
     if (result?.code === 'stale_context' || (response.status === 401 && result?.code !== 'invalid_credentials' && accountSession()?.isAuthenticated)) invalidateAccount();
@@ -29,9 +42,25 @@ export async function signOutAccount(retry = false): Promise<boolean> {
   } catch {
     context = retry ? unconfirmedContext : accountSession()?.sessionContext;
   }
-  if (!context) return false;
+  if (!context) {
+    if (retry) {
+      const current = await authStatus().catch(() => null);
+      if (current?.account?.isAuthenticated && current.account.sessionContext) {
+        context = current.account.sessionContext;
+      } else if (current && !current.account?.isAuthenticated) {
+        window.dispatchEvent(new Event('linguaread:signed-out'));
+        window.location.replace('/');
+        return true;
+      } else {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
   unconfirmedContext = context;
   try { localStorage.setItem(lockedContext, context); } catch { /* keep in-memory fallback */ }
+  window.dispatchEvent(new Event('linguaread:signing-out'));
   invalidateAccount();
   announceChange();
   try {
@@ -44,6 +73,7 @@ export async function signOutAccount(retry = false): Promise<boolean> {
       try {
         if (localStorage.getItem(lockedContext) === context) localStorage.removeItem(lockedContext);
       } catch { /* continue logout */ }
+      window.dispatchEvent(new Event('linguaread:signed-out'));
       window.location.replace('/');
       return true;
     }

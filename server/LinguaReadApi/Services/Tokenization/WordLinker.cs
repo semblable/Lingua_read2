@@ -176,7 +176,7 @@ namespace LinguaReadApi.Services.Tokenization
                         if (pendingAlias != null) { existingWords[wordTerm] = pendingAlias; continue; }
                         if (korean?.ContainsExact(wordTerm) == true)
                             throw new InvalidOperationException("Ambiguous saved Korean terms share this lookup key. Preserve and resolve the records before linking this text.");
-                        if (Tokenizer.IsPureNumericToken(wordTerm))
+                        if (Tokenizer.IsPureNumericToken(wordTerm) || wordTerm.Length > 100)
                             continue;
                         var newWord = new Word
                         {
@@ -250,8 +250,7 @@ namespace LinguaReadApi.Services.Tokenization
             Guid userId,
             CancellationToken cancellationToken)
         {
-            if (Tokenizer.RequiresNormalizedVocabularyLookup(language?.Code)
-                || Tokenizer.RequiresLookupFallback(language?.Code)
+            if ((language != null && Tokenizer.NeedsNormalizedDatabaseMatch(language))
                 // Leading apostrophes can be stored as curly quotes; reuse the saved ID.
                 || uniqueWords.Any(term => term.StartsWith("'", StringComparison.Ordinal)))
             {
@@ -282,6 +281,7 @@ namespace LinguaReadApi.Services.Tokenization
                         }
 
                         if (key == foldedTerm
+                            && term.Length <= 100
                             && !index.ContainsKey(term)
                             && Tokenizer.ShouldPromoteFoldedTerm(word.Term, term, language)
                             && promotedWordIds.Add(word.WordId))
@@ -488,14 +488,21 @@ namespace LinguaReadApi.Services.Tokenization
             return result;
         }
 
-        private static async Task<int> RewriteTermAsync(
+        internal static async Task<int> RewriteTermAsync(
             AppDbContext context,
             int wordId,
             string term,
             CancellationToken cancellationToken)
         {
+            if (term.Length > 100) return 0;
+            var tx = context.Database.IsRelational() ? context.Database.CurrentTransaction : null;
+            var savepoint = tx != null ? $"rewrite_word_{wordId}" : null;
             try
             {
+                if (tx != null && savepoint != null)
+                    await tx.CreateSavepointAsync(savepoint, cancellationToken);
+
+                int updated;
                 if (!context.Database.IsRelational())
                 {
                     var tracked = await context.Words.FindAsync(new object[] { wordId }, cancellationToken);
@@ -509,17 +516,26 @@ namespace LinguaReadApi.Services.Tokenization
                     tracked.Term = term;
                     await context.SaveChangesAsync(cancellationToken);
                     context.Entry(tracked).State = EntityState.Detached;
-                    return 1;
+                    updated = 1;
                 }
-                return await context.Words
-                    .Where(w => w.WordId == wordId)
-                    .ExecuteUpdateAsync(s => s.SetProperty(w => w.Term, term), cancellationToken);
+                else
+                {
+                    updated = await context.Words
+                        .Where(w => w.WordId == wordId)
+                        .ExecuteUpdateAsync(s => s.SetProperty(w => w.Term, term), cancellationToken);
+                }
+
+                if (tx != null && savepoint != null)
+                    await tx.ReleaseSavepointAsync(savepoint, cancellationToken);
+                return updated;
             }
             catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException)
             {
                 // A reader save inserted the same term since the read above (the
-                // unique index says no), or the term outgrew the column. The new
-                // row is the one lookups find; leave this one as it is.
+                // unique index says no), or the term outgrew the column. Roll back
+                // only the savepoint so the outer PostgreSQL transaction stays usable.
+                if (tx != null && savepoint != null)
+                    await tx.RollbackToSavepointAsync(savepoint, cancellationToken);
                 return 0;
             }
         }

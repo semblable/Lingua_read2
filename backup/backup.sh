@@ -24,12 +24,25 @@ on_exit() {
   fi
 }
 trap 'on_exit $?' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 hc /start
 
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 YEAR=$(date +%Y)
 MONTH=$(date +%m)
 BACKUP_DIR=/backups
+mkdir -p "$BACKUP_DIR"
+exec 9>>"$BACKUP_DIR/.refresh-from-prod.lock"
+lock_acquired=0
+for _ in $(seq 1 10); do
+  if flock -sn 9; then
+    lock_acquired=1
+    break
+  fi
+  sleep 1
+done
+[ "$lock_acquired" -eq 1 ] || { echo "[backup] ERROR: refresh or deploy lock is active" >&2; exit 1; }
 # One Drive folder per environment, and no default on purpose: `rclone sync` below makes the
 # destination match the source, so staging writing into production's folder would move every
 # production media file into deleted/. _deploy.yml appends BACKUP_ENV to .env.
@@ -80,7 +93,7 @@ LOG_KEEP=30d
 echo "[rclone] Uploading..."
 cp /rclone/rclone.conf /tmp/rclone.conf
 upload() {
-  rclone copy "$BACKUP_DIR/$1" "$REMOTE/$1" --max-age "$2" --config /tmp/rclone.conf --log-level INFO
+  rclone copy "$BACKUP_DIR/$1" "$REMOTE/$1" --max-age "$2" --exclude '*.partial' --config /tmp/rclone.conf --log-level INFO
 }
 upload db     "$DB_KEEP"
 upload logs   "$LOG_KEEP"

@@ -92,6 +92,10 @@ namespace LinguaReadApi.Controllers
             {
                 return BadRequest("The term has no characters left after normalization.");
             }
+            if (normalizedTerm.Length > 100)
+            {
+                return BadRequest("Term must be at most 100 characters after normalization.");
+            }
 
             // Normalize legacy headwords through the same language-scoped table
             // as new tokens; database lower() cannot fold script variants.
@@ -750,6 +754,11 @@ namespace LinguaReadApi.Controllers
             {
                 return BadRequest("Term list cannot be empty.");
             }
+            if (HttpContext?.RequestServices?.GetService<LinguaReadApi.Authorization.AccountRuntime>()?.IsNewMode == true &&
+                termsToAdd.Count > 2000)
+            {
+                return BadRequest(new { message = "At most 2,000 terms can be submitted per batch." });
+            }
 
             // Fetch the language so terms can be normalized through the shared
             // tokenizer helper (locale-aware trim+lowercase).
@@ -896,7 +905,7 @@ namespace LinguaReadApi.Controllers
             foreach (var termDto in termsToAdd)
             {
                 var trimmedTerm = Tokenizer.NormalizeKey(termDto.Term ?? string.Empty, language);
-                if (string.IsNullOrWhiteSpace(trimmedTerm)) continue;
+                if (string.IsNullOrWhiteSpace(trimmedTerm) || trimmedTerm.Length > 100) continue;
 
                 if (existingWordsLookup.TryGetValue(trimmedTerm, out var existingWord))
                 {

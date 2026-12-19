@@ -1,24 +1,46 @@
 using System.Net;
 using System.Net.Sockets;
-using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LinguaReadApi.Authorization;
 
 public sealed class AccountThrottles : IDisposable
 {
-    private readonly MemoryCache _sourceBuckets = new(new MemoryCacheOptions { SizeLimit = 20000 });
-    private readonly MemoryCache _targetBuckets = new(new MemoryCacheOptions { SizeLimit = 20000 });
+    internal const int DefaultMaxOperationBuckets = 4096;
+    internal const int DefaultMaxTotalBuckets = 20000;
+
+    private readonly TimeProvider _clock;
+    private readonly int _maxOperationBuckets;
+    private readonly int _maxTotalBuckets;
+    private readonly Dictionary<string, Dictionary<string, Bucket>> _sourcePartitions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, Bucket>> _targetPartitions = new(StringComparer.Ordinal);
+    private int _sourceTotal;
+    private int _targetTotal;
     private readonly object _lock = new();
+
+    public AccountThrottles() : this(TimeProvider.System) { }
+
+    [ActivatorUtilitiesConstructor]
+    public AccountThrottles(TimeProvider clock)
+        : this(clock, DefaultMaxOperationBuckets, DefaultMaxTotalBuckets) { }
+
+    internal AccountThrottles(TimeProvider clock, int maxOperationBuckets, int maxTotalBuckets)
+    {
+        _clock = clock;
+        _maxOperationBuckets = maxOperationBuckets;
+        _maxTotalBuckets = maxTotalBuckets;
+    }
 
     internal bool Admit(HttpContext context, string operation, string? target, int perSource, int perTarget,
         TimeSpan? window = null)
     {
         var source = CanonicalSource(context.Connection.RemoteIpAddress);
         var interval = window ?? TimeSpan.FromMinutes(10);
+        var now = _clock.GetUtcNow();
         lock (_lock)
         {
-            return Take(_sourceBuckets, $"source:{operation}:{source}", perSource, interval) &&
-                (target == null || Take(_targetBuckets, $"target:{operation}:{target}", perTarget, interval));
+            return Take(_sourcePartitions, ref _sourceTotal, operation, source, perSource, interval, now) &&
+                (target == null || Take(_targetPartitions, ref _targetTotal, operation, target, perTarget, interval, now));
         }
     }
 
@@ -35,21 +57,63 @@ public sealed class AccountThrottles : IDisposable
         return address.ToString();
     }
 
-    private static bool Take(MemoryCache cache, string key, int limit, TimeSpan window)
+    private bool Take(Dictionary<string, Dictionary<string, Bucket>> partitions, ref int totalCount,
+        string operation, string key, int limit, TimeSpan window, DateTimeOffset now)
     {
-        if (!cache.TryGetValue<Bucket>(key, out var bucket) || bucket == null)
+        if (!partitions.TryGetValue(operation, out var partition))
         {
-            bucket = new Bucket();
-            cache.Set(key, bucket, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = window });
+            partition = new Dictionary<string, Bucket>(StringComparer.Ordinal);
+            partitions[operation] = partition;
         }
-        return ++bucket.Count <= limit;
+
+        if (partition.TryGetValue(key, out var bucket))
+        {
+            if (bucket.ExpiresAt > now)
+                return ++bucket.Count <= limit;
+            partition.Remove(key);
+            totalCount--;
+        }
+
+        if (partition.Count >= _maxOperationBuckets)
+            totalCount -= SweepExpired(partition, now);
+        if (totalCount >= _maxTotalBuckets)
+            SweepAllExpired(partitions, ref totalCount, now);
+
+        // Fail closed when capacity remains exhausted after synchronous expiration sweep.
+        if (partition.Count >= _maxOperationBuckets || totalCount >= _maxTotalBuckets)
+            return false;
+
+        partition[key] = new Bucket(1, now + window);
+        totalCount++;
+        return 1 <= limit;
     }
 
-    public void Dispose()
+    private static int SweepExpired(Dictionary<string, Bucket> partition, DateTimeOffset now)
     {
-        _sourceBuckets.Dispose();
-        _targetBuckets.Dispose();
+        List<string>? expired = null;
+        foreach (var (k, bucket) in partition)
+        {
+            if (bucket.ExpiresAt <= now)
+                (expired ??= []).Add(k);
+        }
+        if (expired == null) return 0;
+        foreach (var k in expired)
+            partition.Remove(k);
+        return expired.Count;
     }
 
-    private sealed class Bucket { public int Count; }
+    private static void SweepAllExpired(Dictionary<string, Dictionary<string, Bucket>> partitions,
+        ref int totalCount, DateTimeOffset now)
+    {
+        foreach (var partition in partitions.Values)
+            totalCount -= SweepExpired(partition, now);
+    }
+
+    public void Dispose() { }
+
+    private sealed class Bucket(int count, DateTimeOffset expiresAt)
+    {
+        public int Count = count;
+        public readonly DateTimeOffset ExpiresAt = expiresAt;
+    }
 }

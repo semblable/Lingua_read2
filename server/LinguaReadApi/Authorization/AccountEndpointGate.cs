@@ -106,7 +106,14 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
             (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method));
         if (media && endpoint == null)
         {
-            if (await CheckSessionAsync(context, verified: VerifiedAccountSession.Get(context)))
+            var verifiedMedia = VerifiedAccountSession.Get(context);
+            if (verifiedMedia != null &&
+                request.Headers[AccountSessions.ProtocolHeader] != AccountSessions.ProtocolVersion)
+            {
+                await Reject(context, StatusCodes.Status409Conflict, "obsolete_client");
+                return;
+            }
+            if (await CheckSessionAsync(context, verified: verifiedMedia))
                 await next(context);
             return;
         }

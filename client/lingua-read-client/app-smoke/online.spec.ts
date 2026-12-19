@@ -117,9 +117,13 @@ test('trusted HTTPS, STARTTLS enrollment, two private libraries, reset and suspe
   for (const [reader, peer] of [[a, b], [b, a]]) {
     for (const { tab, headers } of [peer, { tab: page, headers: op }]) {
       expect((await tab.request.get(reader.word, { headers })).status()).toBe(404);
-      expect([403, 404]).toContain((await tab.request.get(reader.media, { headers: { ...headers, Range: 'bytes=0-8' } })).status());
+      const mediaResponse = await tab.request.get(reader.media, { headers: { ...headers, Range: 'bytes=0-8' } });
+      expect(mediaResponse.status()).toBe(404);
+      expect(mediaResponse.headers()['etag']).toBeUndefined();
+      expect(mediaResponse.headers()['content-range']).toBeUndefined();
     }
   }
+  expect((await page.request.post('/api/Internal/upload/session', { headers: op })).status()).toBe(404);
 
   const reset = await browser.newPage({ baseURL });
   await reset.goto('/');

@@ -7,8 +7,10 @@ import { acknowledgeAudioPosition, parseAudioPosition, pendingDownloadPositionPr
 import { productionSyncHandlers } from '../utils/offline/handlers';
 import { drain } from '../utils/offline/syncQueue';
 import { pendingDownloadPositions } from '../utils/offline/downloadProgress';
-import { getAudiobookProgress, getAudioLessonProgress, updateAudioLessonProgress } from '../utils/api/audiobook';
+import { getAudiobookProgress, getAudioLessonProgress, updateAudiobookProgress, updateAudioLessonProgress } from '../utils/api/audiobook';
 import { offlineSessionRevision } from '../utils/offline/events';
+
+const savedProgressMessage = /^(Audiobook|Audio lesson) progress (?:updated successfully(?: \(recovered from race condition\))?|is older than stored value; ignored)\.$/;
 
 async function verifySavedAudioPositions(positions: Awaited<ReturnType<typeof readLegacyBrowserWork>>['positions'], owner: string) {
   const session = offlineSessionRevision();
@@ -23,11 +25,43 @@ async function verifySavedAudioPositions(positions: Awaited<ReturnType<typeof re
         (position.origin && (position.origin.owner !== owner ||
           (position.origin.installation && position.origin.installation !== installation)))) continue;
 
-    const matchesServer = kind === 'book'
-      ? await getAudiobookProgress(id).then(progress => progress?.currentAudiobookPosition === position.position &&
-          progress?.currentAudiobookTrackId === position.trackId).catch(() => false)
-      : await getAudioLessonProgress(id).then(progress => progress?.currentPosition === position.position).catch(() => false);
-    if (session === offlineSessionRevision() && matchesServer) acknowledgeAudioPosition(key, raw);
+    let statusError: number | undefined;
+    let resolved = false;
+    try {
+      if (kind === 'book') {
+        const progress = await getAudiobookProgress(id);
+        const serverNewer = position.timestamp != null && !!progress?.updatedAt &&
+          Date.parse(progress.updatedAt) >= position.timestamp;
+        if ((progress?.currentAudiobookPosition === position.position && progress?.currentAudiobookTrackId === position.trackId) ||
+            serverNewer) {
+          resolved = true;
+        } else if (position.timestamp != null && position.trackId !== undefined) {
+          const updated = await updateAudiobookProgress(id, {
+            currentAudiobookTrackId: typeof position.trackId === 'number' ? position.trackId : null,
+            currentAudiobookPosition: position.position,
+          }, { clientUpdatedAt: new Date(position.timestamp).toISOString() }).catch(() => null);
+          const msg = (updated as { message?: unknown } | null)?.message;
+          if (typeof msg === 'string' && savedProgressMessage.test(msg)) resolved = true;
+        }
+      } else {
+        const progress = await getAudioLessonProgress(id);
+        const serverNewer = position.timestamp != null && !!progress?.updatedAt &&
+          Date.parse(progress.updatedAt) >= position.timestamp;
+        if (progress?.currentPosition === position.position || serverNewer) {
+          resolved = true;
+        } else if (position.timestamp != null) {
+          const updated = await updateAudioLessonProgress(id, {
+            currentPosition: position.position,
+          }, { clientUpdatedAt: new Date(position.timestamp).toISOString() }).catch(() => null);
+          const msg = (updated as { message?: unknown } | null)?.message;
+          if (typeof msg === 'string' && savedProgressMessage.test(msg)) resolved = true;
+        }
+      }
+    } catch (err) {
+      statusError = (err as { status?: number } | null)?.status;
+      if (statusError === 404) resolved = true;
+    }
+    if (session === offlineSessionRevision() && resolved) acknowledgeAudioPosition(key, raw);
   }
 }
 
@@ -56,6 +90,7 @@ export function BrowserPreparation() {
         }
         const result = await drain(productionSyncHandlers);
         failed = result.failed > 0 || !!result.authRequired;
+        work = await readLegacyBrowserWork();
         if (owner && normalizeAuthUserId(useAuthStore.getState().user?.id) === owner) {
           await verifySavedAudioPositions(work.positions, owner);
         }

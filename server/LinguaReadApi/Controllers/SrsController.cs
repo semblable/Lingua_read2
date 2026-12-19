@@ -313,8 +313,9 @@ namespace LinguaReadApi.Controllers
                     var settings = await _context.UserSettings.FirstOrDefaultAsync(u => u.UserId == userId);
                     var day = DayContext(settings, timezoneOffsetMinutes, now);
                     var scheduler = new SrsScheduler(day.Options);
-                    var replayed = await FindReplayedReviewAsync(userId, dto.ClientEventId!, scheduler, now);
-                    if (replayed != null) return Ok(replayed);
+                    var replay = await FindReplayedReviewAsync(userId, dto, scheduler, now);
+                    if (replay.Conflict) return Conflict(new { Message = "Event ID was already used for a different review." });
+                    if (replay.Result != null) return Ok(replay.Result);
                     throw;
                 }
             }
@@ -331,8 +332,9 @@ namespace LinguaReadApi.Controllers
             // already applied: report the stored result instead of grading the card twice.
             if (!string.IsNullOrEmpty(dto.ClientEventId))
             {
-                var replayed = await FindReplayedReviewAsync(userId, dto.ClientEventId, scheduler, now);
-                if (replayed != null) return Ok(replayed);
+                var replay = await FindReplayedReviewAsync(userId, dto, scheduler, now);
+                if (replay.Conflict) return Conflict(new { Message = "Event ID was already used for a different review." });
+                if (replay.Result != null) return Ok(replay.Result);
             }
 
             var reviewCard = await _context.SrsCardReviews
@@ -584,6 +586,8 @@ namespace LinguaReadApi.Controllers
             card.Difficulty = lastLog.OldDifficulty;
             card.Lapses = lastLog.OldLapses;
 
+            var settings = await _context.UserSettings.FirstOrDefaultAsync(u => u.UserId == userId);
+
             // A manual save can choose the same status a review assigned. Preserve that
             // decision while still allowing successive undos of review-driven changes.
             int? restoredWordStatus = null;
@@ -598,11 +602,11 @@ namespace LinguaReadApi.Controllers
                     RecordSrsStatusTime(word, now);
                     restoredWordStatus = statusBefore;
                     if (statusBefore != SrsCardLifecycle.StatusKnown) SrsCardLifecycle.LiftStatusSuspension(card);
+                    SrsCardLifecycle.ApplyStatusRules(word, card, hasSentence: false, settings);
                 }
             }
 
             // Reading credit never counted toward the streak.
-            var settings = await _context.UserSettings.FirstOrDefaultAsync(u => u.UserId == userId);
             SrsLeeches.OnUndo(card, lapsesAfterReview, settings);
             if (settings != null && lastLog.Kind != (int)SrsReviewKind.Reading)
             {
@@ -736,7 +740,7 @@ namespace LinguaReadApi.Controllers
 
             var totalPhrases = await _context.SrsPhrases
                 .AsNoTracking()
-                .CountAsync(sp => sp.UserId == userId, cancellationToken);
+                .CountAsync(sp => sp.UserId == userId && (!languageId.HasValue || sp.Word.LanguageId == languageId.Value), cancellationToken);
 
             // True retention (last 30 days): how often graduated cards were remembered when
             // they came due. Learning steps and reading credit are left out, and Hard counts
@@ -1047,6 +1051,7 @@ namespace LinguaReadApi.Controllers
             var card = await _context.SrsCardReviews
                 .FirstOrDefaultAsync(scr => scr.SrsCardReviewId == cardId && scr.UserId == userId && scr.Word.UserId == userId, cancellationToken);
             if (card == null) return NotFound();
+            if (card.IsRemoved) return CardRemoved();
 
             var beforeFlag = card.Flag;
             var beforeTags = card.Tags;
@@ -1546,17 +1551,20 @@ namespace LinguaReadApi.Controllers
             NewInterval = outcome.Card.IntervalDays,
         };
 
-        private async Task<SrsReviewResultDto?> FindReplayedReviewAsync(Guid userId, string clientEventId, SrsScheduler scheduler, DateTime now)
+        private async Task<(SrsReviewResultDto? Result, bool Conflict)> FindReplayedReviewAsync(
+            Guid userId, SrsReviewSubmitDto dto, SrsScheduler scheduler, DateTime now)
         {
             var log = await _context.SrsReviewLogs
                 .AsNoTracking()
-                .FirstOrDefaultAsync(l => l.UserId == userId && l.ClientEventId == clientEventId);
-            if (log == null) return null;
+                .FirstOrDefaultAsync(l => l.UserId == userId && l.ClientEventId == dto.ClientEventId);
+            if (log == null) return (null, false);
+            if (log.SrsCardReviewId != dto.SrsCardReviewId)
+                return (null, true);
 
             var card = await _context.SrsCardReviews
                 .AsNoTracking()
                 .FirstOrDefaultAsync(c => c.SrsCardReviewId == log.SrsCardReviewId && c.UserId == userId);
-            return card == null ? null : ToReviewResult(card, log, scheduler, now);
+            return card == null ? (null, true) : (ToReviewResult(card, log, scheduler, now), false);
         }
 
         private static SrsReviewResultDto ToReviewResult(SrsCardReview card, SrsReviewLog log, SrsScheduler scheduler, DateTime now)

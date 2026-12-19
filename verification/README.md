@@ -87,3 +87,21 @@ again on its separate restored checkpoint with a rotated signing key.
 Record the printed local image IDs with the test result. The script removes
 its own containers, volumes, generated tags and temporary browser directory
 on exit. Use a separate approved, offline copy for a real installation drill.
+
+## Config, backup and deploy-guard checks
+
+- `python verification/local_mode_config.py` validates Compose boundaries for
+  local/shared-local/online modes without starting containers (including
+  port-publishing, proxy network and auth-mode constraints).
+- `backup/test/run.sh` builds the backup sidecar image and runs
+  `backup/test/backup.test.sh` (retention, strict `0600` dump permissions,
+  `flock` contention, `INT`/`TERM` partial cleanup, webhook alerts and
+  `health-watch.sh` checks), `python3 verification/deploy_guards.py` (database,
+  dynamic `__EFMigrationsHistory`, image compatibility, stopped-sidecar cutover
+  and active-refresh guards), and `backup/test/refresh.test.sh` against an
+  isolated PostgreSQL 18.7 container.
+- The Docker Chromium smoke suite (`npm run test:app` in
+  `client/lingua-read-client`, across default `legacy`, `shared-local` and
+  `online` modes) additionally verifies case-insensitive `/api/internal/`
+  rejection, hidden/inert dialog isolation across paused `pageshow` session
+  rechecks, and HTTPS/STARTTLS multi-user workflows.

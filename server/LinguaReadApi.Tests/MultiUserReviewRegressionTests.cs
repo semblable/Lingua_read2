@@ -35,20 +35,22 @@ public class MultiUserReviewRegressionTests
     private const string AddAccountModesMigration = "20261212202735_AddAccountModes";
 
     [Theory]
-    [InlineData(AccountMode.SharedLocal)]
-    [InlineData(AccountMode.Online)]
-    public void AccountRuntime_Configure_RejectsLegacyLocalModeEnvInNewModes(string mode)
+    [InlineData(AccountMode.SharedLocal, "http://localhost:5000")]
+    [InlineData(AccountMode.Online, "https://example.test")]
+    public void AccountRuntime_Configure_RejectsLegacyLocalModeEnvInNewModes(string mode, string origin)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Auth:PublicOrigin"] = origin,
                 ["LINGUAREAD_LOCAL_MODE"] = "true"
             })
             .Build();
 
         var runtime = new AccountRuntime();
-        Assert.Throws<InvalidOperationException>(() =>
-            runtime.Configure(mode, config, Guid.NewGuid(), null));
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            runtime.Configure(mode, config, Guid.NewGuid(), new byte[32]));
+        Assert.Contains("cannot use legacy authentication", error.Message);
     }
 
     [Fact]
@@ -110,6 +112,8 @@ public class MultiUserReviewRegressionTests
         await using (var db = target.Context())
         {
             await db.Database.MigrateAsync(LegacyBaselineMigration);
+            db.Users.Add(new User { Id = LocalMode.OwnerId, UserName = "local", NormalizedUserName = "LOCAL" });
+            await db.SaveChangesAsync();
         }
 
         // Simulate a pre-baseline DB state in __EFMigrationsHistory alongside a stray AccountAccess table.
@@ -124,8 +128,11 @@ public class MultiUserReviewRegressionTests
             await cmd.ExecuteNonQueryAsync();
         }
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            target.StartAsync(target.Configuration("upgrade", AccountMode.SharedLocal), new AccountRuntime()));
+        var cfg = target.Configuration("upgrade", AccountMode.Legacy);
+        cfg["Auth:LocalMode"] = "true";
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            target.StartAsync(cfg, new AccountRuntime()));
+        Assert.Contains("Unexpected legacy schema", error.Message);
 
         Assert.False(File.Exists(target.RecordFile));
         await using (var conn = new NpgsqlConnection(target.ConnectionString))
@@ -158,48 +165,43 @@ public class MultiUserReviewRegressionTests
             await db.SaveChangesAsync();
         }
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             target.StartAsync(target.Configuration("start", AccountMode.SharedLocal), new AccountRuntime()));
+        Assert.Contains("Pending installation contains unexpected user rows", error.Message);
     }
 
     [PostgresStudyFact]
     public async Task Startup_CheckLegacyTags_RejectsUntrimmedCollisionAndWhitespaceOnlyBeforeMutating()
     {
-        // Case 1: ('Science') vs (E'science\t') untrimmed case-insensitive collision
-        await using (var target1 = await InstallationStartupTests.IsolatedTarget.CreateAsync())
+        foreach (var tagNames in new[]
         {
-            await using (var db = target1.Context())
+            new[] { "Science", "science\t" },
+            new[] { "\t" },
+            new[] { "Science", "\u00A0science" },
+            new[] { "\u3000" }
+        })
+        {
+            await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+            await using (var db = target.Context())
             {
                 await db.Database.MigrateAsync(LegacyBaselineMigration);
                 db.Users.Add(new User { Id = LocalMode.OwnerId, UserName = "local", NormalizedUserName = "LOCAL" });
                 await db.SaveChangesAsync();
-                await db.Database.ExecuteSqlRawAsync(
-                    """INSERT INTO "Tags" ("Name") VALUES ('Science'), (E'science\t')""");
+                foreach (var name in tagNames)
+                {
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""INSERT INTO "Tags" ("Name") VALUES ({name})""");
+                }
             }
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                target1.StartAsync(target1.Configuration("upgrade", AccountMode.SharedLocal), new AccountRuntime()));
-            Assert.False(File.Exists(target1.RecordFile));
-            await using var checkDb = target1.Context();
+            var cfg = target.Configuration("upgrade", AccountMode.Legacy);
+            cfg["Auth:LocalMode"] = "true";
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                target.StartAsync(cfg, new AccountRuntime()));
+            Assert.Contains("invalid or colliding legacy book tags", error.Message);
+            Assert.False(File.Exists(target.RecordFile));
+            await using var checkDb = target.Context();
             var applied = await checkDb.Database.GetAppliedMigrationsAsync();
             Assert.DoesNotContain(AddAccountModesMigration, applied);
-        }
-
-        // Case 2: whitespace-only tab tag (E'\t')
-        await using (var target2 = await InstallationStartupTests.IsolatedTarget.CreateAsync())
-        {
-            await using (var db = target2.Context())
-            {
-                await db.Database.MigrateAsync(LegacyBaselineMigration);
-                db.Users.Add(new User { Id = LocalMode.OwnerId, UserName = "local", NormalizedUserName = "LOCAL" });
-                await db.SaveChangesAsync();
-                await db.Database.ExecuteSqlRawAsync(
-                    """INSERT INTO "Tags" ("Name") VALUES (E'\t')""");
-            }
-
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                target2.StartAsync(target2.Configuration("upgrade", AccountMode.SharedLocal), new AccountRuntime()));
-            Assert.False(File.Exists(target2.RecordFile));
         }
     }
 
@@ -386,14 +388,14 @@ public class MultiUserReviewRegressionTests
 
             // Pathological unclosed constructs + single trailing '>' / '}' (catches O(N^2) rescanning) + raster & SVG images
             var maliciousHtml =
-                new string('<', 2000)
+                "<p>Clean book text paragraph.</p>"
+                + "<img src=\"images/evil.svg\" alt=\"svg\"/>"
+                + "<img src=\"images/ok.png\" alt=\"ok\"/>"
+                + "<style>" + string.Concat(Enumerable.Repeat("a{", 40000)) + "}</style>"
+                + new string('<', 2000)
                 + string.Concat(Enumerable.Repeat("<script>", 40000))
                 + string.Concat(Enumerable.Repeat("<script ", 40000)) + ">"
-                + string.Concat(Enumerable.Repeat("<!--", 2000))
-                + "<style>" + string.Concat(Enumerable.Repeat("a{", 40000)) + "}</style>"
-                + "<p>Clean book text paragraph.</p>"
-                + "<img src=\"images/evil.svg\" alt=\"svg\"/>"
-                + "<img src=\"images/ok.png\" alt=\"ok\"/>";
+                + string.Concat(Enumerable.Repeat("<!--", 2000));
 
             var utf8NoBom = new UTF8Encoding(false);
             using var epubMs = new MemoryStream();

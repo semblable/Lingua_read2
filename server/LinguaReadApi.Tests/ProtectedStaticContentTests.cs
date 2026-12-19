@@ -170,7 +170,26 @@ public class ProtectedStaticContentTests : IClassFixture<WebApplicationFactory<P
                 using var photo = await SendAsync(HttpMethod.Get, PhotoPath(id), jwt);
                 Assert.Equal(HttpStatusCode.OK, photo.StatusCode);
                 Assert.Equal("image/jpeg", photo.Content.Headers.ContentType?.MediaType);
+                Assert.True(photo.Headers.TryGetValues("X-Content-Type-Options", out var nosniff) &&
+                    nosniff.Contains("nosniff", StringComparer.OrdinalIgnoreCase));
                 Assert.Equal(imageBytes, await photo.Content.ReadAsByteArrayAsync());
+            }
+
+            // Edited legacy news article (StructuredContent cleared) still serves its legacy photo via ImagePath match.
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var edited = await db.Texts.FindAsync(previousId);
+                Assert.NotNull(edited);
+                edited!.StructuredContent = null;
+                edited.ImagePath = PhotoPath(previousId).TrimStart('/');
+                await db.SaveChangesAsync();
+            }
+            using (var editedPhoto = await SendAsync(HttpMethod.Get, PhotoPath(previousId), jwt))
+            {
+                Assert.Equal(HttpStatusCode.OK, editedPhoto.StatusCode);
+                Assert.True(editedPhoto.Headers.TryGetValues("X-Content-Type-Options", out var nosniffEdited) &&
+                    nosniffEdited.Contains("nosniff", StringComparer.OrdinalIgnoreCase));
             }
 
             var oldBookFile = Path.Combine(previousDirectory, "..", "123.jpg");

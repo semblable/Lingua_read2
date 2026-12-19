@@ -96,9 +96,11 @@ before switching traffic. Do not assume `git checkout` or an old image tag undoe
 database migrations.
 
 The in-app **Restore from Backup** is available in legacy-owner mode. It replaces
-the target database after staging the archive. Use the host restore command in
-shared-local and online modes, and recover the matching media and key volumes
-separately. Never run `docker compose down -v` on an installation whose data you
+the target database after staging the archive and invalidates the cached
+language list. Use the host restore command in shared-local and online modes
+with the API and other database connections stopped (exclusive live-DB check),
+and recover the matching media and key volumes separately. Never run
+`docker compose down -v` on an installation whose data you
 want to retain. [Host commands](MULTI_USER_PILOT.md#host-commands-and-cutover)
 The [isolated synthetic restore drill](RELEASE_VERIFICATION.md#full-app-reliability-and-export-pass-2026-10-29)
 passed on the 2026-10-29 working tree. Repeat at the intended release checkpoint;
@@ -160,7 +162,14 @@ with multiple client versions installed, set `LINGUA_TEST_PGDUMP` and
 
 ### Staging nightly refresh
 
-Nightly refresh is restricted to staging in ready legacy-owner mode. It checks
+Nightly refresh is scheduled at `00:47` (`backup/crontab`) and restricted to
+staging in ready legacy-owner mode. `backup.sh` takes a shared lock with retry
+loops compatible with BusyBox `flock`, handles `INT`/`TERM` traps to remove
+partial dumps and `/tmp/rclone.conf`, excludes `*.partial` from uploads, and
+runs under `stop_grace_period: 60s`. Managed deployments stage files and `.env`
+in `.deploy-staging` under `umask 077` (`predeploy` mode `0700`, `*.dump` mode
+`0600`) and promote them only after all refresh, cutover and dynamic
+`__EFMigrationsHistory` compatibility guards pass. Refresh checks
 the staging host record and source archive before changing live files. It
 preserves the staging owner password, revokes legacy sessions, and keeps only
 staging's lookup and AI credentials. Configure sufficient disk space for the

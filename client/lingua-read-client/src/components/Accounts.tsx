@@ -2,7 +2,8 @@ import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
 import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
-import { authStatus, AuthStatusUnavailable } from '../utils/api/auth';
+import { authStatus, AuthStatusUnavailable, serverNow } from '../utils/api/auth';
+import { cancelSpeech } from '../utils/browserTts';
 import { getAllLanguages, updateUserSettings } from '../utils/api';
 import type { Language } from '../utils/api/languages';
 import { SettingsContext } from '../contexts/SettingsContext';
@@ -194,13 +195,29 @@ export function AccountGate({ error }: { error?: string }) {
 
 export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [locked, setLocked] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [unconfirmedLogout, setUnconfirmedLogout] = useState(false);
   const [checking, setChecking] = useState(() => typeof document !== 'undefined' && document.hidden);
   const [offlineCheck, setOfflineCheck] = useState(false);
   const [retryingOffline, setRetryingOffline] = useState(false);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
-  const retryPanel = useRef<HTMLDivElement>(null);
+  const [retryPanelEl, setRetryPanelEl] = useState<HTMLDivElement | null>(null);
+  const retryPanel = useRef<HTMLDivElement | null>(null);
   const blocked = checking || offlineCheck;
+
+  useEffect(() => {
+    if (!retryPanelEl) return;
+    // Stop native DOM keyboard events from bubbling to document/window shortcuts on hidden content.
+    const stopNativeKey = (event: KeyboardEvent) => { event.stopPropagation(); };
+    retryPanelEl.addEventListener('keydown', stopNativeKey);
+    retryPanelEl.addEventListener('keyup', stopNativeKey);
+    retryPanelEl.addEventListener('keypress', stopNativeKey);
+    return () => {
+      retryPanelEl.removeEventListener('keydown', stopNativeKey);
+      retryPanelEl.removeEventListener('keyup', stopNativeKey);
+      retryPanelEl.removeEventListener('keypress', stopNativeKey);
+    };
+  }, [retryPanelEl]);
 
   useEffect(() => {
     if (!content) return;
@@ -217,13 +234,15 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     const deadlineExpired = () => {
       const session = accountSession();
       if (!session) return true;
+      const now = serverNow();
       const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt]
         .map(d => Date.parse(d || ''))
         .filter(Number.isFinite);
-      return deadlines.some(d => d <= Date.now());
+      return deadlines.some(d => d <= now);
     };
     const hide = () => {
       ++request;
+      cancelSpeech();
       blockContent(true);
     };
     const lock = () => {
@@ -232,7 +251,9 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       clearTimeout(timeout);
       setLocked(true);
     };
-    const logoutUnconfirmed = () => { setUnconfirmedLogout(true); lock(); };
+    const beginSignOut = () => { setSigningOut(true); lock(); };
+    const endSignOut = () => { setSigningOut(false); lock(); };
+    const logoutUnconfirmed = () => { setSigningOut(false); setUnconfirmedLogout(true); lock(); };
     const unavailable = () => {
       hide();
       setOfflineCheck(true);
@@ -240,6 +261,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     };
     const recheck = async () => {
       if (retired) return;
+      if (deadlineExpired()) return invalidateAccount();
       hide();
       const current = request;
       if (document.hidden) return;
@@ -251,7 +273,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
             result.account.userId !== session?.userId || result.account.accountMode !== session?.accountMode)
           return invalidateAccount();
         bindAccount(result.account);
-        schedule(result.account);
+        schedule(result.account, true);
         setOfflineCheck(false);
         setRetryingOffline(false);
         blockContent(false);
@@ -264,13 +286,16 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         invalidateAccount();
       }
     };
-    function schedule(session: NonNullable<ReturnType<typeof accountSession>>) {
+    function schedule(session: NonNullable<ReturnType<typeof accountSession>>, justVerified = false) {
+      const now = serverNow();
       const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt].map(d => Date.parse(d || '')).filter(Number.isFinite);
       const earliestDeadline = deadlines.length > 0 ? Math.min(...deadlines) : Infinity;
-      const targetAt = Math.min(earliestDeadline, Date.now() + 300000);
+      const targetAt = Math.min(earliestDeadline, now + 300000);
       clearTimeout(timeout);
-      const delay = targetAt - Date.now();
-      timeout = window.setTimeout(() => void recheck(), delay > 0 ? delay : 1000);
+      const rawDelay = targetAt - now;
+      // Avoid a 1s blanking loop when client/server clock skew leaves a freshly verified session past local deadline.
+      const delay = rawDelay > 0 ? rawDelay : (justVerified ? 60000 : 1000);
+      timeout = window.setTimeout(() => void recheck(), delay);
     }
     const onVisibilityChange = () => {
       if (document.hidden) hide();
@@ -290,37 +315,42 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         event.stopImmediatePropagation();
       }
     };
-    const events = { 'linguaread:locked': lock, 'linguaread:logout-unconfirmed': logoutUnconfirmed,
+    const events = { 'linguaread:locked': lock, 'linguaread:signing-out': beginSignOut,
+      'linguaread:signed-out': endSignOut, 'linguaread:logout-unconfirmed': logoutUnconfirmed,
       'linguaread:recheck': manualRecheck, 'linguaread:unavailable': unavailable, storage,
       pagehide: hide, pageshow: manualRecheck, focus: manualRecheck, online: manualRecheck, offline: unavailable,
       pointerdown: noteActivity, keydown: noteActivity };
     window.addEventListener('keydown', blockInteraction, true);
+    window.addEventListener('keyup', blockInteraction, true);
     window.addEventListener('pointerdown', blockInteraction, true);
     for (const [name, handler] of Object.entries(events)) window.addEventListener(name, handler as EventListener);
     document.addEventListener('visibilitychange', onVisibilityChange);
+    schedule(accountSession()!);
     if (document.hidden) void recheck();
-    else schedule(accountSession()!);
     return () => {
       alive = false;
       clearTimeout(timeout);
       stopChannel();
       window.removeEventListener('keydown', blockInteraction, true);
+      window.removeEventListener('keyup', blockInteraction, true);
       window.removeEventListener('pointerdown', blockInteraction, true);
       for (const [name, handler] of Object.entries(events)) window.removeEventListener(name, handler as EventListener);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [content]);
   if (locked) return frame(<>
-    <h1 className="h4">{unconfirmedLogout ? 'Sign-out unconfirmed' : 'Study session closed'}</h1>
+    <h1 className="h4">{unconfirmedLogout ? 'Sign-out unconfirmed' : signingOut ? 'Signing out…' : 'Study session closed'}</h1>
     <p>{unconfirmedLogout
       ? 'Sign-out could not be confirmed. Your reader is hidden, but the session may still be active on the server. Reconnect and retry sign-out.'
+      : signingOut
+      ? 'Confirming sign-out with the server…'
       : 'Check any unconfirmed edits when you return. Offline edits are unavailable.'}</p>
     {unconfirmedLogout
       ? <Button onClick={() => void signOutAccount(true)}>Retry sign-out</Button>
-      : <a className="btn btn-primary" href="/">Continue</a>}
+      : !signingOut && <a className="btn btn-primary" href="/">Continue</a>}
   </>);
   return <>
-    {offlineCheck && <div ref={retryPanel} onKeyDown={event => event.stopPropagation()}>{frame(<>
+    {offlineCheck && <div ref={el => { retryPanel.current = el; setRetryPanelEl(el); }} onKeyDown={event => event.stopPropagation()}>{frame(<>
       <h1 className="h4">Unable to verify session</h1>
       <p>Reconnect to the server and try again.</p>
       <Button disabled={retryingOffline} onClick={() => {

@@ -18,6 +18,7 @@ fi
 
 # 2. Create secrets directory
 mkdir -p secrets
+chmod 700 secrets
 
 # 3. Configure Google Drive (headless server mode)
 RCLONE_CONF="secrets/rclone.conf"
@@ -51,5 +52,6 @@ fi
 
 echo ""
 echo "=== Setup complete! ==="
-echo "Run 'docker compose -f docker-compose.yml --profile backup up -d' to start everything including the backup service."
+echo "Set BACKUP_ENV (for example BACKUP_ENV=production) in .env before running backups."
+echo "Run 'docker compose -f docker-compose.yml --profile backup up -d --no-deps backup' (include -f docker-compose.prod.yml on production HTTPS hosts)."
 echo "Test a manual backup: docker compose -f docker-compose.yml --profile backup run --rm backup /backup.sh"

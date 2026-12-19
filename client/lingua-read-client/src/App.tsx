@@ -175,7 +175,12 @@ function App() {
       // Reusing the document keeps a scrubbed recovery link in memory.
       const duringStartup = useAuthStore.getState().isLoading;
       void checkAuth({ background: true }).then(() => {
-        if (duringStartup && !isMultiUser() && !hasBootedLegacy()) return checkAuth({ background: true });
+        if (hasBootedLegacy()) {
+          lockOfflineSession();
+          window.location.replace('/');
+          return;
+        }
+        if (duringStartup && !isMultiUser()) return checkAuth({ background: true });
       });
     };
     window.addEventListener('storage', handleModeChange);
@@ -245,8 +250,11 @@ function App() {
     return <Loading />;
   }
 
-  if (statusError) return <AccountGate error={statusError} />;
-  if (accountSession() && (!isAuthenticated || (accountSession()?.accountMode === 'online' && hasGrant()))) return <AccountGate />;
+  if (statusError) return <AccountGate key="error" error={statusError} />;
+  if (accountSession() && (!isAuthenticated || (accountSession()?.accountMode === 'online' && hasGrant()))) {
+    const gateKey = `${accountSession()!.accountMode}:${accountSession()!.setupState ?? ''}:${hasGrant() ? 'grant' : 'std'}`;
+    return <AccountGate key={gateKey} />;
+  }
   if (needsSetup) {
     return <Setup />;
   }

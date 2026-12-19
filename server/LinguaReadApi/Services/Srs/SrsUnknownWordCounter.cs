@@ -87,8 +87,7 @@ namespace LinguaReadApi.Services.Srs
                 cancellationToken.ThrowIfCancellationRequested();
                 // Scoped normalization and fallback headwords cannot be found with
                 // lower(Term) alone. Keep the indexed path for other languages.
-                var requiresFullVocabulary = Tokenizer.RequiresNormalizedVocabularyLookup(language?.Code)
-                    || Tokenizer.RequiresLookupFallback(language?.Code)
+                var requiresFullVocabulary = (language != null && Tokenizer.NeedsNormalizedDatabaseMatch(language))
                     || allKeys.Any(key => key.StartsWith("'", StringComparison.Ordinal));
                 var vocabulary = requiresFullVocabulary ? _fullVocabularyByLanguage.GetValueOrDefault(group.Key) : null;
                 if (vocabulary == null)

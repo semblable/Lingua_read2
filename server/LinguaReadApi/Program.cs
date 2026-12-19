@@ -125,8 +125,8 @@ builder.Services.AddDbContext<AppDbContext>(options =>
             npgsqlOptions.CommandTimeout(60);
         });
 
-    // Sensitive EF Core logging should be Development-only.
-    if (builder.Environment.IsDevelopment() && AccountMode.Requested(builder.Configuration) is (null or AccountMode.Legacy))
+    // Sensitive EF Core logging should be Development-only and explicitly opted in.
+    if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Database:EnableSensitiveDataLogging"))
     {
         options.EnableSensitiveDataLogging();
     }
@@ -903,7 +903,8 @@ if (!accountRuntime.IsNewMode && BookAssetStorage.PreviousNewsWebRoot(configured
                 var relativePath = context.Request.Path.Value!.TrimStart('/');
                 var db = context.RequestServices.GetRequiredService<AppDbContext>();
                 if (!await db.Texts.AsNoTracking().AnyAsync(t => t.TextId == textId && t.UserId == ownerId &&
-                    t.StructuredContent != null && t.StructuredContent.Contains(relativePath), context.RequestAborted))
+                    (t.ImagePath == relativePath ||
+                     (t.StructuredContent != null && t.StructuredContent.Contains(relativePath))), context.RequestAborted))
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
@@ -915,7 +916,8 @@ if (!accountRuntime.IsNewMode && BookAssetStorage.PreviousNewsWebRoot(configured
             {
                 FileProvider = new PhysicalFileProvider(previousNewsAssets),
                 RequestPath = "/epub_assets",
-                ContentTypeProvider = UploadedContentTypes.For("/epub_assets")
+                ContentTypeProvider = UploadedContentTypes.For("/epub_assets"),
+                OnPrepareResponse = UploadedContentTypes.SandboxScriptableFiles
             });
         });
     }

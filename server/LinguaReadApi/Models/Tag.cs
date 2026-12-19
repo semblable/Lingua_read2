@@ -19,5 +19,7 @@ namespace LinguaReadApi.Models
 
         // Navigation property for the many-to-many relationship
         public virtual ICollection<BookTag> BookTags { get; set; } = new List<BookTag>();
+
+        public static string NormalizeName(string? name) => (name ?? string.Empty).Trim().ToLowerInvariant();
     }
 }

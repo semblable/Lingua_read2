@@ -8,6 +8,7 @@ import type { LessonListeningCredit } from '../../audio/listeningActivity';
 import type { SentenceReadSegment } from '../sentenceProgress';
 import { getConflictingWord, notifyWordReplay, offlineSessionRevision, type ConflictingWord } from './events';
 import { acknowledgeDownloadPosition } from './downloadProgress';
+import { acknowledgeSyncedAudioPosition } from '../legacyAudioPositions';
 
 const DB_NAME = 'lingua-read-offline';
 const DB_VERSION = 1;
@@ -416,8 +417,13 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       }
       if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
       await deleteOp(op.id);
-      if (op.type === 'audioLessonProgress' && op.payload.owner) {
-        acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
+      if (op.type === 'audiobookProgress') {
+        acknowledgeSyncedAudioPosition('book', op.origin?.owner, op.payload.bookId, op.payload.position, op.payload.trackId);
+      } else if (op.type === 'audioLessonProgress') {
+        if (op.payload.owner) {
+          acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
+        }
+        acknowledgeSyncedAudioPosition('lesson', op.payload.owner ?? op.origin?.owner, op.payload.textId, op.payload.position);
       }
       if (op.type === 'wordCreate' || op.type === 'wordStatusUpdate') {
         notifyWordReplay({ op, outcome: 'confirmed', result });
@@ -427,7 +433,8 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
       if (err && typeof err === 'object' && 'body' in err) {
         const errorCode = (err.body as { code?: string } | null)?.code;
-        if (errorCode === 'obsolete_client' || errorCode === 'capability_unavailable') {
+        if (errorCode === 'obsolete_client' || errorCode === 'capability_unavailable' ||
+            errorCode === 'request_boundary' || errorCode === 'stale_context') {
           // The server may finish conversion while a legacy replay is in flight
           // (audio/listening ops hit the route allowlist and receive capability_unavailable).
           // Leave the edit available for recovery even before the next status read.

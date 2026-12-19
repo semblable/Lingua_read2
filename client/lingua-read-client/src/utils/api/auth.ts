@@ -23,6 +23,9 @@ export type AuthStatus = {
 
 export class AuthStatusUnavailable extends Error {}
 
+let serverClockOffsetMs = 0;
+export const serverNow = (): number => Date.now() + serverClockOffsetMs;
+
 export const authStatus = async (): Promise<AuthStatus> => {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
@@ -33,6 +36,11 @@ export const authStatus = async (): Promise<AuthStatus> => {
       signal: controller.signal,
       headers: { Accept: 'application/json', ...protocol }
     });
+    const dateHeader = res.headers?.get?.('Date');
+    if (dateHeader) {
+      const serverMs = Date.parse(dateHeader);
+      if (Number.isFinite(serverMs)) serverClockOffsetMs = serverMs - Date.now();
+    }
     if (res.status === 401 || res.status === 403) throw new Error('The server rejected this address. Check the configured app URL.');
     if ([502, 503, 504].includes(res.status)) throw new AuthStatusUnavailable();
     if (!res.ok) throw new Error('Failed to check auth status');

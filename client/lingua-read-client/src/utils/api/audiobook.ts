@@ -56,9 +56,8 @@ export type AudiobookProgressInput = {
 export const updateAudiobookProgress = async (
   bookId: number | string,
   progressData: AudiobookProgressInput,
-  options: ProgressFetchOptions = {}
+  { clientUpdatedAt = nowIso(), ...options }: ProgressFetchOptions & { clientUpdatedAt?: string } = {}
 ): Promise<unknown> => {
-  const clientUpdatedAt = nowIso();
   const payload = {
     bookId,
     currentAudiobookTrackId: progressData.currentAudiobookTrackId,

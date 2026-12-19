@@ -484,12 +484,14 @@ const Library = () => {
   // Delete (or Cmd+Backspace) deletes it. Not while typing, dragging or in a dialog.
   // The article picker of the folder's news feed, while it's open.
   const newsBrowserFeedId = showNewsBrowser && contentsReady ? currentFolder?.newsFeedId ?? null : null;
+  const pageContainerRef = useRef<HTMLDivElement>(null);
   const modalOpen = showCreateFolder || showMoveModal || showRenameModal || newsBrowserFeedId != null;
   useEffect(() => {
     if (!contentsReady || modalOpen || activeDrag) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!pageContainerRef.current || pageContainerRef.current.closest('[hidden], [inert]')) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (target?.closest('input, textarea, select, button, a, [role="button"], [contenteditable="true"], [hidden], [inert]')) return;
       if (e.key === 'Escape' && selectedItems.length > 0) {
         clearSelection();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && flatItems.length > 0) {
@@ -505,7 +507,7 @@ const Library = () => {
   }, [contentsReady, modalOpen, activeDrag, selectedItems, flatItems, clearSelection, setSelectedItems, handleDeleteSelected]);
 
   return (
-    <Container className="py-4 main-content-padding">
+    <Container ref={pageContainerRef} className="py-4 main-content-padding">
       {/* Header */}
       <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
         <h2 className="mb-0 d-flex align-items-center flex-wrap gap-2">

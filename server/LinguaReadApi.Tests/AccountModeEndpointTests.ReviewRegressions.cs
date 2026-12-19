@@ -422,6 +422,7 @@ public partial class AccountModeEndpointTests
         await using var checkDb = target.Context();
         var tags = await checkDb.Tags.Where(t => t.UserId == session.Status.UserId!.Value && t.NormalizedName == "concurrencytag").ToListAsync();
         Assert.Single(tags);
+        Assert.Equal(2, await checkDb.BookTags.CountAsync(bt => bt.TagId == tags[0].TagId));
     }
 
     private static byte[] BuildSyntheticEpubWithAssets(params (string EntryPath, byte[] Bytes)[] assets)

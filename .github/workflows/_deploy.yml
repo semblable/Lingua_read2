@@ -70,14 +70,14 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Copy docker-compose and config files via SCP
+      - name: Copy docker-compose and config files via SCP into staging directory
         uses: appleboy/scp-action@v1.0.0
         with:
           host: ${{ env.TARGET_HOST }}
           username: ${{ env.TARGET_USER }}
           key: ${{ env.TARGET_SSH_KEY }}
           source: "docker-compose.yml,docker-compose.prod.yml,client/lingua-read-client/nginx.ssl.conf,setup.sh"
-          target: ${{ env.TARGET_PATH }}
+          target: "${{ env.TARGET_PATH }}/.deploy-staging"
 
       - name: SSH deploy
         uses: appleboy/ssh-action@v1.2.5
@@ -88,22 +88,43 @@ jobs:
           envs: GHCR_TOKEN,GHCR_ACTOR
           script: |
             set -euo pipefail
+            umask 077
             cd "${{ env.TARGET_PATH }}"
+            STAGING_DIR="${PWD}/.deploy-staging"
+            DEPLOY_COMMITTED=0
+            guard_pid=""
+            guard_input=""
+            cleanup_deploy() {
+              if [ -n "${guard_input:-}" ]; then
+                exec {guard_input}>&- 2>/dev/null || true
+                guard_input=""
+              fi
+              if [ -n "${guard_pid:-}" ]; then
+                kill "$guard_pid" 2>/dev/null || true
+                wait "$guard_pid" 2>/dev/null || true
+                guard_pid=""
+              fi
+              rm -rf "$STAGING_DIR"
+            }
+            trap cleanup_deploy EXIT
 
             # Some hosts restrict /var/run/docker.sock to root; callers opt into sudo.
             DOCKER="${{ inputs.use_sudo && 'sudo docker' || 'docker' }}"
             dc() {
-              $DOCKER compose -f docker-compose.yml -f docker-compose.prod.yml "$@"
+              if [ "$DEPLOY_COMMITTED" = "1" ]; then
+                $DOCKER compose -f docker-compose.yml -f docker-compose.prod.yml "$@"
+              else
+                $DOCKER compose --project-directory "$PWD" --env-file "$STAGING_DIR/.env" \
+                  -f "$STAGING_DIR/docker-compose.yml" -f "$STAGING_DIR/docker-compose.prod.yml" "$@"
+              fi
             }
 
-            # Write runtime config to .env from the environment's DOTENV secret
-            # (multiline text), then pin all images to the immutable deploy tag and add
-            # the environment's sizing variables (a blank line when one isn't set, so the
-            # compose default applies and a value in DOTENV isn't overridden).
-            cat > .env <<'EOF'
+            # Stage runtime config to .deploy-staging/.env until all guards pass.
+            mkdir -p "$STAGING_DIR"
+            cat > "$STAGING_DIR/.env" <<'EOF'
             ${{ env.TARGET_DOTENV }}
             EOF
-            cat >> .env <<'EOF'
+            cat >> "$STAGING_DIR/.env" <<'EOF'
             API_IMAGE_TAG=${{ inputs.image_tag }}
             NGINX_IMAGE_TAG=${{ inputs.image_tag }}
             BACKUP_IMAGE_TAG=${{ inputs.image_tag }}
@@ -113,12 +134,12 @@ jobs:
             ${{ vars.API_MEMSWAP_LIMIT && format('API_MEMSWAP_LIMIT={0}', vars.API_MEMSWAP_LIMIT) || '' }}
             ${{ inputs.environment == 'staging' && 'EXTERNAL_WRITES_DISABLED=true' || '' }}
             ${{ inputs.environment == 'staging' && vars.REFRESH_FROM_PROD == '1' && 'REFRESH_FROM_PROD=1' || '' }}
-            ${{ inputs.environment == 'staging' && vars.REFRESH_FROM_PROD == '1' && 'BACKUP_MEDIA_MOUNT=rw' || '' }}
+            ${{ inputs.environment == 'staging' && vars.REFRESH_FROM_PROD == '1' && 'BACKUP_MEDIA_MOUNT=rw' || 'BACKUP_MEDIA_MOUNT=ro' }}
             ${{ vars.EXTERNAL_HEALTH_URL && format('EXTERNAL_HEALTH_URL={0}', vars.EXTERNAL_HEALTH_URL) || '' }}
             ${{ vars.DISCORD_REPORTS_ENABLED && format('DISCORD_REPORTS_ENABLED={0}', vars.DISCORD_REPORTS_ENABLED) || '' }}
             ${{ (secrets.DISCORD_ALLOWED_REPORT_RELAY_HOSTS || vars.DISCORD_ALLOWED_REPORT_RELAY_HOSTS) && format('DISCORD_ALLOWED_REPORT_RELAY_HOSTS={0}', secrets.DISCORD_ALLOWED_REPORT_RELAY_HOSTS || vars.DISCORD_ALLOWED_REPORT_RELAY_HOSTS) || '' }}
             EOF
-            chmod 600 .env
+            chmod 600 "$STAGING_DIR/.env"
 
             # Ensure TLS certs exist for the SSL Nginx config.
             # Production requires real provisioned certificates; staging may generate temporary self-signed certs.
@@ -170,7 +191,17 @@ jobs:
                 exec 8>/tmp/refresh-from-prod.lock
                 flock -n 8 || exit 1
                 exec 9>/backups/.refresh-from-prod.lock
-                flock -n 9 || exit 1
+                guard_acquired=0
+                guard_try=0
+                while [ "$guard_try" -lt 2 ]; do
+                  if flock -n 9; then
+                    guard_acquired=1
+                    break
+                  fi
+                  guard_try=$((guard_try + 1))
+                  sleep 1
+                done
+                [ "$guard_acquired" = 1 ] || exit 1
                 if [ -e /backups/prod-refresh/cutover ]; then
                   echo "Unresolved staging refresh cutover. Recover staging before deploying." >&2
                   exit 1
@@ -191,9 +222,19 @@ jobs:
                 guard_command=(run --rm -i --network none --mount "type=volume,src=$backup_volume,dst=/backups" --entrypoint sh "$backup_image")
               fi
               coproc REFRESH_GUARD { $DOCKER "${guard_command[@]}" -ec "$guard_script"; }
-              guard_pid=$REFRESH_GUARD_PID
-              guard_input=${REFRESH_GUARD[1]}
-              if ! read -r -t 90 state <&"${REFRESH_GUARD[0]}" || [ "$state" != locked ]; then
+              guard_pid=${REFRESH_GUARD_PID:-}
+              guard_out=${REFRESH_GUARD[0]:-}
+              guard_input=${REFRESH_GUARD[1]:-}
+              if [ -z "$guard_out" ] || ! read -r -t 90 state <&"$guard_out" || [ "$state" != locked ]; then
+                if [ -n "${guard_input:-}" ]; then
+                  exec {guard_input}>&- 2>/dev/null || true
+                  guard_input=""
+                fi
+                if [ -n "${guard_pid:-}" ]; then
+                  kill "$guard_pid" 2>/dev/null || true
+                  wait "$guard_pid" 2>/dev/null || true
+                  guard_pid=""
+                fi
                 echo "::error::Refresh active, unresolved cutover or backup volume unavailable. Check staging before retrying."
                 exit 1
               fi
@@ -212,9 +253,12 @@ jobs:
             # Safety snapshot before rolling the stack (protects against bad migrations
             # and the Postgres minor-version pull below). Keeps the last 3 dumps.
             mkdir -p predeploy
+            chmod 700 predeploy
+            chmod 600 predeploy/*.dump 2>/dev/null || true
             if [ -n "$(dc ps -q db)" ]; then
               ts=$(date +%Y%m%d-%H%M%S)
               if dc exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "predeploy/pre-$ts.dump"; then
+                chmod 600 "predeploy/pre-$ts.dump"
                 echo "Pre-deploy DB dump saved: predeploy/pre-$ts.dump"
                 ls -1t predeploy/pre-*.dump 2>/dev/null | tail -n +4 | xargs -r rm -f
               else
@@ -277,14 +321,16 @@ jobs:
             fi
             case "$marker" in
               t)
-                upgraded=$(dc exec -T db sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT EXISTS (SELECT 1 FROM public.\"__EFMigrationsHistory\" WHERE \"MigrationId\" = '\''20261213202634_UpgradeAccountKeysAndTags'\'')"')
-                case "$upgraded" in
-                  t) required_schema=20261213202634_UpgradeAccountKeysAndTags ;;
-                  f) required_schema=20261212202735_AddAccountModes ;;
-                  *) echo "::error::Could not verify account upgrade history."; exit 1 ;;
-                esac
-                if ! dc run --rm --no-deps --entrypoint sh api -c 'grep -qaF "$1" /app/LinguaReadApi.dll' sh "$required_schema"; then
-                  echo "::error::Target API image predates the account schema or could not be verified. An older image requires an offline checkpoint restore."
+                latest=$(dc exec -T db sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT \"MigrationId\" FROM public.\"__EFMigrationsHistory\" WHERE \"MigrationId\" <> '\''20260428103043_AddLibraryUnknownIndicatorSetting'\'' ORDER BY \"MigrationId\" DESC LIMIT 1"') || {
+                  echo "::error::Could not verify account upgrade history."
+                  exit 1
+                }
+                if [[ ! "$latest" =~ ^[0-9]{14}_[A-Za-z0-9_]+$ ]]; then
+                  echo "::error::Could not verify account upgrade history."
+                  exit 1
+                fi
+                if ! dc run --rm --no-deps --entrypoint sh api -c 'grep -qaF "$1" /app/LinguaReadApi.dll' sh "$latest"; then
+                  echo "::error::Target API image predates migration $latest or could not be verified. An older image requires an offline checkpoint restore."
                   exit 1
                 fi ;;
               f) ;;
@@ -292,6 +338,18 @@ jobs:
             esac
             # END account schema guard
             require_refresh_guard
+            # All guards passed; promote staged compose, nginx config and .env into live host dir.
+            mkdir -p client/lingua-read-client
+            mv -f "$STAGING_DIR/docker-compose.yml" ./docker-compose.yml
+            mv -f "$STAGING_DIR/docker-compose.prod.yml" ./docker-compose.prod.yml
+            mv -f "$STAGING_DIR/client/lingua-read-client/nginx.ssl.conf" ./client/lingua-read-client/nginx.ssl.conf
+            mv -f "$STAGING_DIR/setup.sh" ./setup.sh
+            chmod 644 ./docker-compose.yml ./docker-compose.prod.yml ./client/lingua-read-client/nginx.ssl.conf
+            chmod 755 ./setup.sh
+            mv -f "$STAGING_DIR/.env" ./.env
+            chmod 600 ./.env
+            rm -rf "$STAGING_DIR"
+            DEPLOY_COMMITTED=1
             dc up -d --force-recreate api
             api_container_id=$(dc ps -q api)
             if [ -z "$api_container_id" ]; then
@@ -382,11 +440,13 @@ jobs:
             # Subsequent deployments use a helper independent of the sidecar.
             if [ -n "${guard_pid:-}" ]; then
               exec {guard_input}>&-
+              guard_input=""
               if [ "$generation" = legacy ] && [ -f "secrets/rclone.conf" ]; then
                 wait "$guard_pid" || true
               else
                 wait "$guard_pid"
               fi
+              guard_pid=""
             fi
 
             # Monitoring dashboard (Beszel + Dozzle on 127.0.0.1) where the environment sets

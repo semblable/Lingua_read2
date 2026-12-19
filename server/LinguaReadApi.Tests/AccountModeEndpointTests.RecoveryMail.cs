@@ -79,6 +79,136 @@ public partial class AccountModeEndpointTests
         }
     }
 
+    [Fact]
+    public async Task RecoveryMail_IsolatesNotifications_CoalescesResets_InterleavesRetries_BackoffAndDropsExhausted_AndSkipsInvalidated()
+    {
+        using var fixture = new Fixture(AccountMode.Online);
+        const string recipientA = "usera@example.test";
+        const string recipientB = "userb@example.test";
+        var now = fixture.Clock.GetUtcNow();
+        Guid userAId, userBId;
+        string resetA1, resetA2, resetB;
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var inst = await db.AccountInstallations.SingleAsync();
+            userAId = AddVerifiedAddress(db, recipientA, now);
+            userBId = AddVerifiedAddress(db, recipientB, now);
+            var deadline = now.AddMinutes(30);
+            resetA1 = OnlineAccounts.MakeGrant(db, inst, OnlineAccounts.ResetPassword, userAId, AccountAddress.TryNormalize(recipientA)!.Key, deadline);
+            resetA2 = OnlineAccounts.MakeGrant(db, inst, OnlineAccounts.ResetPassword, userAId, AccountAddress.TryNormalize(recipientA)!.Key, deadline);
+            resetB = OnlineAccounts.MakeGrant(db, inst, OnlineAccounts.ResetPassword, userBId, AccountAddress.TryNormalize(recipientB)!.Key, deadline);
+            await db.SaveChangesAsync();
+            resetA1 = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(resetA1)));
+            resetA2 = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(resetA2)));
+            resetB = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(resetB)));
+        }
+
+        var transport = new ControlledTransport();
+        using var queue = new RecoveryMailQueue(fixture.Services.GetRequiredService<AccountRuntime>(), transport,
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(), fixture.Clock, NullLogger<RecoveryMailQueue>.Instance);
+
+        // Coalesce two resets for the same userA before queue reads them, saturate with 64 total resets,
+        // and confirm notifications remain isolated and prioritized.
+        var expiry = now.AddMinutes(30);
+        queue.EnqueueReset(userAId, new AccountMessage(recipientA, "reset-a-first", ""), resetA1, expiry);
+        queue.EnqueueReset(userAId, new AccountMessage(recipientA, "reset-a-coalesced", ""), resetA2, expiry);
+        for (var i = 0; i < 63; i++)
+        {
+            var uid = Guid.NewGuid();
+            queue.EnqueueReset(uid, new AccountMessage(recipientB, $"flood-{i}", ""), resetB, expiry);
+        }
+        queue.Enqueue(new AccountMessage(recipientA, "isolated-notification", ""));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await queue.StartAsync(cts.Token);
+        try
+        {
+            // Isolated notification delivers before flooded resets.
+            Assert.Equal("isolated-notification", await transport.ReadAsync(cts.Token));
+
+            // Coalesced reset-a-coalesced replaced reset-a-first in place.
+            var next = await transport.ReadAsync(cts.Token);
+            Assert.Equal("reset-a-coalesced", next);
+
+            // Drain remaining 63 flood items (only reset-b grants succeed / rest return immediately).
+            for (var i = 0; i < 63; i++)
+            {
+                Assert.StartsWith("flood-", await transport.ReadAsync(cts.Token), StringComparison.Ordinal);
+            }
+
+            // Enqueue a failing notification to verify 5s -> 30s backoff, WaitForFirstAttemptOrRetryAsync wake,
+            // fair interleaving (FreshBurstLimit = 2), and exhaustion drop after 3 attempts.
+            transport.FailSubjects.Add("flaky-notif");
+            queue.Enqueue(new AccountMessage(recipientA, "flaky-notif", ""));
+            Assert.Equal("flaky-notif", await transport.ReadAsync(cts.Token)); // attempt 1
+
+            // Wake early while waiting for 5s retry when a notification arrives.
+            queue.Enqueue(new AccountMessage(recipientA, "early-wake-notif", ""));
+            Assert.Equal("early-wake-notif", await transport.ReadAsync(cts.Token));
+
+            // Advance 5s -> retry 1 becomes due; flood 4 fresh resets concurrently -> interleaves after FreshBurstLimit (2)!
+            fixture.Clock.Advance(TimeSpan.FromSeconds(5));
+            for (var i = 0; i < 4; i++)
+                queue.EnqueueReset(Guid.NewGuid(), new AccountMessage(recipientB, $"interleave-{i}", ""), resetB, expiry);
+
+            var observed = new List<string>();
+            for (var i = 0; i < 5; i++) observed.Add(await transport.ReadAsync(cts.Token));
+            Assert.Contains("flaky-notif", observed); // attempt 2
+            Assert.True(observed.IndexOf("flaky-notif") <= 2, $"Retry starved by fresh resets: {string.Join(',', observed)}");
+
+            // Advance 30s only after a sentinel notification confirms attempt 2 finished enqueueing attempt 3.
+            queue.Enqueue(new AccountMessage(recipientA, "sync-after-attempt-2", ""));
+            Assert.Equal("sync-after-attempt-2", await transport.ReadAsync(cts.Token));
+            await Task.Delay(25, cts.Token);
+            fixture.Clock.Advance(TimeSpan.FromSeconds(30));
+            Assert.Equal("flaky-notif", await transport.ReadAsync(cts.Token)); // attempt 3
+            queue.Enqueue(new AccountMessage(recipientA, "sync-after-attempt-3", ""));
+            Assert.Equal("sync-after-attempt-3", await transport.ReadAsync(cts.Token));
+            fixture.Clock.Advance(TimeSpan.FromSeconds(60));
+
+            // Invalidation checks: wrong recipient / disabled user / rotated generation must skip send.
+            queue.EnqueueReset(userBId, new AccountMessage("wrong-recipient@example.test", "wrong-recipient", ""), resetB, expiry);
+            using (var scope = fixture.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var accessB = await db.AccountAccess.FindAsync([userBId]);
+                accessB!.Enabled = false;
+                await db.SaveChangesAsync();
+            }
+            queue.EnqueueReset(userBId, new AccountMessage(recipientB, "disabled-user", ""), resetB, expiry);
+
+            // Sentinel notification proves all preceding invalid entries completed without sending.
+            queue.Enqueue(new AccountMessage(recipientA, "sentinel", ""));
+            var last = await transport.ReadAsync(cts.Token);
+            Assert.Equal("sentinel", last);
+            Assert.DoesNotContain("wrong-recipient", transport.AllSent);
+            Assert.DoesNotContain("disabled-user", transport.AllSent);
+            Assert.DoesNotContain("reset-a-first", transport.AllSent);
+            Assert.Equal(3, transport.AllSent.Count(s => s == "flaky-notif"));
+        }
+        finally
+        {
+            await queue.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class ControlledTransport : IAccountMail
+    {
+        private readonly Channel<string> _started = Channel.CreateUnbounded<string>();
+        public HashSet<string> FailSubjects { get; } = new(StringComparer.Ordinal);
+        public List<string> AllSent { get; } = [];
+
+        public Task<string> ReadAsync(CancellationToken ct) => _started.Reader.ReadAsync(ct).AsTask();
+
+        public Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
+        {
+            lock (AllSent) AllSent.Add(message.Subject);
+            _started.Writer.TryWrite(message.Subject);
+            return Task.FromResult(!FailSubjects.Contains(message.Subject));
+        }
+    }
+
     private sealed class SlowRecoveryTransport(TimeProvider clock) : IAccountMail
     {
         internal static readonly TimeSpan Latency = TimeSpan.FromSeconds(15);

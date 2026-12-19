@@ -17,6 +17,7 @@ internal sealed class AccountRequestBoundary(RequestDelegate next, AccountRuntim
         {
             context.Response.Headers.CacheControl = "private, no-store";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             return Task.CompletedTask;
         });
         if (request.Headers.ContainsKey("Authorization"))
@@ -102,6 +103,8 @@ internal sealed class AccountProxyBoundary(RequestDelegate next, AccountRuntime 
             string.IsNullOrWhiteSpace(context.Request.Headers["X-Forwarded-For"]) ||
             string.IsNullOrWhiteSpace(context.Request.Headers["X-Forwarded-Proto"]))
         {
+            context.Response.Headers.CacheControl = "private, no-store";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
             await AccountEndpointGate.Reject(context, StatusCodes.Status403Forbidden, "request_boundary");
             return;
         }

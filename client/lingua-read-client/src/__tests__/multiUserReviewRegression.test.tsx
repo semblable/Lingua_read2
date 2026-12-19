@@ -184,6 +184,7 @@ describe('multi-user security & isolation regressions', () => {
     vi.doMock('../utils/api/auth', () => ({
       authStatus: authStatusMock,
       AuthStatusUnavailable: class extends Error {},
+      serverNow: () => Date.now(),
     }));
 
     const sessionMod = await import('../utils/accountSession');
@@ -714,21 +715,12 @@ describe('multi-user security & isolation regressions', () => {
   });
 
   test('SessionGuard clears contentRef.hidden after fast batched visibilitychange hide and immediate recheck', async () => {
-    const authStatusMock = vi.fn().mockResolvedValue({
-      authenticated: true,
-      account: {
-        accountMode: 'online',
-        setupState: 'ready',
-        needsSetup: false,
-        isAuthenticated: true,
-        userId: 'user-1',
-        sessionContext: 'ctx-fast',
-        capabilities: ['study'],
-      },
-    });
+    let resolveStatus!: (value: unknown) => void;
+    const authStatusMock = vi.fn(() => new Promise(resolve => { resolveStatus = resolve; }));
     vi.doMock('../utils/api/auth', () => ({
       authStatus: authStatusMock,
       AuthStatusUnavailable: class extends Error {},
+      serverNow: () => Date.now(),
     }));
     const sessionMod = await import('../utils/accountSession');
     sessionMod.bindAccount({
@@ -746,13 +738,33 @@ describe('multi-user security & isolation regressions', () => {
       </SessionGuard>
     );
 
+    const wrapper = screen.getByText('reader-visible').parentElement as HTMLElement;
+    await act(async () => {
+      setDocumentHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(wrapper.hidden).toBe(true);
+    expect(wrapper.inert).toBe(true);
+
     await act(async () => {
       setDocumentHidden(false);
       document.dispatchEvent(new Event('visibilitychange'));
+      resolveStatus({
+        authenticated: true,
+        account: {
+          accountMode: 'online',
+          setupState: 'ready',
+          needsSetup: false,
+          isAuthenticated: true,
+          userId: 'user-1',
+          sessionContext: 'ctx-fast',
+          capabilities: ['study'],
+        },
+      });
       await Promise.resolve();
     });
 
-    const wrapper = screen.getByText('reader-visible').parentElement;
-    expect(wrapper?.hasAttribute('hidden')).toBe(false);
+    expect(wrapper.hidden).toBe(false);
+    expect(wrapper.inert).toBe(false);
   });
 });

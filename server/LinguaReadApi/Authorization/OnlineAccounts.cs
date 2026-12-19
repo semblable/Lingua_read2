@@ -227,7 +227,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
         var address = AccountAddress.TryNormalize(email);
         accounts.Throttle(context, "forgot-password", address?.Key, 10, 4);
         var started = clock.GetTimestamp();
-        var output = await AtomicAsync<(AccountMessage Message, string Digest, DateTimeOffset ExpiresAt)?>(db, async () =>
+        var output = await AtomicAsync<(AccountMessage Message, Guid HolderId, string Digest, DateTimeOffset ExpiresAt)?>(db, async () =>
         {
             var ct = context.RequestAborted;
             var installation = await accounts.InstallationAsync(ct);
@@ -243,10 +243,10 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             Audit(db, null, claim.HolderId, "request-password-reset", now);
             await db.SaveChangesAsync(ct);
             return (Link(claim.Address, "Reset your LinguaRead password", "reset-password", token),
-                DigestOrNull(token)!, expiresAt);
+                claim.HolderId, DigestOrNull(token)!, expiresAt);
         });
 
-        if (output is { } queued) recoveryMail.EnqueueReset(queued.Message, queued.Digest, queued.ExpiresAt);
+        if (output is { } queued) recoveryMail.EnqueueReset(queued.HolderId, queued.Message, queued.Digest, queued.ExpiresAt);
         var delay = TimeSpan.FromMilliseconds(250) - clock.GetElapsedTime(started);
         if (delay > TimeSpan.Zero) await Task.Delay(delay, context.RequestAborted);
     }
@@ -302,12 +302,21 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
         var initiatingUser = RequireSession(context).User;
         accounts.Throttle(context, "start-email-change", initiatingUser.Id.ToString("N"), 10, 4);
         accounts.VerifyCurrentPassword(initiatingUser, request.CurrentPassword);
-        var (output, userId, addressKey, createdDigest) = await AtomicAsync(db, async () =>
+        var (output, userId, addressKey, createdDigest) = await AtomicAsync<(AccountMessage? Message, Guid UserId, string AddressKey, string CreatedDigest)>(db, async () =>
         {
             var ct = context.RequestAborted;
             var (user, _) = await accounts.RecheckSessionAsync(context);
             var installation = await accounts.InstallationAsync(ct);
             var now = clock.GetUtcNow();
+            var existing = await db.AccountEmailClaims.FindAsync([address.Key], ct);
+            if (existing != null && (existing.HolderId != user.Id || existing.Purpose != AccountEmailClaim.EmailChange) &&
+                (existing.ExpiresAt == null || existing.ExpiresAt > now))
+            {
+                // Avoid disclosing whether another account or pending invite holds the target address.
+                Audit(db, user.Id, user.Id, "request-email-change", now, "unavailable");
+                await db.SaveChangesAsync(ct);
+                return (null, user.Id, address.Key, "");
+            }
             var previous = await db.AccountEmailClaims.SingleOrDefaultAsync(x =>
                 x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange, ct);
             if (previous != null && previous.AddressKey != address.Key)
@@ -324,6 +333,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             return (Link(address.Value, "Confirm your new LinguaRead email address", "verify-email", token),
                 user.Id, address.Key, DigestOrNull(token)!);
         });
+        if (output == null) return;
         if (await mail.SendAsync(output, CancellationToken.None)) return;
         await AtomicAsync(db, async () =>
         {
@@ -418,18 +428,24 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
             Id = Guid.NewGuid(), ExistingUserId = target, Role = role, Address = address.Value,
             AddressKey = address.Key, ExpiresAt = now.AddHours(72)
         };
-        await ReserveAsync(address, enrollment.Id, AccountEmailClaim.Enrollment, now, enrollment.ExpiresAt, ct);
+        await ReserveAsync(address, enrollment.Id, AccountEmailClaim.Enrollment, now, enrollment.ExpiresAt, ct,
+            allowPreemptEmailChange: true);
         db.AccountEnrollments.Add(enrollment);
         return enrollment;
     }
 
     private async Task ReserveAsync(AccountAddress address, Guid holder, string purpose, DateTimeOffset now,
-        DateTimeOffset expires, CancellationToken ct)
+        DateTimeOffset expires, CancellationToken ct, bool allowPreemptEmailChange = false)
     {
         var claim = await db.AccountEmailClaims.FindAsync([address.Key], ct);
         if (claim != null && (claim.HolderId != holder || claim.Purpose != purpose) &&
             (claim.ExpiresAt == null || claim.ExpiresAt > now))
-            throw Failure(409, "email_unavailable", "This email address is already reserved.");
+        {
+            if (allowPreemptEmailChange && claim.Purpose == AccountEmailClaim.EmailChange)
+                await RevokeGrantsAsync(db, claim.HolderId, now, ct, VerifyAddress);
+            else
+                throw Failure(409, "email_unavailable", "This email address is already reserved.");
+        }
         if (claim == null)
         {
             claim = new AccountEmailClaim { AddressKey = address.Key, Address = address.Value, Purpose = purpose };
@@ -509,6 +525,7 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 previousGrant.ClosedAt = null;
                 if (reopenConsumed) previousGrant.Consumed = false;
             }
+            Audit(db, null, enrollmentId, "deliver-enrollment-mail", now, "delivery_failed");
             await db.SaveChangesAsync(CancellationToken.None);
             return true;
         });

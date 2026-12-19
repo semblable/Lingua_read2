@@ -100,7 +100,8 @@ public partial class AccountModeEndpointTests
             var proof = await fixture.Mail.TokenAsync(learnerAddress, "verify");
             Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify",
                 new { token = proof, password = Password })).StatusCode);
-            await Login(browser, oldLearnerAddress, Password);
+            var learnerSignedIn = await Login(browser, oldLearnerAddress, Password);
+            Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Get, "/api/accounts/learners", session: learnerSignedIn)).StatusCode);
 
             Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/resend",
                 new { token = expiredProof })).StatusCode);
@@ -110,15 +111,25 @@ public partial class AccountModeEndpointTests
 
             Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/reset-password",
                 new { token = reset, password = Replacement })).StatusCode);
+            var afterReset = await Login(browser, oldOperatorAddress, Replacement);
+            Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/change-email",
+                new { email = oldReplacementAddress, currentPassword = Replacement }, session: afterReset)).StatusCode);
+            var statusJson = await (await Send(browser, HttpMethod.Get, "/api/auth/status")).Content.ReadAsStringAsync();
+            Assert.DoesNotContain(oldReplacementAddress, statusJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(replacementAddress, statusJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(pendingVerificationAddress, statusJson, StringComparison.OrdinalIgnoreCase);
+            var verifyChange = await fixture.Mail.TokenAsync(replacementAddress, "verify-email");
+            Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/verify-email",
+                new { token = verifyChange })).StatusCode);
             Assert.Equal(HttpStatusCode.Accepted, (await Send(browser, HttpMethod.Post, "/api/auth/online/forgot-password",
-                new { email = oldOperatorAddress })).StatusCode);
-            await fixture.Mail.TokenAsync(operatorAddress, "reset-password");
+                new { email = replacementAddress })).StatusCode);
+            await fixture.Mail.TokenAsync(replacementAddress, "reset-password");
         }
 
         await target.StartAsync(configuration, new AccountRuntime());
         await using var check = target.Context();
         Assert.Equal(AccountEmailUpgrade.CurrentVersion, (await check.AccountInstallations.SingleAsync()).EmailNormalizationVersion);
-        Assert.Equal(operatorAddress, (await check.Users.FindAsync(operatorId))?.Email);
+        Assert.Equal(replacementAddress, (await check.Users.FindAsync(operatorId))?.Email);
         Assert.Equal(3, await check.AccountEmailClaims.CountAsync(x => x.Purpose == AccountEmailClaim.Verified));
     }
 
@@ -148,6 +159,7 @@ public partial class AccountModeEndpointTests
         Assert.Contains(expected, error.Message);
         Assert.Contains(accountId.ToString("D"), error.Message);
         Assert.DoesNotContain(email, error.Message);
+        if (pending != null) Assert.DoesNotContain(pending, error.Message);
         if (pendingId is { } id) Assert.Contains(id.ToString("D"), error.Message);
         Assert.Equal(history, await db.Database.GetAppliedMigrationsAsync());
         Assert.Equal(host, await File.ReadAllTextAsync(target.RecordFile));

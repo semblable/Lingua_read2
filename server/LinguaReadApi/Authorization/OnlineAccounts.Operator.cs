@@ -57,7 +57,8 @@ public sealed partial class OnlineAccounts
                 enrollment.AddressKey = address.Key;
                 enrollment.ExpiresAt = now.AddHours(72);
                 enrollment.ClosedAt = null;
-                await ReserveAsync(address, enrollment.Id, AccountEmailClaim.Enrollment, now, enrollment.ExpiresAt, ct);
+                await ReserveAsync(address, enrollment.Id, AccountEmailClaim.Enrollment, now, enrollment.ExpiresAt, ct,
+                    allowPreemptEmailChange: true);
             }
             else
             {

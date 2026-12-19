@@ -36,8 +36,10 @@ dc() {
       case "$CASE" in
         history_error) return 2 ;;
         history_empty) return 0 ;;
-        old_image|current_image) echo t ;;
-        *) echo f ;;
+        history_invalid) echo 'bad;migration' ;;
+        future_migration) echo '20270101000000_FutureChange' ;;
+        compatible) echo '20261212202735_AddAccountModes' ;;
+        *) echo '20261213202634_UpgradeAccountKeysAndTags' ;;
       esac ;;
     *psql*)
       case "$CASE" in
@@ -50,6 +52,7 @@ dc() {
       esac ;;
     *"run --rm"*)
       case "$*" in
+        *20270101000000_FutureChange*) return 1 ;;
         *UpgradeAccountKeysAndTags*) test "$CASE" = current_image ;;
         *AddAccountModes*) test "$CASE" = compatible || test "$CASE" = old_image ;;
         *) exit 99 ;;
@@ -59,7 +62,8 @@ dc() {
 }
 """ + block("account schema guard")
 for case in ("timeout", "query_error", "empty", "unexpected", "multiline", "incompatible", "compatible",
-             "unmarked", "history_error", "history_empty", "old_image", "current_image"):
+             "unmarked", "history_error", "history_empty", "history_invalid", "future_migration",
+             "old_image", "current_image"):
     check(case, db, case in ("compatible", "unmarked", "current_image"), CASE=case)
 
 # Use only a newly allocated volume and isolated containers. No project .env,
@@ -133,6 +137,23 @@ try:
     docker("rm", "-f", sidecar)
     sidecar = docker("run", "-d", *args, "-ec", "echo old >/refresh-from-prod.sh; sleep 120")
     test("upgrade_old_sidecar", True, running=sidecar)
+    docker("rm", "-f", sidecar)
+    sidecar = docker("run", "-d", *args, "-ec",
+                     "echo old >/refresh-from-prod.sh; exec 8>/tmp/refresh-from-prod.lock; flock -n 8; touch /tmp/legacy-locked; sleep 120")
+    docker("exec", sidecar, "sh", "-ec", "until test -f /tmp/legacy-locked; do sleep 0.1; done")
+    test("upgrade_old_sidecar_active", False, running=sidecar)
+    docker("rm", "-f", sidecar)
+    other_vol = "lingua-guard-wrong-" + uuid.uuid4().hex
+    docker("volume", "create", other_vol)
+    try:
+        sidecar = docker("run", "-d", "--network", "none", "-v", other_vol + ":/backups",
+                         "--entrypoint", "sh", image, "-ec", "sleep 120")
+        test("wrong_volume_mount", False, running=sidecar)
+    finally:
+        if sidecar:
+            docker("rm", "-f", sidecar)
+            sidecar = None
+        docker("volume", "rm", other_vol)
 finally:
     if sidecar:
         docker("rm", "-f", sidecar)

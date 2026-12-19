@@ -142,6 +142,7 @@ assert "refusals leave live staging rows in place" test "$(stage_word)" = stage-
 psql_db production_fixture -c "UPDATE \"AccountInstallations\" SET \"Mode\" = 'legacy-owner'" >/dev/null
 backup_fixture
 assert "valid marked refresh succeeds" bash -c '/refresh-from-prod.sh > /refresh.log 2>&1'
+assert "successful refresh removes /tmp/rclone-refresh.conf" test ! -e /tmp/rclone-refresh.conf
 assert "marked refresh preserves staging identity" test "$(psql_db stage -c 'SELECT "Id" FROM "AccountInstallations"')" = "$STAGE_ID"
 assert "marked refresh publishes matching media" test -f /srv/media/epub_assets/prod.txt
 assert "marked refresh publishes the source library" test "$(stage_word)" = production_fixture-word
@@ -177,7 +178,12 @@ archive="/drive/db/2026/12/db-$(date -u +%Y%m%d-%H%M%S).backup"
 backup_fixture
 psql -d stage -c 'SELECT pg_sleep(30);' >/dev/null 2>&1 &
 idle_pid=$!
-sleep 0.5
+for _ in $(seq 1 30); do
+  if [ "$(psql_db postgres -c "SELECT count(*) FROM pg_stat_activity WHERE datname = 'stage' AND query LIKE '%pg_sleep%'")" -gt 0 ]; then
+    break
+  fi
+  sleep 0.1
+done
 assert "basename sort picks newest dump over lexicographic folder and swap terminates idle connections" \
   bash -c '/refresh-from-prod.sh > /refresh.log 2>&1'
 wait "$idle_pid" 2>/dev/null || true
@@ -203,10 +209,11 @@ psql_db production_fixture -c "UPDATE \"Words\" SET \"Fixture\" = 'crashloop-wor
 archive="/drive/db/2026/12/db-$(date -u +%Y%m%d-%H%M%S).backup"
 backup_fixture
 echo 0 > /starts
-export STUB_RESTART_COUNT=0
+export STUB_RESTART_COUNT=3
 export CRASH_LOOP_ON_START=1
 assert "crash-looping api triggers fast rollback" refuses 'api is not healthy on the refreshed database'
 unset CRASH_LOOP_ON_START
+assert "failed refresh removes /tmp/rclone-refresh.conf" test ! -e /tmp/rclone-refresh.conf
 assert "crash-loop rollback restores previous database" test "$(stage_word)" = basename-sort-word
 assert "crash-loop rollback clears cutover marker" test ! -e /backups/prod-refresh/cutover
 

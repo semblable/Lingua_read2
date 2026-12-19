@@ -66,18 +66,21 @@ public class SrsDeckBrowserTests
     }
 
     [Theory]
-    [InlineData(false, 6, 2, SrsSuspendReasons.Ignored, null)]
-    [InlineData(false, 2, 6, null, SrsSuspendReasons.Ignored)]
-    [InlineData(false, 2, 6, SrsSuspendReasons.Manual, SrsSuspendReasons.Manual)]
-    [InlineData(true, 6, 2, SrsSuspendReasons.Ignored, null)]
-    [InlineData(true, 2, 6, null, SrsSuspendReasons.Ignored)]
-    [InlineData(true, 2, 6, SrsSuspendReasons.Leech, SrsSuspendReasons.Leech)]
+    [InlineData(false, 6, 2, SrsSuspendReasons.Ignored, null, SrsCardLifecycle.KnownAction.Keep)]
+    [InlineData(false, 2, 6, null, SrsSuspendReasons.Ignored, SrsCardLifecycle.KnownAction.Keep)]
+    [InlineData(false, 2, 6, SrsSuspendReasons.Manual, SrsSuspendReasons.Manual, SrsCardLifecycle.KnownAction.Keep)]
+    [InlineData(true, 6, 2, SrsSuspendReasons.Ignored, null, SrsCardLifecycle.KnownAction.Keep)]
+    [InlineData(true, 2, 6, null, SrsSuspendReasons.Ignored, SrsCardLifecycle.KnownAction.Keep)]
+    [InlineData(true, 2, 6, SrsSuspendReasons.Leech, SrsSuspendReasons.Leech, SrsCardLifecycle.KnownAction.Keep)]
+    [InlineData(false, 2, 5, null, SrsSuspendReasons.Known, SrsCardLifecycle.KnownAction.Suspend)]
+    [InlineData(true, 5, 2, SrsSuspendReasons.Known, null, SrsCardLifecycle.KnownAction.Suspend)]
     public async Task RestoreAndUndoRemoval_ReconcileSuspensionAfterWordEdit(
-        bool undoRemoval, int initialStatus, int editedStatus, string? initialReason, string? restoredReason)
+        bool undoRemoval, int initialStatus, int editedStatus, string? initialReason, string? restoredReason, string knownCardAction)
     {
         using var context = CreateContext();
         var userId = Guid.NewGuid();
         context.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+        context.UserSettings.Add(new UserSettings { UserId = userId, SrsKnownCardAction = knownCardAction });
         var word = new Word { UserId = userId, LanguageId = 1, Term = "casa", Status = initialStatus };
         var card = new SrsCardReview
         {

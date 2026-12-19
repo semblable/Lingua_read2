@@ -62,7 +62,15 @@ export PGOPTIONS="-c client_min_messages=warning"   # no NOTICEs for DROP ... IF
 
 mkdir -p /backups
 exec 9>/backups/.refresh-from-prod.lock
-flock -n 9 || die "a deployment or another refresh is already running"
+refresh_lock_acquired=0
+for _ in $(seq 1 4); do
+  if flock -n 9; then
+    refresh_lock_acquired=1
+    break
+  fi
+  sleep 0.5
+done
+[ "$refresh_lock_acquired" -eq 1 ] || die "a deployment or another refresh is already running"
 
 API=""
 STAGING_MARKER_PENDING=0
@@ -82,7 +90,7 @@ on_exit() {
   # prod.backup too, also after a failure: a leftover copy of production's database that ever
   # reached staging's Drive folder would stay there, since no retention rule covers it (backup.sh
   # uploads only db/, logs/ and errors/ from /backups).
-  rm -f "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv" "$WORK/staging-password.tsv" "$WORK/prod.backup"
+  rm -f "$WORK/staging-secrets.tsv" "$WORK/staging-ai-keys.tsv" "$WORK/staging-password.tsv" "$WORK/prod.backup" /tmp/rclone-refresh.conf
   if [ ! -f "$WORK/cutover" ]; then
     if [ "$NEW_DB_CREATED" = 1 ]; then
       psql_admin -c "DROP DATABASE IF EXISTS \"$NEW_DB\" WITH (FORCE)" >/dev/null 2>&1 || true
@@ -307,13 +315,6 @@ COMMIT;
 SQL
 }
 
-restart_count() {
-  local count
-  count=$(docker inspect --format '{{.RestartCount}}' "$API" 2>/dev/null || echo 0)
-  case "$count" in ''|*[!0-9]*) count=0 ;; esac
-  echo "$count"
-}
-
 wait_healthy() {
   local start_restarts=${1:-0}
   local info state health restarts
@@ -339,7 +340,7 @@ wait_healthy() {
 }
 
 rollback() {
-  local current_oid start_restarts
+  local current_oid
   docker stop "$API" >/dev/null || return 1
   current_oid=$(db_oid "$DB") || return 1
   if [ "$current_oid" = "$incoming_oid" ]; then
@@ -356,9 +357,8 @@ rollback() {
   if [ -e "$WORK/installation.pending.json" ]; then
     docker cp -a "$WORK/installation.json" "$API:/app/keys/installation.json" || return 1
   fi
-  start_restarts=$(restart_count)
   docker start "$API" >/dev/null || return 1
-  wait_healthy "$start_restarts"
+  wait_healthy 0
 }
 
 # Leave a durable stop marker for an abrupt container or host interruption.
@@ -397,10 +397,9 @@ if [ "$STAGING_MARKER_PENDING" = 1 ]; then
 fi
 swap "$NEW_DB" "$PREV_DB" >/dev/null
 NEW_DB_CREATED=0
-start_restarts=$(restart_count)
 docker start "$API" >/dev/null
 log "api started on the refreshed database (it applies staging's pending migrations now)"
-wait_healthy "$start_restarts" || die "api is not healthy on the refreshed database"
+wait_healthy 0 || die "api is not healthy on the refreshed database"
 rm -f "$WORK/cutover"
 
 log "=== refresh done in $(( $(date +%s) - started )) s (previous database kept as $PREV_DB) ==="

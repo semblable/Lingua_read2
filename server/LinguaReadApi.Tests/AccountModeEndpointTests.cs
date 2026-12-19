@@ -741,6 +741,8 @@ public partial class AccountModeEndpointTests
     private sealed class RecordingMail : IAccountMail
     {
         private readonly ConcurrentQueue<AccountMessage> _messages = new();
+        private readonly SemaphoreSlim _signal = new(0);
+        public int SentCount => _messages.Count;
         public bool FailSends { get; set; }
         public Func<Task>? BeforeSend { get; set; }
 
@@ -749,13 +751,15 @@ public partial class AccountModeEndpointTests
             if (BeforeSend is { } pause) await pause();
             if (FailSends) return false;
             _messages.Enqueue(message);
+            _signal.Release();
             return true;
         }
 
         public async Task<string> TokenAsync(string recipient, string purpose, string? previous = null)
         {
             var marker = $"#account={purpose}&token=";
-            for (var attempt = 0; attempt < 50; attempt++)
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (true)
             {
                 var matching = _messages.LastOrDefault(x => x.Recipient == recipient && x.Body.Contains(marker));
                 if (matching != null)
@@ -764,9 +768,10 @@ public partial class AccountModeEndpointTests
                     var token = value.Split('\n')[0].Trim();
                     if (token != previous) return token;
                 }
-                await Task.Delay(TimeSpan.FromMilliseconds(20));
+                var remaining = deadline - DateTimeOffset.UtcNow;
+                if (remaining <= TimeSpan.Zero || !await _signal.WaitAsync(remaining))
+                    throw new InvalidOperationException("The synthetic email did not arrive.");
             }
-            throw new InvalidOperationException("The synthetic email did not arrive.");
         }
     }
 

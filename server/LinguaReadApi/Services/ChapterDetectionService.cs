@@ -18,34 +18,34 @@ namespace LinguaReadApi.Services
 
     public class ChapterDetectionService
     {
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
         // Compilation of multilingual chapter pattern regexes
         private static readonly Regex[] ChapterRegexes = new[]
         {
             // English / French / German / Spanish / Italian / Portuguese / Dutch / Polish
-            new Regex(@"^\s*(?:Chapter|Part|Section|Book|Act|Volume|Kapitel|Teil|Abschnitt|Buch|Akt|Chapitre|Partie|Livre|Acte|Capítulo|Parte|Sección|Libro|Acto|Capitolo|Sezione|Libro|Atto|Capítulo|Parte|Seção|Livro|Ato|Hoofdstuk|Deel|Boek|Rozdział|Część|Księga)\s+(?:[0-9a-zA-Z\-\.\s]+|[IVXLCDMivxlcdm]+)(?:\s*[:\-–—\.]\s*(.+))?$", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+            new Regex(@"^\s*(?:Chapter|Part|Section|Book|Act|Volume|Kapitel|Teil|Abschnitt|Buch|Akt|Chapitre|Partie|Livre|Acte|Capítulo|Parte|Sección|Libro|Acto|Capitolo|Sezione|Libro|Atto|Capítulo|Parte|Seção|Livro|Ato|Hoofdstuk|Deel|Boek|Rozdział|Część|Księga)\s+(?:[0-9a-zA-Z\-\.\s]+|[IVXLCDMivxlcdm]+)(?:\s*[:\-–—\.]\s*(.+))?$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout),
             // English written-out numbers: "Chapter One", "Chapter Twenty"
-            new Regex(@"^\s*(?:Chapter|Part|Section|Book)\s+(?:One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen|Sixteen|Seventeen|Eighteen|Nineteen|Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety|Hundred)(?:\s*[\-–—]\s*(?:One|Two|Three|Four|Five|Six|Seven|Eight|Nine))?(?:\s*[:\-–—\.]\s*(.+))?$", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+            new Regex(@"^\s*(?:Chapter|Part|Section|Book)\s+(?:One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen|Sixteen|Seventeen|Eighteen|Nineteen|Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety|Hundred)(?:\s*[\-–—]\s*(?:One|Two|Three|Four|Five|Six|Seven|Eight|Nine))?(?:\s*[:\-–—\.]\s*(.+))?$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout),
             // Russian
-            new Regex(@"^\s*(?:Глава|Часть|Раздел|Книга|Том|Акт)\s+(?:[0-9a-zA-Z\-\.\sа-яА-ЯёЁ]+|[IVXLCDMivxlcdm]+)(?:\s*[:\-–—\.]\s*(.+))?$", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+            new Regex(@"^\s*(?:Глава|Часть|Раздел|Книга|Том|Акт)\s+(?:[0-9a-zA-Z\-\.\sа-яА-ЯёЁ]+|[IVXLCDMivxlcdm]+)(?:\s*[:\-–—\.]\s*(.+))?$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout),
             // Chinese / Japanese / Korean
-            new Regex(@"^\s*(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章节卷部回篇幕])(?:\s*[:\-–—\.\s]\s*(.+))?$", RegexOptions.Compiled),
+            new Regex(@"^\s*(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章节卷部回篇幕])(?:\s*[:\-–—\.\s]\s*(.+))?$", RegexOptions.Compiled, RegexTimeout),
             // Korean: 제1장, 제2장, etc.
-            new Regex(@"^\s*제\s*[0-9]+\s*[장절편부권막](?:\s*[:\-–—\.\s]\s*(.+))?$", RegexOptions.Compiled),
+            new Regex(@"^\s*제\s*[0-9]+\s*[장절편부권막](?:\s*[:\-–—\.\s]\s*(.+))?$", RegexOptions.Compiled, RegexTimeout),
             // Japanese structural keywords
-            new Regex(@"^\s*(?:プロローグ|エピローグ|序章|終章|序幕|後書き|前書き|あとがき|まえがき)\s*$", RegexOptions.Compiled),
+            new Regex(@"^\s*(?:プロローグ|エピローグ|序章|終章|序幕|後書き|前書き|あとがき|まえがき)\s*$", RegexOptions.Compiled, RegexTimeout),
             // Standalone structural headings (multilingual) — no number required
-            new Regex(@"^\s*(?:Prologue|Epilogue|Foreword|Afterword|Preface|Introduction|Conclusion|Appendix|Interlude|Intermission|Postscript|Preamble|Prolog|Epilog|Vorwort|Nachwort|Einleitung|Einführung|Anhang|Schluss|Zwischenspiel|Prologue|Épilogue|Préface|Avant-propos|Postface|Conclusion|Annexe|Prólogo|Epílogo|Prefacio|Introducción|Conclusión|Apéndice|Interludio|Prologo|Prefazione|Introduzione|Conclusione|Appendice|Interludio|Prólogo|Epílogo|Prefácio|Introdução|Conclusão|Apéndice|Interlúdio|Пролог|Эпилог|Предисловие|Послесловие|Введение|Заключение|Приложение|Voorwoord|Nawoord|Inleiding|Conclusie|Bijlage|Wstęp|Zakończenie|Dodatek)(?:\s*[:\-–—\.]\s*(.+))?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+            new Regex(@"^\s*(?:Prologue|Epilogue|Foreword|Afterword|Preface|Introduction|Conclusion|Appendix|Interlude|Intermission|Postscript|Preamble|Prolog|Epilog|Vorwort|Nachwort|Einleitung|Einführung|Anhang|Schluss|Zwischenspiel|Prologue|Épilogue|Préface|Avant-propos|Postface|Conclusion|Annexe|Prólogo|Epílogo|Prefacio|Introducción|Conclusión|Apéndice|Interludio|Prologo|Prefazione|Introduzione|Conclusione|Appendice|Interludio|Prólogo|Epílogo|Prefácio|Introdução|Conclusão|Apéndice|Interlúdio|Пролог|Эпилог|Предисловие|Послесловие|Введение|Заключение|Приложение|Voorwoord|Nawoord|Inleiding|Conclusie|Bijlage|Wstęp|Zakończenie|Dodatek)(?:\s*[:\-–—\.]\s*(.+))?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout),
             // Standalone Roman numerals (e.g. "I", "II", "III", "XVII")
-            new Regex(@"^\s*[IVXLCDMivxlcdm]+\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase)
+            new Regex(@"^\s*[IVXLCDMivxlcdm]+\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout)
         };
 
-        private static readonly Regex NumberedHeadingRegex = new Regex(@"^\s*(?:[0-9]+|[IVXLCDMivxlcdm]+)\s*[\.\-–—:]\s+(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex NumberedHeadingRegex = new Regex(@"^\s*(?:[0-9]+|[IVXLCDMivxlcdm]+)\s*[\.\-–—:]\s+(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
 
         // Hoisted from the methods below, which built (and IL-compiled) a new instance per call —
         // IsRegularChapterTitle once per chapter title.
-        private static readonly Regex StandaloneRomanRegex = new Regex(@"^\s*[IVXLCDMivxlcdm]+\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        private static readonly Regex PureNumericOrRomanRegex = new Regex(@"^\s*(?:[0-9]+|[IVXLCDMivxlcdm]+)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(2);
+        private static readonly Regex StandaloneRomanRegex = new Regex(@"^\s*[IVXLCDMivxlcdm]+\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+        private static readonly Regex PureNumericOrRomanRegex = new Regex(@"^\s*(?:[0-9]+|[IVXLCDMivxlcdm]+)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
         private static readonly Regex PageBreakDeclarationRegex = new(
             @"(?:^|;)\s*(?:page-break-before\s*:\s*always|break-before\s*:\s*(?:page|always))\s*(?:!\s*important\s*)?(?:;|$)",
             RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
@@ -365,38 +365,47 @@ namespace LinguaReadApi.Services
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(css)) continue;
 
-                var syntax = MaskCssLiterals(css, cancellationToken);
+                var buffer = MaskCssLiterals(css, cancellationToken).ToCharArray();
+                var frames = new Stack<(int SelectorStart, int SelectorEnd, int BodyStart)>();
                 var ruleStart = 0;
-                var selectorStart = 0;
-                var selectorEnd = -1;
                 var index = 0;
-                while (index < syntax.Length)
+                while (index < buffer.Length)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var next = syntax.AsSpan(index).IndexOfAny('{', '}');
+                    var next = buffer.AsSpan(index).IndexOfAny('{', '}', ';');
                     if (next < 0) break;
 
-                    var brace = index + next;
-                    if (syntax[brace] == '{')
+                    var pos = index + next;
+                    var ch = buffer[pos];
+                    if (ch == ';')
                     {
-                        selectorStart = ruleStart;
-                        selectorEnd = brace;
+                        ruleStart = pos + 1;
                     }
-                    else if (selectorEnd >= 0)
+                    else if (ch == '{')
                     {
-                        var declarations = syntax.AsSpan(selectorEnd + 1, brace - selectorEnd - 1);
+                        frames.Push((ruleStart, pos, pos + 1));
+                        ruleStart = pos + 1;
+                    }
+                    else if (frames.Count > 0)
+                    {
+                        var frame = frames.Pop();
+                        var declarations = buffer.AsSpan(frame.BodyStart, pos - frame.BodyStart);
                         if (PageBreakDeclarationRegex.IsMatch(declarations))
                         {
-                            var selector = syntax.AsSpan(selectorStart, selectorEnd - selectorStart);
+                            var selector = buffer.AsSpan(frame.SelectorStart, frame.SelectorEnd - frame.SelectorStart);
                             foreach (var match in ClassInSelectorRegex.EnumerateMatches(selector))
                             {
-                                classes.Add(css.Substring(selectorStart + match.Index + 1, match.Length - 1));
+                                classes.Add(css.Substring(frame.SelectorStart + match.Index + 1, match.Length - 1));
                             }
                         }
-
-                        selectorEnd = -1;
+                        Array.Fill(buffer, ' ', frame.SelectorStart, pos - frame.SelectorStart + 1);
+                        ruleStart = pos + 1;
                     }
-                    ruleStart = index = brace + 1;
+                    else
+                    {
+                        ruleStart = pos + 1;
+                    }
+                    index = pos + 1;
                 }
             }
 
@@ -407,6 +416,9 @@ namespace LinguaReadApi.Services
             string.Create(css.Length, (Css: css, Token: cancellationToken), static (syntax, state) =>
             {
                 var quote = '\0';
+                var inUrl = false;
+                var urlQuote = '\0';
+                var urlCanQuote = false;
                 var inComment = false;
                 var escaped = false;
                 var checkCancellationAt = 0;
@@ -437,10 +449,41 @@ namespace LinguaReadApi.Services
                         syntax[index] = ' ';
                         escaped = true;
                     }
+                    else if (inUrl)
+                    {
+                        if (urlQuote != '\0')
+                        {
+                            syntax[index] = ' ';
+                            if (current == urlQuote || current is '\n' or '\r') urlQuote = '\0';
+                        }
+                        else if (urlCanQuote && current is '\'' or '"')
+                        {
+                            syntax[index] = ' ';
+                            urlQuote = current;
+                            urlCanQuote = false;
+                        }
+                        else if (current == ')')
+                        {
+                            syntax[index] = ' ';
+                            inUrl = false;
+                            urlCanQuote = false;
+                        }
+                        else if (current is '\n' or '\r' or '{' or '}' or ';')
+                        {
+                            inUrl = false;
+                            urlCanQuote = false;
+                            syntax[index] = current;
+                        }
+                        else
+                        {
+                            syntax[index] = ' ';
+                            if (!char.IsWhiteSpace(current)) urlCanQuote = false;
+                        }
+                    }
                     else if (quote != '\0')
                     {
                         syntax[index] = ' ';
-                        if (current == quote) quote = '\0';
+                        if (current == quote || current is '\n' or '\r') quote = '\0';
                     }
                     else if (current is '\'' or '"')
                     {
@@ -452,6 +495,17 @@ namespace LinguaReadApi.Services
                         syntax[index] = ' ';
                         syntax[++index] = ' ';
                         inComment = true;
+                    }
+                    else if ((current is 'u' or 'U') &&
+                        (index == 0 || !(char.IsAsciiLetterOrDigit(state.Css[index - 1]) || state.Css[index - 1] is '-' or '_')) &&
+                        state.Css.AsSpan(index).StartsWith("url(", StringComparison.OrdinalIgnoreCase))
+                    {
+                        syntax[index] = ' ';
+                        syntax[++index] = ' ';
+                        syntax[++index] = ' ';
+                        syntax[++index] = ' ';
+                        inUrl = true;
+                        urlCanQuote = true;
                     }
                     else
                     {

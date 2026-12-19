@@ -1,3 +1,4 @@
+using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
@@ -24,19 +25,22 @@ public sealed class StudyImportSlots
 }
 
 public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles throttles,
-    IWebHostEnvironment host, AppDbContext db) : IAsyncResourceFilter
+    IWebHostEnvironment host, AppDbContext db) : IAsyncResourceFilter, IAsyncActionFilter
 {
     private const long MiB = 1024 * 1024;
+
+    private static bool IsStudyImportRoute(HttpContext http, string? route) =>
+        (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method)) &&
+        route is ("api/books" or "api/books/upload" or "api/books/preview-split" or
+            "api/books/preview-split-manual" or "api/books/{id}/re-split" or "api/books/{id}/preview-re-split" or
+            "api/texts" or "api/texts/{id}" or "api/words/batch" or "api/words/import/preview" or "api/words/import/commit");
 
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
         var http = context.HttpContext;
         var session = VerifiedAccountSession.Get(http);
         var route = context.ActionDescriptor.AttributeRouteInfo?.Template?.Trim('/').ToLowerInvariant();
-        if (session == null || !(HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method)) ||
-            route is not ("api/books" or "api/books/upload" or "api/books/preview-split" or
-                "api/books/preview-split-manual" or "api/books/{id}/re-split" or "api/books/{id}/preview-re-split" or
-                "api/texts" or "api/texts/{id}" or "api/words/batch" or "api/words/import/preview" or "api/words/import/commit"))
+        if (session == null || !IsStudyImportRoute(http, route))
         {
             await next();
             return;
@@ -53,21 +57,54 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
             feature.MaxRequestBodySize = limit;
 
+        await next();
+    }
+
+    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    {
+        var http = context.HttpContext;
+        var session = VerifiedAccountSession.Get(http);
+        var route = context.ActionDescriptor.AttributeRouteInfo?.Template?.Trim('/').ToLowerInvariant();
+        if (session == null || !IsStudyImportRoute(http, route))
+        {
+            await next();
+            return;
+        }
+
         var owner = session.User.Id;
-        if (!throttles.Admit(http, "study-import", owner.ToString("N"), 240, 60) || !slots.TryEnter(owner))
+        // Acquire the global concurrency slot first so slot contention never burns throttle budget.
+        if (!slots.TryEnter(owner))
         {
             context.Result = Failure(429, "Too many imports. Wait for the current import to finish and retry.");
             return;
         }
         try
         {
+            if (!throttles.Admit(http, "study-import", owner.ToString("N"), 240, 60))
+            {
+                context.Result = Failure(429, "Too many imports. Wait for the current import to finish and retry.");
+                return;
+            }
+
             var ct = http.RequestAborted;
-            var terms = route.StartsWith("api/words/", StringComparison.Ordinal);
+            var terms = route!.StartsWith("api/words/", StringComparison.Ordinal);
             var databaseFull = db.Database.IsNpgsql() && await db.Database.SqlQueryRaw<long>(
                 "SELECT pg_database_size(current_database()) AS \"Value\"").SingleAsync(ct) >= 10 * 1024 * MiB;
+            var skipTextQuota = false;
+            if (route == "api/texts/{id}" && HttpMethods.IsPut(http.Request.Method) &&
+                context.ActionArguments.TryGetValue("id", out var rawId) && rawId is int textId &&
+                context.ActionArguments.Values.OfType<UpdateTextDto>().FirstOrDefault() is { Content: { } nextContent })
+            {
+                var existingLength = await db.Texts.AsNoTracking()
+                    .Where(t => t.TextId == textId && t.UserId == owner)
+                    .Select(t => (int?)t.Content.Length)
+                    .SingleOrDefaultAsync(ct);
+                if (existingLength.HasValue && nextContent.Length <= existingLength.Value)
+                    skipTextQuota = true;
+            }
             var userFull = terms
                 ? await db.Words.CountAsync(w => w.UserId == owner, ct) >= 500_000
-                : await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000 ||
+                : (!skipTextQuota && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000) ||
                   MediaFull(owner);
             if (databaseFull || userFull)
             {

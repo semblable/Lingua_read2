@@ -38,6 +38,7 @@ test('two profiles study independently and a stale tab cannot act after switchin
   const media = await illustratedBook();
   const head = await context.request.head(media, { headers: a });
   expect(head.status()).toBe(200);
+  expect((await context.request.post('/api/Internal/upload/session', { headers: a })).status()).toBe(404);
   expect(head.headers()['cache-control']).toContain('no-store');
   const etag = head.headers().etag;
   expect(etag).toBeTruthy();
@@ -52,6 +53,7 @@ test('two profiles study independently and a stale tab cannot act after switchin
   await page.getByRole('button', { name: 'Reader A' }).click();
   await page.getByText('Lock and sign out').click();
   await expect(stale.getByText('Study session closed')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Choose a profile' })).toBeVisible();
   const b = await create('Reader B', false);
   expect((await context.request.get(word, { headers: a })).status()).toBe(409);
   expect((await context.request.get(word, { headers: b })).status()).toBe(404);
@@ -125,10 +127,32 @@ test('two profiles study independently and a stale tab cannot act after switchin
   await expect(dialog).toBeVisible();
   await expect(draft).toHaveValue('Private draft A');
 
+  await page.unroute('**/api/auth/status');
+
   // Simulate a background return while a status request waits on the server.
+  let releaseStatus!: () => void;
+  const statusPaused = new Promise<void>(resolve => { releaseStatus = resolve; });
+  let markIntercepted!: () => void;
+  const statusIntercepted = new Promise<void>(resolve => { markIntercepted = resolve; });
+  let held = false;
+  const holdHandler = async (route: import('@playwright/test').Route) => {
+    if (!held) {
+      held = true;
+      markIntercepted();
+      await statusPaused;
+    }
+    await route.continue();
+  };
+  await page.route('**/api/auth/status', holdHandler);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
   await expect(dialog).toBeHidden();
+  const resumedStatus = page.waitForResponse(r => r.url().endsWith('/api/auth/status') && r.status() === 200);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await statusIntercepted;
+  await expect(dialog).toBeHidden();
+  releaseStatus();
+  await resumedStatus;
+  await page.unroute('**/api/auth/status', holdHandler);
   await expect(draft).toHaveValue('Private draft A');
   await expect(dialog).toBeVisible();
 

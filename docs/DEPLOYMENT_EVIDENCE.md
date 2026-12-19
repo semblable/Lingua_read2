@@ -139,7 +139,7 @@ was made.
 
 | 19–20 December check | Observed result |
 | --- | --- |
-| Release `.NET` suite with disposable PostgreSQL 18.7 (`studycheck`) and PG 18 CLI tools | 2,584 passed in the full run, then `HostAccounts_PendingEmailUpgrade_BlocksMutatingCommands_AndProfileRevokeAll` passed individually after setting `PGDUMP_PATH` to `LINGUA_TEST_PGDUMP` (2,585/2,585 verified, 0 failed, 0 skipped; 0 build warnings/errors). |
+| Release `.NET` suite with disposable PostgreSQL 18.7 (`studycheck`) and PG 18 CLI tools | 2,586 passed, 0 failed, 0 skipped in a single clean full run (0 build warnings/errors; 2 m 33 s). |
 | .NET dependency audit (`LinguaReadApi` and `LinguaReadApi.Tests`, `--vulnerable --include-transitive`) | No vulnerable packages reported in either project (verified prior to the test-only follow-up; dependencies unchanged). |
 | Client (`typecheck`, `lint`, `test -- --run`, `build`, `verify-build`, `verify-notices`) | `tsc` passed, ESLint 0 errors / 38 warnings, Vitest 154/154 files and 2,657/2,657 tests passed, production build and postbuild checks passed (405 static assets, 8,832 KiB, 15 notices). |
 | Config, backup, deploy guard, refresh and shell checks | `verification/local_mode_config.py` passed; `shellcheck -S warning` reported 0 warnings on touched scripts; `backup/test/backup.test.sh` 74/74 ok (`all checks passed`, including immediate SIGTERM lock release and `health-watch`); `verification/deploy_guards.py` 26/26 ok; `backup/test/refresh.test.sh` 33/33 ok against isolated PostgreSQL 18.7. |

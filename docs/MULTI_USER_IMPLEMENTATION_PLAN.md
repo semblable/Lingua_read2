@@ -816,7 +816,8 @@ existing mode boundaries, ownership rules or release gates:
   (with asset cleanup on upload failure); added surrogate- and suffix-safe
   `ClampTextTitle`; replaced nested container rescanning in
   `BooksController.StripCommentsAndElements` with a lazy single-pass O(N)
-  element map (preserving raw-text O(N) scanning and quote-aware tag endings);
+  element map (and a lazy O(N) 3-state backwards tag-end table for quoted
+  attributes on raw-text elements);
   replaced prefix SVG sniffing with strict raster magic-byte allowlisting
   (`IsAllowedRasterImage`); added regex timeouts, CSS `url(...)`/newline fixes
   and O(N) per-frame direct-body accumulation in `ChapterDetectionService`;

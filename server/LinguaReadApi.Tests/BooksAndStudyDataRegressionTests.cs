@@ -213,6 +213,26 @@ public class BooksAndStudyDataRegressionTests
         Assert.Equal(expected, actual);
     }
 
+    [Fact]
+    public void StripCommentsAndElements_BalancedQuotesAndUnclosedContainers_CompletesInLinearTime()
+    {
+        string[] payloads =
+        [
+            string.Concat(Enumerable.Repeat("<script ", 50_000)) + "''>",
+            string.Concat(Enumerable.Repeat("<nav ", 50_000)) + "''>",
+            string.Concat(Enumerable.Repeat("<script a='x'", 50_000)) + ">",
+            "<nav>" + string.Concat(Enumerable.Repeat("<nav ", 50_000)) + "'>"
+        ];
+
+        foreach (var payload in payloads)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            _ = BooksController.StripCommentsAndElements(payload, ["script", "style", "head", "nav"]);
+            sw.Stop();
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Payload took {sw.Elapsed}");
+        }
+    }
+
     [Theory]
     [InlineData("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")]
     [InlineData("<?xml version=\"1.0\"?><svg><script>alert(1)</script></svg>")]

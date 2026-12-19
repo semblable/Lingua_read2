@@ -2254,6 +2254,30 @@ namespace LinguaReadApi.Controllers
             return map;
         }
 
+        private static int[] BuildTagEndTable(string html, CancellationToken cancellationToken)
+        {
+            var table = new int[html.Length];
+            int endNone = -1, endSingle = -1, endDouble = -1;
+            for (var i = html.Length - 1; i >= 0; i--)
+            {
+                if ((i & 0x3FFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+                switch (html[i])
+                {
+                    case '>':
+                        endNone = i;
+                        break;
+                    case '\'':
+                        (endNone, endSingle) = (endSingle, endNone);
+                        break;
+                    case '"':
+                        (endNone, endDouble) = (endDouble, endNone);
+                        break;
+                }
+                table[i] = endNone;
+            }
+            return table;
+        }
+
         internal static string StripCommentsAndElements(string html, string[] elements, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrEmpty(html)) return string.Empty;
@@ -2263,6 +2287,7 @@ namespace LinguaReadApi.Controllers
             var cachedNoGtFrom = int.MaxValue;
             var cachedGtFrom = int.MaxValue;
             var cachedGt = -1;
+            int[]? tagEndTable = null;
             var nestedMaps = new Dictionary<int, int>?[elements.Length];
             var cachedCloseSearchStart = new int[elements.Length];
             var cachedCloseStart = new int[elements.Length];
@@ -2272,12 +2297,19 @@ namespace LinguaReadApi.Controllers
 
             int FindOpenTagEnd(int searchFromPos)
             {
+                if (searchFromPos >= html.Length) return -1;
+                if (tagEndTable != null) return tagEndTable[searchFromPos];
                 if (searchFromPos >= cachedNoGtFrom) return -1;
                 if (searchFromPos >= cachedGtFrom && searchFromPos <= cachedGt) return cachedGt;
                 var end = FindTagEnd(html, searchFromPos, out var lastQuotePos, out var sawGt);
+                if (lastQuotePos >= 0)
+                {
+                    tagEndTable = BuildTagEndTable(html, cancellationToken);
+                    return tagEndTable[searchFromPos];
+                }
                 if (end >= 0)
                 {
-                    cachedGtFrom = lastQuotePos >= 0 ? lastQuotePos + 1 : searchFromPos;
+                    cachedGtFrom = searchFromPos;
                     cachedGt = end;
                 }
                 else if (!sawGt)
@@ -2332,6 +2364,22 @@ namespace LinguaReadApi.Controllers
                 if (matchedIndex >= 0)
                 {
                     var matchedElement = elements[matchedIndex];
+                    var isRawText = matchedElement.Equals("script", StringComparison.OrdinalIgnoreCase) ||
+                        matchedElement.Equals("style", StringComparison.OrdinalIgnoreCase) ||
+                        matchedElement.Equals("title", StringComparison.OrdinalIgnoreCase);
+                    if (!isRawText)
+                    {
+                        var map = nestedMaps[matchedIndex] ??= BuildNestedElementMap(html, matchedElement, cancellationToken);
+                        if (map.TryGetValue(tagStart, out var mappedCloseEnd))
+                        {
+                            index = mappedCloseEnd;
+                            continue;
+                        }
+                        sb.Append('<');
+                        index = tagStart + 1;
+                        continue;
+                    }
+
                     var openSearchFrom = tagStart + 1 + matchedElement.Length;
                     var openTagEnd = FindOpenTagEnd(openSearchFrom);
                     if (openTagEnd < 0)
@@ -2346,22 +2394,6 @@ namespace LinguaReadApi.Controllers
                     {
                         // Self-closing tag (e.g. <script src="a.js"/>) has no body or closing tag.
                         index = openTagEnd + 1;
-                        continue;
-                    }
-
-                    var isRawText = matchedElement.Equals("script", StringComparison.OrdinalIgnoreCase) ||
-                        matchedElement.Equals("style", StringComparison.OrdinalIgnoreCase) ||
-                        matchedElement.Equals("title", StringComparison.OrdinalIgnoreCase);
-                    if (!isRawText)
-                    {
-                        var map = nestedMaps[matchedIndex] ??= BuildNestedElementMap(html, matchedElement, cancellationToken);
-                        if (map.TryGetValue(tagStart, out var mappedCloseEnd))
-                        {
-                            index = mappedCloseEnd;
-                            continue;
-                        }
-                        sb.Append('<');
-                        index = tagStart + 1;
                         continue;
                     }
 

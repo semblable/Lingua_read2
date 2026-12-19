@@ -118,6 +118,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     const revision = authRevision;
     if (!background) set({ isLoading: true });
     const check = async () => {
+      const wasRetiredBefore = legacyOfflineRetired();
       try {
         const data = await authStatus();
         if (revision !== authRevision) return;
@@ -146,7 +147,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
           return;
         }
         if (isMultiUser()) return invalidateAccount();
-        if (legacyOfflineRetired()) {
+        if (!wasRetiredBefore && legacyOfflineRetired()) {
           if (hasGrant()) {
             const refreshed = await authStatus();
             if (revision !== authRevision) return;

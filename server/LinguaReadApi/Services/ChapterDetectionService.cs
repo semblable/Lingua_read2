@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using VersOne.Epub;
 using LinguaReadApi.Models;
@@ -355,6 +356,13 @@ namespace LinguaReadApi.Services
         public static HashSet<string> BuildPageBreakClasses(IEnumerable<string> cssTexts) =>
             BuildPageBreakClasses(cssTexts, CancellationToken.None);
 
+        private sealed class CssRuleFrame(int selectorStart, int selectorEnd)
+        {
+            public readonly int SelectorStart = selectorStart;
+            public readonly int SelectorEnd = selectorEnd;
+            public StringBuilder? DirectBody;
+        }
+
         public static HashSet<string> BuildPageBreakClasses(IEnumerable<string> cssTexts, CancellationToken cancellationToken)
         {
             var classes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -365,45 +373,64 @@ namespace LinguaReadApi.Services
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(css)) continue;
 
-                var buffer = MaskCssLiterals(css, cancellationToken).ToCharArray();
-                var frames = new Stack<(int SelectorStart, int SelectorEnd, int BodyStart)>();
-                var ruleStart = 0;
+                var masked = MaskCssLiterals(css, cancellationToken);
+                var frames = new Stack<CssRuleFrame>();
+                var segmentStart = 0;
                 var index = 0;
-                while (index < buffer.Length)
+                while (index < masked.Length)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var next = buffer.AsSpan(index).IndexOfAny('{', '}', ';');
+                    var next = masked.AsSpan(index).IndexOfAny('{', '}', ';');
                     if (next < 0) break;
 
                     var pos = index + next;
-                    var ch = buffer[pos];
+                    var ch = masked[pos];
                     if (ch == ';')
                     {
-                        ruleStart = pos + 1;
+                        if (frames.Count > 0)
+                        {
+                            var slice = masked.AsSpan(segmentStart, pos - segmentStart + 1);
+                            if (!slice.IsWhiteSpace())
+                            {
+                                var top = frames.Peek();
+                                top.DirectBody ??= new StringBuilder();
+                                top.DirectBody.Append(slice);
+                            }
+                        }
+                        segmentStart = pos + 1;
                     }
                     else if (ch == '{')
                     {
-                        frames.Push((ruleStart, pos, pos + 1));
-                        ruleStart = pos + 1;
+                        frames.Push(new CssRuleFrame(segmentStart, pos));
+                        segmentStart = pos + 1;
                     }
                     else if (frames.Count > 0)
                     {
                         var frame = frames.Pop();
-                        var declarations = buffer.AsSpan(frame.BodyStart, pos - frame.BodyStart);
-                        if (PageBreakDeclarationRegex.IsMatch(declarations))
+                        var trailing = masked.AsSpan(segmentStart, pos - segmentStart);
+                        bool hasPageBreak;
+                        if (frame.DirectBody == null)
                         {
-                            var selector = buffer.AsSpan(frame.SelectorStart, frame.SelectorEnd - frame.SelectorStart);
+                            hasPageBreak = !trailing.IsWhiteSpace() && PageBreakDeclarationRegex.IsMatch(trailing);
+                        }
+                        else
+                        {
+                            if (!trailing.IsWhiteSpace()) frame.DirectBody.Append(trailing);
+                            hasPageBreak = PageBreakDeclarationRegex.IsMatch(frame.DirectBody.ToString());
+                        }
+                        if (hasPageBreak)
+                        {
+                            var selector = masked.AsSpan(frame.SelectorStart, frame.SelectorEnd - frame.SelectorStart);
                             foreach (var match in ClassInSelectorRegex.EnumerateMatches(selector))
                             {
                                 classes.Add(css.Substring(frame.SelectorStart + match.Index + 1, match.Length - 1));
                             }
                         }
-                        Array.Fill(buffer, ' ', frame.SelectorStart, pos - frame.SelectorStart + 1);
-                        ruleStart = pos + 1;
+                        segmentStart = pos + 1;
                     }
                     else
                     {
-                        ruleStart = pos + 1;
+                        segmentStart = pos + 1;
                     }
                     index = pos + 1;
                 }

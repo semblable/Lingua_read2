@@ -168,17 +168,23 @@ internal static class StagedDatabaseRestore
               FROM pg_database
               WHERE datname = current_database()
               """
-            : versionNum >= 150000
+            : versionNum >= 160000
                 ? """
-                  SELECT pg_encoding_to_char(encoding), datlocprovider::text, datcollate, datctype, daticulocale, NULL::text
+                  SELECT pg_encoding_to_char(encoding), datlocprovider::text, datcollate, datctype, daticulocale, daticurules
                   FROM pg_database
                   WHERE datname = current_database()
                   """
-                : """
-                  SELECT pg_encoding_to_char(encoding), 'c', datcollate, datctype, NULL::text, NULL::text
-                  FROM pg_database
-                  WHERE datname = current_database()
-                  """;
+                : versionNum >= 150000
+                    ? """
+                      SELECT pg_encoding_to_char(encoding), datlocprovider::text, datcollate, datctype, daticulocale, NULL::text
+                      FROM pg_database
+                      WHERE datname = current_database()
+                      """
+                    : """
+                      SELECT pg_encoding_to_char(encoding), 'c', datcollate, datctype, NULL::text, NULL::text
+                      FROM pg_database
+                      WHERE datname = current_database()
+                      """;
 
         await using var cmd = new NpgsqlCommand(metadataSql, connection);
         await using var reader = await cmd.ExecuteReaderAsync(ct);

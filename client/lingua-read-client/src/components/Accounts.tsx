@@ -220,6 +220,21 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
   }, [retryPanelEl]);
 
   useEffect(() => {
+    // Keep sign-out lifecycle listeners mounted even after locking unmounts the content wrapper.
+    const onSigningOut = () => { setUnconfirmedLogout(false); setSigningOut(true); setLocked(true); };
+    const onSignedOut = () => { setSigningOut(false); setUnconfirmedLogout(false); setLocked(true); };
+    const onLogoutUnconfirmed = () => { setSigningOut(false); setUnconfirmedLogout(true); setLocked(true); };
+    window.addEventListener('linguaread:signing-out', onSigningOut);
+    window.addEventListener('linguaread:signed-out', onSignedOut);
+    window.addEventListener('linguaread:logout-unconfirmed', onLogoutUnconfirmed);
+    return () => {
+      window.removeEventListener('linguaread:signing-out', onSigningOut);
+      window.removeEventListener('linguaread:signed-out', onSignedOut);
+      window.removeEventListener('linguaread:logout-unconfirmed', onLogoutUnconfirmed);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!content) return;
     let alive = true;
     let retired = false;
@@ -251,9 +266,6 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       clearTimeout(timeout);
       setLocked(true);
     };
-    const beginSignOut = () => { setSigningOut(true); lock(); };
-    const endSignOut = () => { setSigningOut(false); lock(); };
-    const logoutUnconfirmed = () => { setSigningOut(false); setUnconfirmedLogout(true); lock(); };
     const unavailable = () => {
       hide();
       setOfflineCheck(true);
@@ -261,10 +273,12 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     };
     const recheck = async () => {
       if (retired) return;
-      if (deadlineExpired()) return invalidateAccount();
       hide();
       const current = request;
-      if (document.hidden) return;
+      if (document.hidden) {
+        if (deadlineExpired()) invalidateAccount();
+        return;
+      }
       try {
         const result = await authStatus();
         if (!alive || request !== current) return;
@@ -315,8 +329,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         event.stopImmediatePropagation();
       }
     };
-    const events = { 'linguaread:locked': lock, 'linguaread:signing-out': beginSignOut,
-      'linguaread:signed-out': endSignOut, 'linguaread:logout-unconfirmed': logoutUnconfirmed,
+    const events = { 'linguaread:locked': lock,
       'linguaread:recheck': manualRecheck, 'linguaread:unavailable': unavailable, storage,
       pagehide: hide, pageshow: manualRecheck, focus: manualRecheck, online: manualRecheck, offline: unavailable,
       pointerdown: noteActivity, keydown: noteActivity };

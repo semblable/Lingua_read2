@@ -105,6 +105,7 @@ internal sealed class AccountProxyBoundary(RequestDelegate next, AccountRuntime 
         {
             context.Response.Headers.CacheControl = "private, no-store";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             await AccountEndpointGate.Reject(context, StatusCodes.Status403Forbidden, "request_boundary");
             return;
         }

@@ -302,12 +302,23 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
         var initiatingUser = RequireSession(context).User;
         accounts.Throttle(context, "start-email-change", initiatingUser.Id.ToString("N"), 10, 4);
         accounts.VerifyCurrentPassword(initiatingUser, request.CurrentPassword);
+        var started = clock.GetTimestamp();
         var (output, userId, addressKey, createdDigest) = await AtomicAsync<(AccountMessage? Message, Guid UserId, string AddressKey, string CreatedDigest)>(db, async () =>
         {
             var ct = context.RequestAborted;
             var (user, _) = await accounts.RecheckSessionAsync(context);
             var installation = await accounts.InstallationAsync(ct);
             var now = clock.GetUtcNow();
+            // Always supersede the caller's prior pending email change and VerifyAddress grants
+            // before checking target availability, closing the preview-token oracle.
+            var previous = await db.AccountEmailClaims.SingleOrDefaultAsync(x =>
+                x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange, ct);
+            if (previous != null && previous.AddressKey != address.Key)
+            {
+                db.AccountEmailClaims.Remove(previous);
+                await db.SaveChangesAsync(ct);
+            }
+            await RevokeGrantsAsync(db, user.Id, now, ct, VerifyAddress);
             var existing = await db.AccountEmailClaims.FindAsync([address.Key], ct);
             if (existing != null && (existing.HolderId != user.Id || existing.Purpose != AccountEmailClaim.EmailChange) &&
                 (existing.ExpiresAt == null || existing.ExpiresAt > now))
@@ -317,23 +328,20 @@ public sealed partial class OnlineAccounts(AppDbContext db, AccountRuntime runti
                 await db.SaveChangesAsync(ct);
                 return (null, user.Id, address.Key, "");
             }
-            var previous = await db.AccountEmailClaims.SingleOrDefaultAsync(x =>
-                x.HolderId == user.Id && x.Purpose == AccountEmailClaim.EmailChange, ct);
-            if (previous != null && previous.AddressKey != address.Key)
-            {
-                db.AccountEmailClaims.Remove(previous);
-                await db.SaveChangesAsync(ct);
-            }
             var expires = now.AddHours(1);
             await ReserveAsync(address, user.Id, AccountEmailClaim.EmailChange, now, expires, ct);
-            await RevokeGrantsAsync(db, user.Id, now, ct, VerifyAddress);
             var token = MakeGrant(db, installation, VerifyAddress, user.Id, address.Key, expires);
             Audit(db, user.Id, user.Id, "request-email-change", now);
             await db.SaveChangesAsync(ct);
             return (Link(address.Value, "Confirm your new LinguaRead email address", "verify-email", token),
                 user.Id, address.Key, DigestOrNull(token)!);
         });
-        if (output == null) return;
+        if (output == null)
+        {
+            var delay = TimeSpan.FromMilliseconds(250) - clock.GetElapsedTime(started);
+            if (delay > TimeSpan.Zero) await Task.Delay(delay, context.RequestAborted);
+            return;
+        }
         if (await mail.SendAsync(output, CancellationToken.None)) return;
         await AtomicAsync(db, async () =>
         {

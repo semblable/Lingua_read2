@@ -598,7 +598,7 @@ remaining external checks and release digests in
    staging disable `REFRESH_FROM_PROD`, wait for any active refresh to finish
    and use synthetic accounts and a mail sink. Rehearse a private restore
    separately with outbound traffic blocked and backup/reporting jobs off.
-   Keep the [PostgreSQL downgrade check](../.github/workflows/_deploy.yml#L295).
+   Keep the [PostgreSQL downgrade check](../.github/workflows/_deploy.yml#L280).
 2. **Checkpoint.** Verify the target and browser preflight. Pause traffic,
    imports, scheduled tasks and background writers before changing deployed
    files, images or schema. Capture the database, all four media volumes,
@@ -774,44 +774,54 @@ existing mode boundaries, ownership rules or release gates:
   fail-open `MemoryCache` throttling in `AccountThrottles` with lock-guarded
   bounded per-operation buckets (`DefaultMaxOperationBuckets=4096`,
   `DefaultMaxTotalBuckets=20000`, `TimeProvider`, fail-closed on exhaustion);
-  added anti-enumeration (`204`, zero mail, `"unavailable"` audit) on
-  `StartEmailChangeAsync` and operator preemption of pending email-change
-  grants on enrollment/invite reissue (`allowPreemptEmailChange: true`); logged
-  `"delivery_failed"` on enrollment mail compensation; split
-  `StudyImportFilter` into `IAsyncResourceFilter` (`413` before buffering) and
-  `IAsyncActionFilter` (slot before throttle, shrinking/same-length `PUT` bypass
-  of the 100M text quota); rejected trailing DNS dots in
-  `AccountAddress.TryNormalize`; refactored `RecoveryMailQueue` into separate
-  bounded notification, per-user coalesced reset and retry queues with fair
-  interleaving (`FreshBurstLimit = 2`); enforced `X-LinguaRead-Protocol: 1` on
-  authenticated `/epub_assets`; added `X-Content-Type-Options: nosniff`,
-  `no-store` and `no-referrer` on boundary rejections; added defense-in-depth
+  added anti-enumeration (`204`, zero mail, `"unavailable"` audit, prior
+  pending email-change claim and `VerifyAddress` grant revocation before
+  availability checks, and a 250ms timing floor) on `StartEmailChangeAsync`,
+  plus operator preemption of pending email-change grants on enrollment/invite
+  reissue (`allowPreemptEmailChange: true`); logged `"delivery_failed"` on
+  enrollment mail compensation; kept `StudyImportSlots`, `AccountThrottles`,
+  and non-`PUT api/texts/{id}` quotas in `IAsyncResourceFilter` (before model
+  binding and `ModelStateInvalidFilter`) while deferring only the 100M
+  text-character quota for `PUT api/texts/{id}` to `IAsyncActionFilter`;
+  rejected trailing DNS dots in `AccountAddress.TryNormalize`; refactored
+  `RecoveryMailQueue` into separate bounded notification, per-user coalesced
+  reset and retry queues with fair interleaving (`FreshBurstLimit = 2`);
+  enforced `X-LinguaRead-Protocol: 1` on authenticated `/epub_assets`; added
+  `X-Content-Type-Options: nosniff`, `no-store` and `no-referrer` on boundary
+  rejections (including `AccountProxyBoundary`); added defense-in-depth
   `NotFound()` guards on legacy `AuthController` actions; gated
   `EnableSensitiveDataLogging()` behind configuration; and added
-  `UploadedContentTypes.SandboxScriptableFiles` plus `StructuredContent`
-  reference checks on legacy news photo fallbacks.
+  `UploadedContentTypes.SandboxScriptableFiles` plus `t.ImagePath == relativePath`
+  reference checks (alongside existing `StructuredContent` checks) on legacy
+  news photo fallbacks.
 - **Browser isolation and offline preservation:** Used HTTP `Date` headers for
   `serverNow()` clock-skew compensation; added native bubble-phase keyboard
   stoppers on `SessionGuard`'s retry panel; checked `deadlineExpired()` when
-  hidden and cancelled speech on `hide()`/`lock()`; dispatched
+  hidden and on offline fallback (always confirming visible tabs with
+  `authStatus()` before locking), cancelled speech on `hide()`/`lock()`, and
+  cleared `unconfirmedLogout` when retrying sign-out; dispatched
   `linguaread:unavailable` on non-aborted `TypeError`/`502`/`504` and tracked
   in-flight/unconfirmed logout states across sibling tabs; guarded `Library`
   shortcuts inside `[hidden]`/`[inert]` containers and interactive controls;
-  protected startup against `legacyOfflineRetired` races and remounted
+  protected startup against mid-flight `legacyOfflineRetired` races while
+  allowing genuine rollbacks back to `legacy-owner`, and remounted
   `AccountGate` on mode/error transitions; halted `syncQueue.drain` on
-  `request_boundary`/`stale_context` and reconciled attributable `audioPos:*`
-  entries in `BrowserPreparation` with `clientUpdatedAt`; and enforced an
-  explicit `RETAINED_MULTI_USER_KEYS` allowlist plus `QuotaExceededError` and
+  `request_boundary`/`stale_context`, reconciled attributable `audioPos:*`
+  entries in `BrowserPreparation` with `clientUpdatedAt`, and propagated `PUT`
+  `404` responses for deleted books/lessons; and enforced an explicit
+  `RETAINED_MULTI_USER_KEYS` allowlist plus `QuotaExceededError` and
   grant-preserving SW takeover handling in `accountBootstrap.ts`.
 - **Study data, SRS, EPUB and CSS:** Canonicalized tags via
   `Tag.NormalizeName`; validated chapter groupings across all split endpoints
   (with asset cleanup on upload failure); added surrogate- and suffix-safe
-  `ClampTextTitle`; restored O(N) quote-aware `FindOpenTagEnd` caching in
-  `BooksController.StripCommentsAndElements`; blocked SVG/XML magic bytes
-  disguised as raster images; added regex timeouts and CSS `url(...)`/newline/
-  nesting fixes in `ChapterDetectionService`; skipped overlong tokens and
-  wrapped `WordLinker.RewriteTermAsync` in PostgreSQL savepoints; switched
-  word loading and unknown-word counting to
+  `ClampTextTitle`; replaced nested container rescanning in
+  `BooksController.StripCommentsAndElements` with a lazy single-pass O(N)
+  element map (preserving raw-text O(N) scanning and quote-aware tag endings);
+  replaced prefix SVG sniffing with strict raster magic-byte allowlisting
+  (`IsAllowedRasterImage`); added regex timeouts, CSS `url(...)`/newline fixes
+  and O(N) per-frame direct-body accumulation in `ChapterDetectionService`;
+  skipped overlong tokens and wrapped `WordLinker.RewriteTermAsync` in
+  PostgreSQL savepoints; switched word loading and unknown-word counting to
   `Tokenizer.NeedsNormalizedDatabaseMatch`; enforced `<= 100` normalized term
   length and `<= 2000` batch cap in new modes (guarding null `RequestServices`);
   rejected cross-card `ClientEventId` replays (`409`) while preserving
@@ -820,13 +830,13 @@ existing mode boundaries, ownership rules or release gates:
   `languageId`.
 - **Database migrations and recovery:** Reconciled legacy tags in C# via
   `Tag.NormalizeName` and two-pass `__RECONCILE_{tagId}` keys; added PG
-  version-aware locale/ICU/`BUILTIN_LOCALE` matching in
+  version-aware locale/ICU/`BUILTIN_LOCALE` and PG 16 `daticurules` matching in
   `StagedDatabaseRestore`, rejected unsafe DB names and non-`public` schemas,
   purged pending claims/enrollments/grants before email-upgrade preflight, ran
   tag reconciliation on restore, and required exclusive live-DB connections
   when `requireExclusiveLiveDb: true`; invalidated `LanguageService` cache
-  after legacy HTTP restore; refused mutating `host` commands (except
-  `restore`) while an email upgrade is pending; made
+  after legacy HTTP restore; refused mutating `host` commands (while allowing
+  `restore` and read-only `backup`) when an email upgrade is pending; made
   `ResetLanguageContentAsync` retry-safe; and cleared `PGSSL*`/`PGPASSFILE`/
   `PGCHANNELBINDING` in `HostBackup`.
 - **Docker, nginx, backup and CI:** Hardened nginx with case-insensitive
@@ -834,7 +844,8 @@ existing mode boundaries, ownership rules or release gates:
   throttling, full security headers and `code: "rate_limited"` on
   `@auth_throttled`, CSP/`Permissions-Policy` on static blocks, and `300s`
   book-upload timeouts; scheduled `refresh-from-prod` at `00:47`, added
-  BusyBox-compatible `flock` retry loops, `INT`/`TERM` traps, partial-dump
+  BusyBox-compatible `flock` retry loops, closed FD 9 (`9>&-`) on child
+  commands in `backup/backup.sh`, added `INT`/`TERM` traps, partial-dump
   exclusion and `stop_grace_period: 60s`; gated CI image builds on all 4 check
   jobs; split `promote-prod.yml` tag promotion after deploy verification; and
   updated `_deploy.yml` to use `umask 077`, `700`/`600` predeploy dumps,

@@ -48,7 +48,7 @@ internal static class HostAccounts
 
             if (command.Length < 2 || !Guid.TryParseExact(command[1], "D", out var installationId) || installationId != marker.Id)
                 throw new InvalidOperationException("Supply the installation ID reported by the host status command.");
-            if (emailUpgradePending && command[0] != "restore")
+            if (emailUpgradePending && command[0] is not ("restore" or "backup"))
                 throw new InvalidOperationException("Run the guarded version of the API to complete the pending email normalization upgrade before using this host command.");
             if (host.PendingMode != null && command[0] != "convert")
                 throw new InvalidOperationException("Complete the recorded conversion before making other changes.");

@@ -1743,7 +1743,7 @@ namespace LinguaReadApi.Controllers
             // image), so it only survives if it's an image extension.
             var extension = ImageFileExtension.From(imageFile.FilePath, imageFile.ContentMimeType);
             if (!extractionContext.AllowSvg &&
-                (string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase) || LooksLikeSvgOrXml(imageFile.Content)))
+                (string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase) || !IsAllowedRasterImage(imageFile.Content)))
             {
                 return null;
             }
@@ -1832,7 +1832,7 @@ namespace LinguaReadApi.Controllers
             {
                 var extension = ImageFileExtension.From(extractionContext.Book.Content.Cover.FilePath, extractionContext.Book.Content.Cover.ContentMimeType);
                 if (!extractionContext.AllowSvg &&
-                    (string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase) || LooksLikeSvgOrXml(extractionContext.Book.Content.Cover.Content)))
+                    (string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase) || !IsAllowedRasterImage(extractionContext.Book.Content.Cover.Content)))
                 {
                     return null;
                 }
@@ -1844,7 +1844,7 @@ namespace LinguaReadApi.Controllers
 
             if (extractionContext.Book.CoverImage != null && extractionContext.Book.CoverImage.Length > 0)
             {
-                if (!extractionContext.AllowSvg && LooksLikeSvgOrXml(extractionContext.Book.CoverImage))
+                if (!extractionContext.AllowSvg && !IsAllowedRasterImage(extractionContext.Book.CoverImage))
                 {
                     return null;
                 }
@@ -1858,27 +1858,41 @@ namespace LinguaReadApi.Controllers
             return null;
         }
 
-        private static bool LooksLikeSvgOrXml(ReadOnlySpan<byte> bytes)
+        private static bool IsAllowedRasterImage(ReadOnlySpan<byte> bytes)
         {
-            Span<char> prefix = stackalloc char[64];
-            var len = 0;
-            for (var i = 0; i < bytes.Length && i < 512 && len < prefix.Length; i++)
+            if (bytes.Length < 4) return false;
+            // PNG: 89 50 4E 47 0D 0A 1A 0A
+            if (bytes.Length >= 8 && bytes[..8].SequenceEqual((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+                return true;
+            // JPEG: FF D8 FF
+            if (bytes[..3].SequenceEqual((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF]))
+                return true;
+            // GIF87a / GIF89a
+            if (bytes.Length >= 6 && (bytes[..6].SequenceEqual("GIF87a"u8) || bytes[..6].SequenceEqual("GIF89a"u8)))
+                return true;
+            // WebP: RIFF....WEBP
+            if (bytes.Length >= 12 && bytes[..4].SequenceEqual("RIFF"u8) && bytes.Slice(8, 4).SequenceEqual("WEBP"u8))
+                return true;
+            // BMP: BM (header >= 26 bytes)
+            if (bytes.Length >= 26 && bytes[..2].SequenceEqual("BM"u8))
+                return true;
+            // ICO: 00 00 01 00
+            if (bytes[..4].SequenceEqual((ReadOnlySpan<byte>)[0x00, 0x00, 0x01, 0x00]))
+                return true;
+            // TIFF: little-endian (II*\0) or big-endian (MM\0*)
+            if (bytes[..4].SequenceEqual((ReadOnlySpan<byte>)[0x49, 0x49, 0x2A, 0x00]) ||
+                bytes[..4].SequenceEqual((ReadOnlySpan<byte>)[0x4D, 0x4D, 0x00, 0x2A]))
+                return true;
+            // AVIF / HEIF: ....ftyp<brand>
+            if (bytes.Length >= 12 && bytes.Slice(4, 4).SequenceEqual("ftyp"u8))
             {
-                var b = bytes[i];
-                if (b == 0 || b == 0xEF || b == 0xBB || b == 0xBF || b == 0xFE || b == 0xFF)
-                    continue;
-                if (len == 0 && b <= 0x20)
-                    continue;
-                if (b < 0x80)
-                    prefix[len++] = char.ToLowerInvariant((char)b);
-                else
-                    break;
+                var brand = bytes.Slice(8, 4);
+                return brand.SequenceEqual("avif"u8) || brand.SequenceEqual("avis"u8) ||
+                       brand.SequenceEqual("heic"u8) || brand.SequenceEqual("heix"u8) ||
+                       brand.SequenceEqual("hevc"u8) || brand.SequenceEqual("hevx"u8) ||
+                       brand.SequenceEqual("mif1"u8) || brand.SequenceEqual("msf1"u8);
             }
-            var span = prefix[..len];
-            return span.StartsWith("<svg", StringComparison.Ordinal) ||
-                   span.StartsWith("<?xml", StringComparison.Ordinal) ||
-                   span.StartsWith("<!doctype svg", StringComparison.Ordinal) ||
-                   span.Contains("<svg", StringComparison.Ordinal);
+            return false;
         }
 
         private static List<ReaderContentBlock> FilterIgnorableArtifactBlocks(IEnumerable<ReaderContentBlock> blocks, HashSet<string> artifactKeys)
@@ -2177,6 +2191,69 @@ namespace LinguaReadApi.Controllers
             return -1;
         }
 
+        private static Dictionary<int, int> BuildNestedElementMap(string html, string element, CancellationToken cancellationToken)
+        {
+            var map = new Dictionary<int, int>();
+            var openStack = new Stack<int>();
+            var openPrefix = $"<{element}";
+            var closePrefix = $"</{element}";
+            var i = 0;
+
+            while (i < html.Length)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var candidate = html.IndexOf('<', i);
+                if (candidate < 0) break;
+
+                var span = html.AsSpan(candidate);
+                if (span.StartsWith("<!--", StringComparison.Ordinal))
+                {
+                    var commentEnd = html.IndexOf("-->", candidate + 4, StringComparison.Ordinal);
+                    if (commentEnd < 0) break;
+                    i = commentEnd + 3;
+                    continue;
+                }
+
+                if (candidate + openPrefix.Length <= html.Length &&
+                    span.StartsWith(openPrefix, StringComparison.OrdinalIgnoreCase) &&
+                    (candidate + openPrefix.Length == html.Length ||
+                     char.IsWhiteSpace(html[candidate + openPrefix.Length]) ||
+                     html[candidate + openPrefix.Length] is '>' or '/'))
+                {
+                    var searchFrom = candidate + openPrefix.Length;
+                    var openEnd = FindTagEnd(html, searchFrom, out _, out _);
+                    if (openEnd < 0) break;
+                    var beforeEnd = openEnd - 1;
+                    while (beforeEnd >= searchFrom && char.IsWhiteSpace(html[beforeEnd])) beforeEnd--;
+                    if (beforeEnd >= searchFrom && html[beforeEnd] == '/')
+                        map[candidate] = openEnd + 1;
+                    else
+                        openStack.Push(candidate);
+                    i = openEnd + 1;
+                    continue;
+                }
+
+                if (span.StartsWith(closePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    var afterName = candidate + closePrefix.Length;
+                    while (afterName < html.Length && char.IsWhiteSpace(html[afterName])) afterName++;
+                    if (afterName < html.Length && html[afterName] == '>')
+                    {
+                        if (openStack.Count > 0)
+                            map[openStack.Pop()] = afterName + 1;
+                        i = afterName + 1;
+                        continue;
+                    }
+                    i = afterName;
+                    continue;
+                }
+
+                i = candidate + 1;
+            }
+
+            return map;
+        }
+
         internal static string StripCommentsAndElements(string html, string[] elements, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrEmpty(html)) return string.Empty;
@@ -2186,7 +2263,7 @@ namespace LinguaReadApi.Controllers
             var cachedNoGtFrom = int.MaxValue;
             var cachedGtFrom = int.MaxValue;
             var cachedGt = -1;
-            var missingCommentEndFrom = int.MaxValue;
+            var nestedMaps = new Dictionary<int, int>?[elements.Length];
             var cachedCloseSearchStart = new int[elements.Length];
             var cachedCloseStart = new int[elements.Length];
             var cachedCloseEnd = new int[elements.Length];
@@ -2275,6 +2352,19 @@ namespace LinguaReadApi.Controllers
                     var isRawText = matchedElement.Equals("script", StringComparison.OrdinalIgnoreCase) ||
                         matchedElement.Equals("style", StringComparison.OrdinalIgnoreCase) ||
                         matchedElement.Equals("title", StringComparison.OrdinalIgnoreCase);
+                    if (!isRawText)
+                    {
+                        var map = nestedMaps[matchedIndex] ??= BuildNestedElementMap(html, matchedElement, cancellationToken);
+                        if (map.TryGetValue(tagStart, out var mappedCloseEnd))
+                        {
+                            index = mappedCloseEnd;
+                            continue;
+                        }
+                        sb.Append('<');
+                        index = tagStart + 1;
+                        continue;
+                    }
+
                     var searchStart = openTagEnd + 1;
                     var closeEnd = -1;
                     if (searchStart < cachedCloseExhaustedFrom[matchedIndex])
@@ -2287,12 +2377,9 @@ namespace LinguaReadApi.Controllers
                         }
                         else
                         {
-                            var openPrefix = $"<{matchedElement}";
                             var closePrefix = $"</{matchedElement}";
                             var searchFrom = searchStart;
                             var foundCloseStart = -1;
-                            var depth = 1;
-                            var sawNested = false;
                             while (searchFrom < html.Length)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
@@ -2301,66 +2388,23 @@ namespace LinguaReadApi.Controllers
                                 searchFrom = candidate + 1;
 
                                 var tag = html.AsSpan(candidate);
-                                if (!isRawText && candidate < missingCommentEndFrom && tag.StartsWith("<!--", StringComparison.Ordinal))
-                                {
-                                    // A commented-out closing tag cannot close a container element.
-                                    var commentEnd = html.IndexOf("-->", candidate + 4, StringComparison.Ordinal);
-                                    if (commentEnd >= 0) searchFrom = commentEnd + 3;
-                                    else missingCommentEndFrom = candidate;
-                                    continue;
-                                }
-
-                                if (!isRawText &&
-                                    candidate + openPrefix.Length <= html.Length &&
-                                    tag.StartsWith(openPrefix, StringComparison.OrdinalIgnoreCase) &&
-                                    (candidate + openPrefix.Length == html.Length ||
-                                     char.IsWhiteSpace(html[candidate + openPrefix.Length]) ||
-                                     html[candidate + openPrefix.Length] is '>' or '/'))
-                                {
-                                    var innerOpenEnd = FindOpenTagEnd(candidate + openPrefix.Length);
-                                    if (innerOpenEnd >= 0)
-                                    {
-                                        var innerBeforeEnd = innerOpenEnd - 1;
-                                        while (innerBeforeEnd >= candidate + openPrefix.Length && char.IsWhiteSpace(html[innerBeforeEnd]))
-                                            innerBeforeEnd--;
-                                        if (!(innerBeforeEnd >= candidate + openPrefix.Length && html[innerBeforeEnd] == '/'))
-                                        {
-                                            depth++;
-                                            sawNested = true;
-                                        }
-                                        searchFrom = innerOpenEnd + 1;
-                                    }
-                                    continue;
-                                }
-
                                 if (!tag.StartsWith(closePrefix, StringComparison.OrdinalIgnoreCase)) continue;
                                 var afterName = candidate + closePrefix.Length;
                                 while (afterName < html.Length && char.IsWhiteSpace(html[afterName])) afterName++;
                                 if (afterName < html.Length && html[afterName] == '>')
                                 {
-                                    depth--;
-                                    if (depth == 0)
-                                    {
-                                        foundCloseStart = candidate;
-                                        closeEnd = afterName + 1;
-                                        break;
-                                    }
-                                    searchFrom = afterName + 1;
+                                    foundCloseStart = candidate;
+                                    closeEnd = afterName + 1;
+                                    break;
                                 }
-                                else
-                                {
-                                    searchFrom = afterName;
-                                }
+                                searchFrom = afterName;
                             }
 
                             if (closeEnd > 0)
                             {
-                                if (!sawNested)
-                                {
-                                    cachedCloseSearchStart[matchedIndex] = searchStart;
-                                    cachedCloseStart[matchedIndex] = foundCloseStart;
-                                    cachedCloseEnd[matchedIndex] = closeEnd;
-                                }
+                                cachedCloseSearchStart[matchedIndex] = searchStart;
+                                cachedCloseStart[matchedIndex] = foundCloseStart;
+                                cachedCloseEnd[matchedIndex] = closeEnd;
                             }
                             else
                             {

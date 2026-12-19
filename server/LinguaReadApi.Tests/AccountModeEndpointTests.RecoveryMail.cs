@@ -147,15 +147,25 @@ public partial class AccountModeEndpointTests
             queue.Enqueue(new AccountMessage(recipientA, "early-wake-notif", ""));
             Assert.Equal("early-wake-notif", await transport.ReadAsync(cts.Token));
 
-            // Advance 5s -> retry 1 becomes due; flood 4 fresh resets concurrently -> interleaves after FreshBurstLimit (2)!
+            // Block the transport on a sync notification so all 4 fresh resets AND the due 5s retry
+            // are simultaneously queued before releasing the worker (deterministically tests FreshBurstLimit = 2).
+            var releaseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            transport.GateSubject = "hold-before-interleave";
+            transport.Gate = releaseGate;
+            queue.Enqueue(new AccountMessage(recipientA, "hold-before-interleave", ""));
+            Assert.Equal("hold-before-interleave", await transport.ReadAsync(cts.Token));
+
             fixture.Clock.Advance(TimeSpan.FromSeconds(5));
             for (var i = 0; i < 4; i++)
                 queue.EnqueueReset(Guid.NewGuid(), new AccountMessage(recipientB, $"interleave-{i}", ""), resetB, expiry);
+            await Task.Delay(25, cts.Token);
+            releaseGate.SetResult();
 
             var observed = new List<string>();
             for (var i = 0; i < 5; i++) observed.Add(await transport.ReadAsync(cts.Token));
             Assert.Contains("flaky-notif", observed); // attempt 2
             Assert.True(observed.IndexOf("flaky-notif") <= 2, $"Retry starved by fresh resets: {string.Join(',', observed)}");
+            Assert.True(observed.IndexOf("flaky-notif") > 0, $"Retry should follow fresh burst when queued simultaneously: {string.Join(',', observed)}");
 
             // Advance 30s only after a sentinel notification confirms attempt 2 finished enqueueing attempt 3.
             queue.Enqueue(new AccountMessage(recipientA, "sync-after-attempt-2", ""));
@@ -198,14 +208,21 @@ public partial class AccountModeEndpointTests
         private readonly Channel<string> _started = Channel.CreateUnbounded<string>();
         public HashSet<string> FailSubjects { get; } = new(StringComparer.Ordinal);
         public List<string> AllSent { get; } = [];
+        public string? GateSubject { get; set; }
+        public TaskCompletionSource? Gate { get; set; }
 
         public Task<string> ReadAsync(CancellationToken ct) => _started.Reader.ReadAsync(ct).AsTask();
 
-        public Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
+        public async Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
         {
             lock (AllSent) AllSent.Add(message.Subject);
             _started.Writer.TryWrite(message.Subject);
-            return Task.FromResult(!FailSubjects.Contains(message.Subject));
+            if (message.Subject == GateSubject && Gate is { } gate)
+            {
+                GateSubject = null;
+                await gate.Task.WaitAsync(cancellationToken);
+            }
+            return !FailSubjects.Contains(message.Subject);
         }
     }
 

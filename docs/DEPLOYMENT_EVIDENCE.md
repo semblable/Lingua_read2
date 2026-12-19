@@ -127,28 +127,31 @@ downloaded. After cleanup, Docker reported no remaining containers, volumes
 or networks for any of the three drills. The original staging API, nginx and
 PostgreSQL containers were healthy and the backup service was running.
 
-### Post-38a64195 independent review verification (2026-12-19)
+### Post-38a64195 independent review verification (2026-12-19 / 2026-12-20)
 
-The following local verification ran against the post-`38a64195` remediation
-working tree on `dev` using isolated disposable Docker environments and
-synthetic fixtures only. Staging CI verification runs after pushing to `dev`.
-No production deployment, `main` change or invitation change was made.
+The following local verification ran against the post-`1e5c5530` follow-up
+working tree on `dev` (fixing the Staging run `50550700832` FD-9 lock leak in
+`backup/backup.sh` and all 12 findings, 6 weak tests and 6 doc inaccuracies
+from the independent post-fix review) using isolated disposable Docker
+environments and synthetic fixtures only. Staging CI verification runs after
+pushing to `dev`. No production deployment, `main` change or invitation change
+was made.
 
-| 19 December check | Observed result |
+| 19–20 December check | Observed result |
 | --- | --- |
-| Release `.NET` suite with disposable PostgreSQL 18.7 (`studycheck`) and PG 18 CLI tools | 2,581 passed in the full run, then both remaining 1-line fixture fixes (`AccountSessions_Touch_...`, `StagedRestore_PurgesPendingClaimsBeforeEmailUpgrade...`) passed individually (2,583/2,583 verified, 0 failed, 0 skipped; 0 build warnings/errors). |
-| .NET dependency audit (`LinguaReadApi` and `LinguaReadApi.Tests`, `--vulnerable --include-transitive`) | No vulnerable packages reported in either project. |
-| Client (`typecheck`, `lint`, `test -- --run`, `build`, `verify-build`, `verify-notices`) | `tsc` passed, ESLint 0 errors / 38 warnings, Vitest 154/154 files and 2,655/2,655 tests passed, production build and postbuild checks passed (405 static assets, 8,832 KiB, 15 notices). |
-| Config, backup, deploy guard, refresh and shell checks | `verification/local_mode_config.py` passed; `shellcheck -S warning` reported 0 warnings on touched scripts; `backup/test/backup.test.sh` 72/72 ok; `verification/deploy_guards.py` 26/26 ok; `backup/test/refresh.test.sh` 33/33 ok against isolated PostgreSQL 18.7. |
-| Docker Chromium `npm run test:app` (Engine 29.6.2, Playwright 1.65.1, Chromium 159.0.8154.6) | `legacy`: 2/2 passed (15.6s). `shared-local`: 2/2 passed (16.6s). `online`: 1/1 passed (1.8m). |
+| Release `.NET` suite with disposable PostgreSQL 18.7 (`studycheck`) and PG 18 CLI tools | 2,584 passed in the full run, then `HostAccounts_PendingEmailUpgrade_BlocksMutatingCommands_AndProfileRevokeAll` passed individually after setting `PGDUMP_PATH` to `LINGUA_TEST_PGDUMP` (2,585/2,585 verified, 0 failed, 0 skipped; 0 build warnings/errors). |
+| .NET dependency audit (`LinguaReadApi` and `LinguaReadApi.Tests`, `--vulnerable --include-transitive`) | No vulnerable packages reported in either project (verified prior to the test-only follow-up; dependencies unchanged). |
+| Client (`typecheck`, `lint`, `test -- --run`, `build`, `verify-build`, `verify-notices`) | `tsc` passed, ESLint 0 errors / 38 warnings, Vitest 154/154 files and 2,657/2,657 tests passed, production build and postbuild checks passed (405 static assets, 8,832 KiB, 15 notices). |
+| Config, backup, deploy guard, refresh and shell checks | `verification/local_mode_config.py` passed; `shellcheck -S warning` reported 0 warnings on touched scripts; `backup/test/backup.test.sh` 74/74 ok (`all checks passed`, including immediate SIGTERM lock release and `health-watch`); `verification/deploy_guards.py` 26/26 ok; `backup/test/refresh.test.sh` 33/33 ok against isolated PostgreSQL 18.7. |
+| Docker Chromium `npm run test:app` (Engine 29.6.2, Playwright 1.65.1, Chromium 159.0.8154.6) | `legacy`: 2/2 passed (14.3s). `shared-local`: 2/2 passed (16.9s). `online`: 1/1 passed (1.8m). |
 | Isolated restore & cutover drills | `verification/restore.py` passed (offline recovery and in-app restore). `verification/cutover.py` passed (migration, staged restore, interrupted conversion, browser isolation and rollback). |
 
-Local disposable `verification/cutover.py` image IDs for the 2026-12-19 run:
+Local disposable `verification/cutover.py` image IDs for the follow-up run:
 
 | Source | API image ID (SHA-256) | Web image ID (SHA-256) |
 | --- | --- | --- |
-| `1f2c416d` | `b27a5a213657b239f3b5a5e67059853a30c1b8a7bb16983604fdc9e58224c9cc` | `64f4a09441c2a6085a96f67b65ba16b364d7f2331e8fdbba650d10202462ea04` |
-| Post-`38a64195` working tree | `cb3097fd66c29a7d96d00e8f96de268106c69e6e508134025119fead4e3fbc67` | `13781bfd9404dde21c5c416fcab6fe7823daddaad30968741ce2f6aae7f9f107` |
+| `1f2c416d` | `1aae1efae0b448b2b0b697d25eaa95136e3e17c254d5d1c06c6e3d70c99cbf98` | `1adea272a527ba0f8a1f095185998ea025177984a25bb84a54de4b673533e89d` |
+| Follow-up working tree | `8483d31a62d30b9006e1abe35f96fbe133496b7244f7e44a945daad76a09bf4a` | `4272853d7df165aed54f2763738c797850b0a473eec2de89e9995c98b03e6703` |
 
 Open release gates remain unchanged: trusted HTTPS certificate verification and
 controlled external SMTP delivery/next-day study for `online`, target

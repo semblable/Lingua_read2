@@ -128,6 +128,42 @@ describe('browser isolation and offline preservation regressions', () => {
       btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
     });
     expect(storeMod.useLibraryStore.getState().selectedItems).toEqual([]);
+
+    const bookTitle = screen.getByText('Hidden Book');
+    await act(async () => {
+      bookTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+    });
+    expect(storeMod.useLibraryStore.getState().selectedItems).toEqual([{ type: 'book', id: 1 }]);
+  });
+
+  test('checkAuth permits genuine rollback from online/shared-local back to legacy-owner without reload loop', async () => {
+    localStorage.setItem('linguaReadAccountMode', 'online');
+    const replaceSpy = vi.fn();
+    const origLoc = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: mockWindowLocation(origLoc, { replace: replaceSpy, hash: '', pathname: '/' }),
+    });
+    try {
+      const authStatusMock = vi.fn().mockResolvedValue({
+        needsSetup: false,
+        authenticated: true,
+        user: { id: 'legacy-owner', username: 'owner' },
+      });
+      vi.doMock('../utils/api/auth', async () => {
+        const actual = await vi.importActual<typeof import('../utils/api/auth')>('../utils/api/auth');
+        return { ...actual, authStatus: authStatusMock };
+      });
+      const storeMod = await import('../utils/store');
+      await act(async () => {
+        await useAuthStoreRef(storeMod).getState().checkAuth();
+      });
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(storeMod.hasBootedLegacy()).toBe(true);
+      expect(localStorage.getItem('linguaReadAccountMode')).toBe('legacy-owner');
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: origLoc });
+    }
   });
 
   test('legacy checkAuth startup race aborts when legacyOfflineRetired becomes true without writing legacy-owner', async () => {
@@ -183,7 +219,8 @@ describe('browser isolation and offline preservation regressions', () => {
     vi.doMock('../components/Accounts', async () => {
       const actual = await vi.importActual<typeof import('../components/Accounts')>('../components/Accounts');
       const TrackedGate = ({ error }: { error?: string }) => {
-        useEffect(() => { mountCount(error ?? 'ok'); }, [error]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        useEffect(() => { mountCount(error ?? 'ok'); }, []);
         return <actual.AccountGate error={error} />;
       };
       return { ...actual, AccountGate: TrackedGate };
@@ -273,6 +310,8 @@ describe('browser isolation and offline preservation regressions', () => {
     const updateAudiobookProgress = vi.fn().mockResolvedValue({ message: 'Audiobook progress updated successfully.' });
     const getAudioLessonProgress = vi.fn()
       .mockResolvedValueOnce({ currentPosition: 5, updatedAt: new Date(1700000005000).toISOString() })
+      .mockResolvedValueOnce({ currentPosition: null, updatedAt: null });
+    const updateAudioLessonProgress = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('Not found'), { status: 404 }));
 
     vi.doMock('../utils/api/audiobook', async () => {
@@ -282,7 +321,7 @@ describe('browser isolation and offline preservation regressions', () => {
         getAudiobookProgress,
         updateAudiobookProgress,
         getAudioLessonProgress,
-        updateAudioLessonProgress: vi.fn(),
+        updateAudioLessonProgress,
       };
     });
 
@@ -467,6 +506,45 @@ describe('browser isolation and offline preservation regressions', () => {
     } finally {
       Object.defineProperty(window, 'location', { configurable: true, value: origLoc });
     }
+  });
+
+  test('SessionGuard keeps active visible session alive across stale idleExpiresAt and clears unconfirmedLogout on retry', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const now = Date.parse('2026-12-14T12:00:00Z');
+    vi.setSystemTime(now);
+    setDocumentHidden(false);
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      accountMode: 'shared-local', setupState: 'ready', isAuthenticated: true,
+      userId: 'user-1', sessionContext: 'ctx-active',
+      idleExpiresAt: new Date(now + 1_800_000).toISOString(),
+      absoluteExpiresAt: new Date(now + 3_600_000).toISOString(),
+      capabilities: ['study'],
+    }), { status: 200, headers: { 'Content-Type': 'application/json', Date: new Date(now).toUTCString() } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const sMod = await import('../utils/accountSession');
+    const { SessionGuard } = await import('../components/Accounts');
+    sMod.bindAccount({
+      accountMode: 'shared-local', setupState: 'ready', isAuthenticated: true,
+      userId: 'user-1', sessionContext: 'ctx-active',
+      // Client captured an older idle deadline, but server slid the session via activity.
+      idleExpiresAt: new Date(now - 5_000).toISOString(),
+      absoluteExpiresAt: new Date(now + 3_600_000).toISOString(),
+      capabilities: ['study'],
+    });
+
+    render(<SessionGuard><div>active-reader</div></SessionGuard>);
+    await act(async () => { window.dispatchEvent(new Event('linguaread:recheck')); });
+    expect(screen.getByText('active-reader')).toBeVisible();
+    expect(screen.queryByText('Study session closed')).toBeNull();
+
+    // Unconfirmed logout retry switches immediately to "Signing out…".
+    await act(async () => { window.dispatchEvent(new Event('linguaread:logout-unconfirmed')); });
+    expect(screen.getByText('Sign-out unconfirmed')).toBeVisible();
+    await act(async () => { window.dispatchEvent(new Event('linguaread:signing-out')); });
+    expect(screen.getByText('Signing out…')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry sign-out' })).toBeNull();
   });
 });
 

@@ -444,6 +444,8 @@ public class MultiUserReviewRegressionTests
             var sw = Stopwatch.StartNew();
             var cssClasses = ChapterDetectionService.BuildPageBreakClasses([string.Concat(Enumerable.Repeat("a{", 100000)) + ".pb{page-break-before:always}"]);
             Assert.Contains("pb", cssClasses);
+            var unclosedQuoteHtml = "<nav>" + string.Concat(Enumerable.Repeat("<nav ", 50_000)) + "'>";
+            _ = BooksController.StripCommentsAndElements(unclosedQuoteHtml, ["nav"]);
             var result = await controller.UploadBook(new UploadBookDto
             {
                 LanguageId = lang.LanguageId,

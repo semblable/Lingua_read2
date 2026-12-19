@@ -39,7 +39,7 @@ async function verifySavedAudioPositions(positions: Awaited<ReturnType<typeof re
           const updated = await updateAudiobookProgress(id, {
             currentAudiobookTrackId: typeof position.trackId === 'number' ? position.trackId : null,
             currentAudiobookPosition: position.position,
-          }, { clientUpdatedAt: new Date(position.timestamp).toISOString() }).catch(() => null);
+          }, { clientUpdatedAt: new Date(position.timestamp).toISOString() });
           const msg = (updated as { message?: unknown } | null)?.message;
           if (typeof msg === 'string' && savedProgressMessage.test(msg)) resolved = true;
         }
@@ -52,7 +52,7 @@ async function verifySavedAudioPositions(positions: Awaited<ReturnType<typeof re
         } else if (position.timestamp != null) {
           const updated = await updateAudioLessonProgress(id, {
             currentPosition: position.position,
-          }, { clientUpdatedAt: new Date(position.timestamp).toISOString() }).catch(() => null);
+          }, { clientUpdatedAt: new Date(position.timestamp).toISOString() });
           const msg = (updated as { message?: unknown } | null)?.message;
           if (typeof msg === 'string' && savedProgressMessage.test(msg)) resolved = true;
         }

@@ -211,8 +211,10 @@ while [ $# -gt 0 ]; do
   if [ "$1" = -f ]; then
     echo partial > "$2"
     echo $$ > /tmp/pg_dump.pid
+    trap 'kill "$spid" 2>/dev/null || true; exit 143' TERM
     sleep 30 &
-    wait $! || exit 143
+    spid=$!
+    wait "$spid" || exit 143
     exit 0
   fi
   shift
@@ -235,6 +237,7 @@ check "backup.sh exits non-zero on SIGTERM"              [ "$term_status" -ne 0 
 check "SIGTERM removes partial dump file"              none_found "$B/db" -name '*.partial'
 check "SIGTERM cleans /tmp/rclone.conf"                [ ! -e /tmp/rclone.conf ]
 check "SIGTERM triggers failure webhook"               grep -qF 'FAILED (exit' /tmp/webhook.log
+check "SIGTERM releases refresh lock immediately"      bash -c 'exec 9>"$1"; flock -n 9' _ "$B/.refresh-from-prod.lock"
 
 # --- notify.sh ------------------------------------------------------------------
 : > /tmp/webhook.log

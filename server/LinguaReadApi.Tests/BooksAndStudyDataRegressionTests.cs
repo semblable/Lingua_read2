@@ -203,6 +203,7 @@ public class BooksAndStudyDataRegressionTests
     [InlineData("<script src=\"a.js\"/><p>keep</p>", "<p>keep</p>")]
     [InlineData("<script>var x = \"<!--\";</script><p>keep</p>", "<p>keep</p>")]
     [InlineData("<nav>outer<nav>inner</nav>still-nav</nav><p>keep</p>", "<p>keep</p>")]
+    [InlineData("<nav><nav>inner</nav><p>body</p><nav>later</nav>", "<nav><p>body</p>")]
     [InlineData("<nav title=\"a>b\">drop</nav><p>keep</p>", "<p>keep</p>")]
     [InlineData("<p>keep</p><!-- secret unclosed comment", "<p>keep</p>")]
     public void StripCommentsAndElements_HandlesSelfClosing_RawScriptComments_NestedNav_QuotedGt_AndUnclosedComment(
@@ -216,6 +217,7 @@ public class BooksAndStudyDataRegressionTests
     [InlineData("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")]
     [InlineData("<?xml version=\"1.0\"?><svg><script>alert(1)</script></svg>")]
     [InlineData("<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>")]
+    [InlineData("<!-- padding padding padding padding padding padding padding padding --><svg xmlns=\"http://www.w3.org/2000/svg\"/>")]
     public async Task UploadEpub_BlocksSvgOrXmlDisguisedAsPngInImageAndCover(string payload)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"lingua-disguised-svg-{Guid.NewGuid():N}");
@@ -289,6 +291,13 @@ public class BooksAndStudyDataRegressionTests
         Assert.DoesNotContain("outer-only", classes);
         Assert.DoesNotContain("urlbug", classes);
         Assert.DoesNotContain("unterminated", classes);
+
+        // Regression: deeply nested empty braces must stay strictly O(N).
+        var swNested = System.Diagnostics.Stopwatch.StartNew();
+        var nestedResult = ChapterDetectionService.BuildPageBreakClasses([new string('{', 50_000) + new string('}', 50_000)]);
+        swNested.Stop();
+        Assert.Empty(nestedResult);
+        Assert.True(swNested.Elapsed < TimeSpan.FromSeconds(2), $"Nested CSS took {swNested.Elapsed}");
     }
 
     [Fact]

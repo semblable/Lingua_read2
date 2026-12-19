@@ -68,11 +68,19 @@ public partial class AccountModeEndpointTests
             new { email = "invited-pending@example.test" }, @operator)).StatusCode);
         await fixture.Mail.TokenAsync("invited-pending@example.test", "enroll");
 
+        // Anti-enumeration oracle check: learner starts a valid email change (T1), then tries an unavailable
+        // target address -> T1 MUST be revoked so previewing T1 cannot distinguish taken vs free addresses.
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/change-email",
+            new { email = "probe-oracle@example.test", currentPassword = Password }, learner)).StatusCode);
+        var probeToken = await fixture.Mail.TokenAsync("probe-oracle@example.test", "verify-email");
+
         // Anti-enumeration: learner attempting to change email to operator's verified address OR pending invitation
         // receives uniform 204 with zero mail sent and an "unavailable" audit entry.
         var mailBefore = fixture.Mail.SentCount;
         Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/change-email",
             new { email = "operator@example.test", currentPassword = Password }, learner)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(browser, HttpMethod.Post, "/api/auth/online/preview",
+            new { purpose = "verify-email", token = probeToken })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await Send(browser, HttpMethod.Post, "/api/auth/online/change-email",
             new { email = "invited-pending@example.test", currentPassword = Password }, learner)).StatusCode);
         Assert.Equal(mailBefore, fixture.Mail.SentCount);
@@ -181,7 +189,9 @@ public partial class AccountModeEndpointTests
             var oversizedResp = await browser.SendAsync(oversizedReq);
             Assert.Equal((HttpStatusCode)413, oversizedResp.StatusCode);
 
-            // Slot contention returns 429 WITHOUT burning AccountThrottles budget (> 60 attempts).
+            // Slot contention returns 429 BEFORE ModelStateInvalidFilter (400) on malformed/missing-field payloads
+            // and WITHOUT burning AccountThrottles budget (> 60 attempts).
+            Assert.Equal((HttpStatusCode)429, (await Send(browser, HttpMethod.Post, "/api/texts", new { }, session)).StatusCode);
             for (var i = 0; i < 65; i++)
             {
                 var busy = await Send(browser, HttpMethod.Put, $"/api/texts/{targetTextId}",
@@ -320,6 +330,8 @@ public partial class AccountModeEndpointTests
             Assert.True(blocked.Headers.CacheControl?.NoStore == true);
             Assert.True(blocked.Headers.TryGetValues("Referrer-Policy", out var refPolicy) &&
                 refPolicy.Contains("no-referrer", StringComparer.Ordinal));
+            Assert.True(blocked.Headers.TryGetValues("X-Content-Type-Options", out var nosniff) &&
+                nosniff.Contains("nosniff", StringComparer.Ordinal));
         }
     }
 
@@ -383,6 +395,7 @@ public partial class AccountModeEndpointTests
             .BuildServiceProvider();
         var onlineConfig = target2.Configuration("start", AccountMode.Online);
         onlineConfig["Auth:PublicOrigin"] = Origin.GetLeftPart(UriPartial.Authority);
+        onlineConfig["PGDUMP_PATH"] = Environment.GetEnvironmentVariable("LINGUA_TEST_PGDUMP");
 
         var originalOut = Console.Out;
         using var capture = new StringWriter();
@@ -400,5 +413,17 @@ public partial class AccountModeEndpointTests
         var err = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             HostAccounts.RunAsync(services2, onlineConfig, Directory.GetCurrentDirectory(), ["revoke-all", onlineId]));
         Assert.Contains("email normalization upgrade", err.Message);
+
+        // Read-only backup remains permitted while the email normalization upgrade is pending.
+        var backupFile = Path.Combine(Path.GetTempPath(), $"lingua-pending-upgrade-{Guid.NewGuid():N}.backup");
+        try
+        {
+            await HostAccounts.RunAsync(services2, onlineConfig, Directory.GetCurrentDirectory(), ["backup", onlineId, backupFile]);
+            Assert.True(File.Exists(backupFile) && new FileInfo(backupFile).Length > 0);
+        }
+        finally
+        {
+            if (File.Exists(backupFile)) File.Delete(backupFile);
+        }
     }
 }

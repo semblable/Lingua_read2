@@ -57,22 +57,10 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
             feature.MaxRequestBodySize = limit;
 
-        await next();
-    }
-
-    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
-    {
-        var http = context.HttpContext;
-        var session = VerifiedAccountSession.Get(http);
-        var route = context.ActionDescriptor.AttributeRouteInfo?.Template?.Trim('/').ToLowerInvariant();
-        if (session == null || !IsStudyImportRoute(http, route))
-        {
-            await next();
-            return;
-        }
-
         var owner = session.User.Id;
-        // Acquire the global concurrency slot first so slot contention never burns throttle budget.
+        // Acquire the global concurrency slot before model binding/buffering and before
+        // throttle accounting so invalid payloads cannot bypass limits and slot contention
+        // never burns throttle budget.
         if (!slots.TryEnter(owner))
         {
             context.Result = Failure(429, "Too many imports. Wait for the current import to finish and retry.");
@@ -88,23 +76,12 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
 
             var ct = http.RequestAborted;
             var terms = route!.StartsWith("api/words/", StringComparison.Ordinal);
+            var isTextPut = route == "api/texts/{id}" && HttpMethods.IsPut(http.Request.Method);
             var databaseFull = db.Database.IsNpgsql() && await db.Database.SqlQueryRaw<long>(
                 "SELECT pg_database_size(current_database()) AS \"Value\"").SingleAsync(ct) >= 10 * 1024 * MiB;
-            var skipTextQuota = false;
-            if (route == "api/texts/{id}" && HttpMethods.IsPut(http.Request.Method) &&
-                context.ActionArguments.TryGetValue("id", out var rawId) && rawId is int textId &&
-                context.ActionArguments.Values.OfType<UpdateTextDto>().FirstOrDefault() is { Content: { } nextContent })
-            {
-                var existingLength = await db.Texts.AsNoTracking()
-                    .Where(t => t.TextId == textId && t.UserId == owner)
-                    .Select(t => (int?)t.Content.Length)
-                    .SingleOrDefaultAsync(ct);
-                if (existingLength.HasValue && nextContent.Length <= existingLength.Value)
-                    skipTextQuota = true;
-            }
             var userFull = terms
                 ? await db.Words.CountAsync(w => w.UserId == owner, ct) >= 500_000
-                : (!skipTextQuota && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000) ||
+                : (!isTextPut && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000) ||
                   MediaFull(owner);
             if (databaseFull || userFull)
             {
@@ -114,6 +91,40 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
             await next();
         }
         finally { slots.Leave(owner); }
+    }
+
+    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    {
+        var http = context.HttpContext;
+        var session = VerifiedAccountSession.Get(http);
+        var route = context.ActionDescriptor.AttributeRouteInfo?.Template?.Trim('/').ToLowerInvariant();
+        if (session == null || route != "api/texts/{id}" || !HttpMethods.IsPut(http.Request.Method))
+        {
+            await next();
+            return;
+        }
+
+        // Defer only the 100M text-character quota check for PUT /api/texts/{id} so
+        // shrinking or same-length edits remain possible while at the quota ceiling.
+        var owner = session.User.Id;
+        var ct = http.RequestAborted;
+        var skipTextQuota = false;
+        if (context.ActionArguments.TryGetValue("id", out var rawId) && rawId is int textId &&
+            context.ActionArguments.Values.OfType<UpdateTextDto>().FirstOrDefault() is { Content: { } nextContent })
+        {
+            var existingLength = await db.Texts.AsNoTracking()
+                .Where(t => t.TextId == textId && t.UserId == owner)
+                .Select(t => (int?)t.Content.Length)
+                .SingleOrDefaultAsync(ct);
+            if (existingLength.HasValue && nextContent.Length <= existingLength.Value)
+                skipTextQuota = true;
+        }
+        if (!skipTextQuota && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000)
+        {
+            context.Result = Failure(409, "Study storage limit reached. Contact the host before importing more.");
+            return;
+        }
+        await next();
     }
 
     private bool MediaFull(Guid owner)

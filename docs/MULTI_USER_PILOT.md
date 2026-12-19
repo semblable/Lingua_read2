@@ -261,7 +261,8 @@ legacy in-app restore replace database contents after checking a staged copy.
 and other database connections before running it) and purges pending claims,
 enrollments and grants before running the online email-normalization upgrade
 preflight. While an online email-normalization upgrade is pending, `host status`
-reports it and mutating `host` commands other than `restore` refuse to run.
+reports it and mutating `host` commands other than `restore` refuse to run
+(read-only `host backup` remains permitted).
 Online email-change requests return uniform `204` responses without sending mail
 when the target address is unavailable, and operator enrollment/invite reissue
 can preempt an unverified pending email-change grant. Use only a trusted

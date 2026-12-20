@@ -13,6 +13,70 @@ fixtures. Do not benchmark by importing private production data into this repo.
 
 ## Multi-user pilot
 
+### Phase 4 release matrix
+
+On 20 December 2026, GitHub reported **12 successful jobs** in
+[Staging 50554981512](https://github.com/semblable/Lingua_read2/actions/runs/50554981512)
+at `79d673b53666a2547db1f97e72909f5b7850fa13` on `dev`, including Deploy /
+staging. This is the last run before adding the recovery job. The staging
+host reported these registry digests for `sha-79d673b`.
+
+| Image | SHA-256 digest |
+| --- | --- |
+| API | `c816f317c52a8c22846a343ca0eb550da53ec4be6fbafa455d8f6012d85475bf` |
+| nginx | `425993f1d450b32a1e1b38904c1d079b8158f12e98cd38f33226d37e02b85e5f` |
+| Backup | `7d406cbb9211dbfef3733af4cf682ff5245aabc2cdb04ea5872b0cb1a7821ad3` |
+
+The following checks used the Phase 4 working tree based on that revision
+unless a deployed tag is given. Production, defaults and invitation policy
+were unchanged. Keep both modes in restricted evaluation.
+
+| Gate | State and evidence |
+| --- | --- |
+| Local automated suites | Passed. Release .NET with isolated PostgreSQL 18.7 and 18.4 CLI tools passed 2,598/2,598 with zero skips. Client Vitest passed 2,657/2,657 in 154 files. Typecheck, production build, notices and ESLint passed with 38 existing warnings. Backup 74/74, deployment guards 26/26, refresh 33/33 and Compose checks passed. |
+| Docker Chromium | Passed. Legacy 2/2, shared-local 2/2 and online 1/1. One initial shared-local run saw the server clock step backward on Docker Desktop. A 401 occurred with the response date one second before the cookie's validity start. The unchanged suite passed on rerun. Keep clocks synchronized and strict session checks enabled. |
+| Recovery | Passed locally. Offline marked-archive and in-app recovery preserved audio, vocabulary, encrypted settings and SRS. The `1f2c416d` drill restored a full checkpoint, rejected stale authentication, retired the old worker and private cache, compared both copies of a queued edit, then reopened the same profile at the restored origin. Fresh login replayed exactly once. Reload and the full export confirmed the edit. |
+| Previous multi-user schema | Passed. Injected failures at EF migration history insert and online claim reinsertion rolled back the affected transaction. Two restarts preserved identities, book links, permissions and outstanding proofs. Fixed a false SQL tag collision between ASCII I and capital dotted İ. Genuine normalized collisions still block upgrade. No new migration ID. |
+| Shared-local network | Partial. After restarting the workstation fixture, loopback status and the two-profile picker worked. TCP connections to that port failed on all four private non-loopback addresses tested from the same machine. The earlier remote denial was on Linux staging. A separate device on this workstation's LAN remains required. |
+| Online lifecycle | Passed internally. Chromium verified private-CA HTTPS, STARTTLS Mailpit, operator setup, invitations, learner isolation, reset, suspension, reinstatement, verified address change, old-address alert and session revocation. PostgreSQL covered concurrent redemption, operator recovery, idle and absolute expiry. External SMTP and a publicly trusted restricted origin remain open. |
+| Actual next-day study | In progress. Two readers per mode on Docker Desktop and two online readers on the isolated staging host (`sha-79d673b`) graded separate cards on 20 December. Each pair used the same term and event ID, distinct definitions, and denied peer grading. All six cards became due at 00:00 UTC on 21 December with the one-day interval cap. Services stopped between visits. Require the return visit with the original volumes and fresh logins. |
+| Capacity and failure recovery | Partial. See the [bounded measurements](#concurrent-epub-and-study-measurements). Sustained load, host disk quotas and acceptable review latency at the intended concurrency remain open. |
+| Physical phone | Open. No available ADB device or identified connected phone. Desktop Chromium and same-host checks cannot establish real touch or LAN behavior. |
+
+### Concurrent EPUB and study measurements
+
+On 20 December, two importers submitted six books each while two readers
+fetched and graded 18 cards each. Every synthetic EPUB was 9,453,612 bytes
+with 12 chapters and 12 raster images. API, PostgreSQL and nginx had CPU
+caps of 0.85, 0.65 and 0.20 cores and RAM caps of 384, 160 and 64 MiB,
+respectively, with combined memory and swap limits twice those values.
+Only the measured workload is timed. Setup, validation and fault injection
+are separate. The candidate had six overlapping import pairs and 12 grades
+during imports.
+
+| Host | Requests / errors / elapsed | Import p50 / p95 | Due p50 / p95 | Grade p50 / p95 | API / DB / web peak sampled RAM |
+| --- | --- | --- | --- | --- | --- |
+| Linux staging, `sha-79d673b`, 2 vCPUs, 952 MiB, Engine 29.1.3 | 84 / 0 / 48.00 s | 5,299 / 15,805 ms | 895 / 9,008 ms | 863 / 6,606 ms | 264.7 / 56.2 / 12.5 MiB |
+| Docker Desktop candidate, 12 vCPUs, 15.6 GiB, Engine 29.6.2 | 84 / 0 / 17.14 s | 484 / 1,234 ms | 47 / 890 ms | 31 / 657 ms | 227.0 / 82.6 / 11.5 MiB |
+
+Both added 113,893,376 allocated media bytes. Logical PostgreSQL growth
+was 417,792 bytes on staging and 630,784 locally. Neither showed a container
+OOM. Nine local Docker samples peaked at 84.5%, 16.1% and 6.9% of a core.
+The 21 staging samples reported implausible peaks of 258%, 235% and 36%
+against the caps. Treat staging CPU as inconclusive. During a later
+overlapping fixture startup, vmstat showed 74–76% steal and the extra
+startup timed out. The online fixture passed alone after making the
+public nginx configuration readable by its unprivileged user. Run drills
+serially and keep large imports outside study periods on this host.
+
+The 512 MiB owner media check returned 409, a peer succeeded, then the
+original owner succeeded after freeing space. On the candidate a sparse
+10 GiB database marker blocked import without blocking review history.
+A dedicated 4 MiB media filesystem produced real ENOSPC. The baseline
+returned 500 and the candidate returned an actionable 507. Both left zero
+partial books or files and accepted a smaller retry. These tests did not
+fill the host disk or the physical PostgreSQL filesystem.
+
 The [13 December 2026 staging baseline](https://github.com/semblable/Lingua_read2/actions/runs/49041812114)
 passed at `7d4ea3ef24f845afd231e54c3216587a66cdad81` on `dev`. GitHub reported
 success for the server, both Chromium shards, both existing app persistence
@@ -133,8 +197,8 @@ The following local verification ran against the post-`1e5c5530` follow-up
 working tree on `dev` (fixing the Staging run `50550700832` FD-9 lock leak in
 `backup/backup.sh` and all 12 findings, 6 weak tests and 6 doc inaccuracies
 from the independent post-fix review) using isolated disposable Docker
-environments and synthetic fixtures only. Staging CI verification runs after
-pushing to `dev`. No production deployment, `main` change or invitation change
+environments and synthetic fixtures only. The final staging result is
+recorded in the [Phase 4 matrix](#phase-4-release-matrix). No production deployment, `main` change or invitation change
 was made.
 
 | 19–20 December check | Observed result |

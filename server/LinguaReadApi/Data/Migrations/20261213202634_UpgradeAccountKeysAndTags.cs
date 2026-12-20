@@ -12,12 +12,12 @@ namespace LinguaReadApi.Data.Migrations
         {
             // Some installations applied AddAccountModes before the switch from
             // btrim to POSIX whitespace. Keep the existing IDs and book links.
-            migrationBuilder.Sql("""
+            migrationBuilder.Sql($$"""
                 LOCK TABLE "Tags" IN SHARE ROW EXCLUSIVE MODE;
                 CREATE TEMP TABLE tag_key_upgrade ON COMMIT DROP AS
                 SELECT "TagId", "UserId",
-                       lower(regexp_replace("Name", '^[[:space:]]+|[[:space:]]+$', '', 'g')) AS normalized
-                FROM "Tags";
+                       {{TagKeyMigrationSql.NormalizedName}} AS normalized
+                FROM "Tags" tag;
 
                 DO $$
                 DECLARE conflict record;

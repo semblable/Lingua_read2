@@ -3,6 +3,8 @@
 Run from the checkout with Docker, Node, Chromium and client dependencies.
 Only isolated projects, loopback ports and generated fixtures are accepted.
 """
+from contextlib import ExitStack
+import csv
 import hashlib
 import json
 import os
@@ -26,8 +28,8 @@ RECORD = "/app/keys/installation.json"
 VOLUMES = ["keys", "wwwroot/audio_lessons", "wwwroot/audiobooks", "wwwroot/epub_assets", "wwwroot/hardcover-covers"]
 
 
-def run(*args, data=None, failure=None, env=None):
-    result = subprocess.run(args, cwd=ROOT, input=data, capture_output=True, timeout=900, env=env)
+def run(*args, data=None, failure=None, env=None, timeout=900):
+    result = subprocess.run(args, cwd=ROOT, input=data, capture_output=True, timeout=timeout, env=env)
     if failure:
         if result.returncode == 0 or failure not in (result.stdout + result.stderr).decode(errors="replace"):
             raise AssertionError("Expected refusal: " + failure)
@@ -127,6 +129,15 @@ def legacy_snapshot():
     return text_id, words, stats, hashes
 
 
+def check_recovered_edit(words, edit):
+    expected = list(csv.DictReader(words.decode("utf-8-sig").splitlines(keepends=True)))
+    word = next(word for word in expected if word["Term"] == "gato" and word["Language"] == "Spanish")
+    assert word["Translation"] == "cat"
+    word["Translation"] = edit
+    actual = smoke.request("/api/words/export")[0]
+    assert list(csv.DictReader(actual.decode("utf-8-sig").splitlines(keepends=True))) == expected
+
+
 def drill(source, rollback, private):
     for service, path in (("api", "server/LinguaReadApi"), ("web", "client/lingua-read-client")):
         print("Building prior", service, flush=True)
@@ -145,8 +156,10 @@ def drill(source, rollback, private):
     smoke.request("/api/usersettings", {"googleTranslateApiKey": "synthetic-preserved-secret"}, method="PUT")
     text_id, words, stats, hashes = legacy_snapshot()
     browser = CLIENT / "scripts/check-cutover-browser.mjs"
+    edit = "pending legacy edit"
+    browser_args = (source.port, private, text_id, edit)
     print("Queuing a real offline word edit on the prior release", flush=True)
-    run("node", browser, "queue", source.port, private / "browser", text_id)
+    run("node", browser, "queue", *browser_args)
     source.stop()
     # Read a consistent offline checkpoint before migration, including all media
     # and the actual key ring. The four volumes and keys are restored together.
@@ -210,7 +223,8 @@ def drill(source, rollback, private):
     assert source.sql('SELECT count(*) FROM "AccountAccess"') == "1"
     smoke.cookie = old_cookie
     assert not source.start()["isAuthenticated"]
-    run("node", browser, "return", source.port, private / "browser", text_id)
+    print("Reopening the browser after conversion to verify worker retirement and recovery storage", flush=True)
+    run("node", browser, "return", *browser_args)
     profiles = smoke.request("/api/auth/profiles", extra_headers=PROTOCOL)[0]
     assert len(profiles) == 1 and profiles[0]["id"] == OWNER and profiles[0]["isLocked"]
     selected, headers = smoke.request("/api/auth/profiles/select", {"profileId": OWNER, "password": smoke.PASSWORD},
@@ -221,27 +235,32 @@ def drill(source, rollback, private):
     assert smoke.request("/api/words/export", extra_headers=auth)[0] == words
     assert smoke.request("/api/srs/stats", extra_headers=auth)[0]["totalCards"] == stats["totalCards"]
     source.stop()
-    print("Returning to the prior release with rotated JWT key and the full prior checkpoint", flush=True)
+    print("Returning the original browser origin to the prior release and full prior checkpoint", flush=True)
+    # A browser's storage and worker are scoped to the origin, including its
+    # port. Move the separate rollback stack's publication after stopping the
+    # candidate, keeping both databases and sets of volumes isolated.
+    rollback.port = source.port
     smoke.cookie = old_cookie
     assert not rollback.start()["authenticated"]
     check_legacy(words, stats, hashes)
-    print("Passed migration, staged restore, interrupted conversion, browser isolation and rollback.")
+    run("node", browser, "rollback", *browser_args)
+    check_recovered_edit(words, edit)
+    print("Passed migration, staged restore, interrupted conversion, browser isolation and rollback recovery.")
 
 
 def rehearse(scenario):
     if not __debug__:
         raise RuntimeError("Assertions must be enabled.")
-    with tempfile.TemporaryDirectory(prefix="linguaread-cutover-") as directory:
+    with tempfile.TemporaryDirectory(prefix="linguaread-cutover-") as directory, ExitStack() as cleanup:
         root = Path(directory)
+        for tag in (PROJECT, PROJECT + "-prior"):
+            for service in ("api", "web"):
+                cleanup.callback(subprocess.run, ["docker", "image", "rm", tag + "-" + service],
+                                 capture_output=True, check=False, timeout=60)
         stacks = [Stack(root, suffix) for suffix in ("", "-rollback")]
-        try:
-            scenario(*stacks, root)
-        finally:
-            for stack in stacks:
-                stack.compose("down", "--volumes", "--remove-orphans")
-            for tag in (PROJECT, PROJECT + "-prior"):
-                for service in ("api", "web"):
-                    subprocess.run(["docker", "image", "rm", tag + "-" + service], capture_output=True, check=False)
+        for stack in stacks:
+            cleanup.callback(stack.compose, "down", "--volumes", "--remove-orphans", timeout=120)
+        scenario(*stacks, root)
 
 
 if __name__ == "__main__":

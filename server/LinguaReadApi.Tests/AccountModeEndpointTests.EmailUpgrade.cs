@@ -6,18 +6,15 @@ using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql;
 using Xunit;
 
 namespace LinguaReadApi.Tests;
 
 public partial class AccountModeEndpointTests
 {
-    private const string PreviousAccountSchema = "20261212202735_AddAccountModes";
-
     [PostgresStudyFact]
-    public async Task EmailUpgrade_PreservesIdentityAndOutstandingLinksAcrossRestarts()
+    public async Task EmailUpgrade_RetriesInterruptedRekeyAndPreservesOutstandingLinksAcrossRestarts()
     {
         await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
         await SetUpPreviousAccountSchemaAsync(target);
@@ -74,8 +71,39 @@ public partial class AccountModeEndpointTests
 
         var configuration = target.Configuration("start", AccountMode.Online);
         configuration["Auth:PublicOrigin"] = Origin.GetLeftPart(UriPartial.Authority);
+        var hostBefore = await File.ReadAllTextAsync(target.RecordFile);
+        await using (var db = target.Context())
+        {
+            // Rekeying deletes old claims before inserting their replacements in the same transaction.
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION interrupt_email_rekey() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Interrupted before replacing old email claims';
+                END $$;
+                CREATE TRIGGER interrupt_email_rekey BEFORE INSERT ON "AccountEmailClaims"
+                    FOR EACH ROW EXECUTE FUNCTION interrupt_email_rekey();
+                """);
+            var failure = await Assert.ThrowsAsync<DbUpdateException>(() => target.StartAsync(configuration, new AccountRuntime()));
+            Assert.Equal("Interrupted before replacing old email claims", Assert.IsType<PostgresException>(failure.InnerException).MessageText);
+            Assert.Equal(AccountEmailUpgrade.SchemaMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Equal(0, (await db.AccountInstallations.AsNoTracking().SingleAsync()).EmailNormalizationVersion);
+            Assert.Equal(oldOperatorAddress, (await db.Users.AsNoTracking().SingleAsync()).Email);
+            Assert.Equal(oldOperatorAddress, (await db.AccountAccess.AsNoTracking().SingleAsync()).DisplayName);
+            Assert.Equal(5, await db.AccountEmailClaims.CountAsync());
+            Assert.Equal(PreviousEmailKey(oldOperatorAddress), await db.AccountEmailClaims.AsNoTracking()
+                .Where(x => x.Purpose == AccountEmailClaim.Verified).Select(x => x.AddressKey).SingleAsync());
+            Assert.Equal(PreviousEmailKey(oldLearnerAddress), await db.AccountEnrollments.AsNoTracking()
+                .Where(x => x.Address == oldLearnerAddress).Select(x => x.AddressKey).SingleAsync());
+            Assert.Equal(4, await db.AccountGrants.CountAsync(x => x.ClosedAt == null && !x.Consumed));
+            Assert.Equal(hostBefore, await File.ReadAllTextAsync(target.RecordFile));
+            await db.Database.ExecuteSqlRawAsync("""
+                DROP TRIGGER interrupt_email_rekey ON "AccountEmailClaims";
+                DROP FUNCTION interrupt_email_rekey();
+                """);
+        }
         await target.StartAsync(configuration, new AccountRuntime());
         await target.StartAsync(configuration, new AccountRuntime());
+        Assert.Equal(hostBefore, await File.ReadAllTextAsync(target.RecordFile));
 
         using (var fixture = new Fixture(AccountMode.Online, target.ConnectionString,
             existing: InstallationStartup.ReadRecord(target.RecordFile)))
@@ -169,11 +197,8 @@ public partial class AccountModeEndpointTests
 
     private static async Task SetUpPreviousAccountSchemaAsync(InstallationStartupTests.IsolatedTarget target)
     {
-        var config = target.Configuration("initialize", AccountMode.Online);
-        config["Auth:PublicOrigin"] = Origin.GetLeftPart(UriPartial.Authority);
-        await target.StartAsync(config, new AccountRuntime());
+        await target.InitializePreviousAccountSchemaAsync(AccountMode.Online);
         await using var context = target.Context();
-        await context.GetService<IMigrator>().MigrateAsync(PreviousAccountSchema);
         await context.Database.ExecuteSqlRawAsync("""
             UPDATE "AccountInstallations"
             SET "BootstrapClosed" = true, "LearnerAccessEnabled" = true,

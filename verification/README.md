@@ -81,12 +81,74 @@ all four media volumes and key ring, and upgrades the original in legacy mode.
 It exercises a rejected and successful CLI restore, interrupted conversion
 on both sides of the database commit, rejection of a wrong checkpoint and
 the migrated owner's permissions. A return visit on the original browser
-origin must preserve the queued edit without replay. The prior release starts
-again on its separate restored checkpoint with a rotated signing key.
+origin must preserve the exact queue and independent recovery copy without
+replay, retire the old worker and remove its private text cache. With the
+candidate stopped, the runner moves the restored prior release onto the same
+port with a rotated signing key. The same browser profile must load the
+prior bundle, regain service-worker control, require sign-in, replay exactly
+one edit and retain the translated word after reload. The runner checks the
+navigation count and compares the entire vocabulary export.
 
 Record the printed local image IDs with the test result. The script removes
 its own containers, volumes, generated tags and temporary browser directory
 on exit. Use a separate approved, offline copy for a real installation drill.
+
+The reusable CI workflow runs both scripts serially on a dedicated
+GitHub-hosted runner with read-only checkout, full baseline history, and
+12- and 17-minute command budgets respectively. An interrupt allows Python
+to unwind the fixtures. A final step checks rehearsal project labels and
+image tags, removes leftovers and fails on leaks. No archive or browser
+profile is uploaded. All three image builds require this job.
+
+## Wall-clock study
+
+Run each mode from its own empty, private directory outside the checkout.
+Use Docker locally and the same checkout throughout. Allow three days of
+certificate validity for the internal HTTPS fixture. Online traffic stays
+inside Docker. The shared-local fixture uses a random loopback port.
+
+```bash
+runner=/path/to/checkout/verification/study_day.py
+python3 "$runner" begin --mode online --tag local
+# On the next UTC date, using the original directory and daemon
+python3 "$runner" resume
+# After recording the results
+python3 "$runner" clean
+```
+
+Repeat with `--mode shared-local`. Instead of `local` a cached deployment
+tag such as `sha-79d673b` runs the corresponding prebuilt API and web images.
+Keep the generated files, stopped containers and volumes between visits.
+The first visit creates two readers with distinct translations of the same
+term, sets a midnight UTC boundary and a one-day maximum interval, grades
+each card and checks peer denial and review receipts. The next visit uses
+fresh logins and requires the original cards to be due on the actual next
+UTC date. Both visits stop the services. The runner refuses early or late
+resumption. If a visit fails, preserve evidence and start a fresh two-day
+run after cleaning that fixture. Do not edit the date or the database.
+This tests the API through nginx. Browser acceptance and receipt in an
+external mailbox are separate checks.
+
+## Concurrent study and storage
+
+Run on a test host with at least 1 GiB free, no other rehearsal active and
+reviewed API and web images already built or pulled. Use their exact tags.
+
+```bash
+python3 verification/capacity.py --api-image "$API_IMAGE" --web-image "$WEB_IMAGE"
+```
+
+The probe uses two new capped projects in succession. It creates 12 original
+illustrated EPUBs across two accounts while two other readers fetch and grade
+36 cards. Check actual overlap, status counts, latency percentiles, Docker
+CPU and working memory samples, storage deltas and OOM flags. The run is
+short and Docker CPU percentages may be distorted by virtual CPU steal.
+Keep host-level measurements separately. A sparse marker in each disposable
+test volume exercises the profile and database admission limits without
+filling the host disk. A separate 4 MiB memory filesystem forces an actual
+media write failure. HTTP 507, no partial book or files, and a successful
+smaller retry are required. The explicit `--expected-disk-full-status 500`
+option is only for measuring older images that predate the fix.
 
 ## Config, backup and deploy-guard checks
 

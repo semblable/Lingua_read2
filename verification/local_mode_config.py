@@ -9,10 +9,13 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def config(*overlays, local_mode=None, port=None, account_mode=None):
+def config(*overlays, local_mode=None, port=None, account_mode=None, pilot=None):
     env = dict(os.environ)
-    for key in ("LINGUAREAD_LOCAL_MODE", "HTTP_PORT", "LINGUAREAD_ACCOUNT_MODE"):
+    for key in ("LINGUAREAD_LOCAL_MODE", "HTTP_PORT", "LINGUAREAD_ACCOUNT_MODE",
+                "PILOT_INBOX", "PILOT_ORIGIN", "PILOT_FROM", "PILOT_TLS_DIR", "PILOT_SMTP_FILE", "PILOT_PORT"):
         env.pop(key, None)
+    if pilot:
+        env.update(pilot)
     if local_mode is not None:
         env["LINGUAREAD_LOCAL_MODE"] = local_mode
     if port is not None:
@@ -64,6 +67,28 @@ def main():
           and all(port.get("host_ip") in (None, "", "0.0.0.0", "::") for port in web_ports),
           "Production must replace the local binding with its intended server ports")
     check(not production["api"].get("ports"), "Production must not publish the API directly")
+    pilot = {"PILOT_ORIGIN": "https://pilot.example.test:18443", "PILOT_FROM": "sender@example.test",
+             "PILOT_TLS_DIR": str(ROOT / "test-certs"), "PILOT_SMTP_FILE": str(ROOT / "test-secret"),
+             "LINGUAREAD_MAIL_PASSWORD": "stale-password"}
+    overlays = ("docker-compose.prod.yml", "verification/compose.pilot.yml")
+    try:
+        config(*overlays, pilot=pilot)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("The external pilot must require a controlled inbox")
+    pilot["PILOT_INBOX"] = "reader@example.test"
+    isolated = config(*overlays, pilot=pilot)
+    mail = isolated["api"]["environment"]
+    check(mail["Auth__AccountMode"] == "online" and mail["Auth__PublicOrigin"] == pilot["PILOT_ORIGIN"]
+          and mail["Mail__OnlyRecipient"] == pilot["PILOT_INBOX"] and mail["Mail__StartTls"] == "true"
+          and not mail["Mail__Password"] and mail["Mail__PasswordFile"] == "/run/secrets/pilot_smtp"
+          and isolated["api"]["secrets"][0]["source"] == "pilot_smtp",
+          "Pilot must use restricted TLS mail with a mounted key")
+    ports = isolated["nginx"]["ports"]
+    check(len(ports) == 1 and ports[0]["host_ip"] == "127.0.0.1" and ports[0]["published"] == "18443"
+          and ports[0]["target"] == 8443 and not isolated["api"].get("ports") and not isolated["db"].get("ports"),
+          "Pilot HTTPS must stay on loopback")
     print("Local-mode Compose boundary checks passed (no containers started).")
 
 

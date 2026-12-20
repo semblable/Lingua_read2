@@ -288,6 +288,68 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  ci_recovery:
+    name: Test restore and previous-release cutover
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      # cutover.py builds the pinned pre-account release with git archive.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: client/lingua-read-client/package-lock.json
+
+      - name: Install browser dependencies
+        working-directory: client/lingua-read-client
+        run: |
+          npm ci --legacy-peer-deps
+          npx playwright install --with-deps chromium
+
+      # Run serially on a dedicated VM to reuse candidate build layers. Send
+      # SIGINT first so Python unwinds the temporary profile and Compose stacks.
+      - name: Recover a marked archive and verify in-app restore
+        timeout-minutes: 15
+        run: timeout --signal=INT --kill-after=90s 12m python3 -u verification/restore.py
+
+      - name: Verify upgrade, interruption and rollback in the original browser
+        timeout-minutes: 20
+        run: timeout --signal=INT --kill-after=90s 17m python3 -u verification/cutover.py
+
+      - name: Check cleanup and remove any interrupted rehearsal resources
+        if: always()
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          # Only random rehearsal projects on this job's disposable runner.
+          # A build may have created volumes or networks before any container.
+          containers="$(docker compose ls -a -q)"
+          volumes="$(docker volume ls --format '{{.Label "com.docker.compose.project"}}')"
+          networks="$(docker network ls --format '{{.Label "com.docker.compose.project"}}')"
+          projects="$(printf '%s\n' "$containers" "$volumes" "$networks" | sort -u)"
+          tags="$(docker image ls --format '{{.Repository}}:{{.Tag}}')"
+          leaked=0
+          for project in $projects; do
+            if [[ "$project" =~ ^linguaread-cutover-[a-f0-9]{12}(-rollback)?$ ]]; then
+              docker compose -p "$project" -f verification/compose.yml down --volumes --remove-orphans
+              leaked=1
+            fi
+          done
+          for tag in $tags; do
+            if [[ "$tag" =~ ^linguaread-cutover-[a-f0-9]{12}(-prior)?-(api|web):latest$ ]]; then
+              docker image rm "$tag"
+              leaked=1
+            fi
+          done
+          test "$leaked" = 0
+
   ci_infra:
     name: Check compose & scripts
     # Cheap structural gates: compose files must parse (base + prod overlay) so a
@@ -325,7 +387,7 @@ jobs:
   build_api:
     name: Build API image
     runs-on: ubuntu-latest
-    needs: [ ci_dotnet, ci_client, ci_app_smoke, ci_infra ]
+    needs: [ ci_dotnet, ci_client, ci_app_smoke, ci_recovery, ci_infra ]
     timeout-minutes: 25
     outputs:
       image_tag: ${{ steps.image_tag.outputs.value }}
@@ -379,7 +441,7 @@ jobs:
   build_nginx:
     name: Build web image (nginx + client)
     runs-on: ubuntu-latest
-    needs: [ ci_dotnet, ci_client, ci_app_smoke, ci_infra ]
+    needs: [ ci_dotnet, ci_client, ci_app_smoke, ci_recovery, ci_infra ]
     timeout-minutes: 25
     outputs:
       image_tag: ${{ steps.image_tag.outputs.value }}
@@ -431,7 +493,7 @@ jobs:
   build_backup:
     name: Build backup image
     runs-on: ubuntu-latest
-    needs: [ ci_dotnet, ci_client, ci_app_smoke, ci_infra ]
+    needs: [ ci_dotnet, ci_client, ci_app_smoke, ci_recovery, ci_infra ]
     timeout-minutes: 25
     outputs:
       image_tag: ${{ steps.image_tag.outputs.value }}

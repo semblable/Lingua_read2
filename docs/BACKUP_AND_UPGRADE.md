@@ -102,9 +102,12 @@ with the API and other database connections stopped (exclusive live-DB check),
 and recover the matching media and key volumes separately. Never run
 `docker compose down -v` on an installation whose data you
 want to retain. [Host commands](MULTI_USER_PILOT.md#host-commands-and-cutover)
-The [isolated synthetic restore drill](RELEASE_VERIFICATION.md#full-app-reliability-and-export-pass-2026-10-29)
-passed on the 2026-10-29 working tree. Repeat at the intended release checkpoint;
-the drill does not verify every existing installation's backups.
+The [synthetic recovery job](../verification/README.md#previous-release-cutover)
+runs an offline marked-archive recovery, in-app restore and previous-release
+cutover before image builds. It also checks the preserved browser on rollback.
+Repeat with the actual checkpoint, matching configuration and images before
+an upgrade. Preserve unsynced browsers until their owner confirms recovery.
+Never use a production-derived backup in CI or a mail-enabled pilot.
 
 ### Restore a marked archive from Drive
 

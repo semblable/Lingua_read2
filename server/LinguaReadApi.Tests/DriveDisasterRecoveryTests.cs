@@ -131,6 +131,9 @@ public sealed class DriveDisasterRecoveryTests
                 UserId = opId, Mode = AccountMode.Online, Role = AccountAccess.Operator, DisplayName = opEmail, Enabled = true
             });
             srcDb.UserSettings.Add(ManualStudySettings.Create(opId, DateTimeOffset.UtcNow));
+            srcDb.Tags.AddRange(
+                new Tag { UserId = opId, Name = "I", NormalizedName = "i" },
+                new Tag { UserId = opId, Name = "\u00A0\u0130\u00A0", NormalizedName = "\u00A0\u0130\u00A0" });
 
             // Seed verified operator claim PLUS colliding EmailChange AND unsupported-domain Enrollment!
             var collidingPending = new AccountEnrollment
@@ -162,7 +165,11 @@ public sealed class DriveDisasterRecoveryTests
             Assert.Equal(AccountEmailUpgrade.CurrentVersion, marker.EmailNormalizationVersion);
             Assert.Single(await destDb.AccountEmailClaims.Where(c => c.Purpose == AccountEmailClaim.Verified).ToListAsync());
             Assert.Empty(await destDb.AccountEmailClaims.Where(c => c.Purpose != AccountEmailClaim.Verified).ToListAsync());
-            Assert.Equal("operator@xn--bcher-kva.example", (await destDb.Users.SingleAsync()).Email);
+            var user = await destDb.Users.SingleAsync();
+            Assert.Equal("operator@xn--bcher-kva.example", user.Email);
+            var keys = await destDb.Tags.Where(x => x.UserId == user.Id).ToDictionaryAsync(x => x.Name, x => x.NormalizedName);
+            Assert.Equal("i", keys["I"]);
+            Assert.Equal("\u0130", keys["\u00A0\u0130\u00A0"]);
         }
 
         // Part 2: Colliding VERIFIED claims in pre-upgrade archive fail preflight AND clean up temporary stage DB.

@@ -43,8 +43,33 @@ public interface IAccountMail
 
 public sealed class SmtpAccountMail(IConfiguration configuration, ILogger<SmtpAccountMail> logger) : IAccountMail
 {
+    // The pilot may send to one controlled mailbox. An explicitly empty or
+    // malformed restriction disables delivery. Never redirect another user's proof.
+    internal static bool RecipientAllowed(string? restriction, string recipient) =>
+        restriction is null ||
+        (AccountAddress.TryNormalize(restriction) is { } allowed &&
+         AccountAddress.TryNormalize(recipient) is { } actual &&
+         allowed.Value.Equals(actual.Value, StringComparison.Ordinal));
+
+    internal static async Task<string?> PasswordAsync(IConfiguration settings, CancellationToken ct)
+    {
+        if (settings["Mail:PasswordFile"] is not { } path)
+            return settings["Mail:Password"];
+        if (!Path.IsPathFullyQualified(path) || AccountMode.Read(settings, "Mail:Password") != null)
+            throw new InvalidOperationException("Specify only an absolute SMTP password file.");
+        var secret = (await File.ReadAllTextAsync(path, ct)).TrimEnd('\r', '\n');
+        if (string.IsNullOrWhiteSpace(secret) || secret.Any(char.IsControl))
+            throw new InvalidOperationException("Invalid SMTP password file.");
+        return secret;
+    }
+
     public async Task<bool> SendAsync(AccountMessage message, CancellationToken cancellationToken)
     {
+        if (!RecipientAllowed(configuration["Mail:OnlyRecipient"], message.Recipient))
+        {
+            logger.LogWarning("Account mail blocked by the pilot recipient restriction.");
+            return false;
+        }
         var host = AccountMode.Read(configuration, "Mail:Host");
         var from = AccountMode.Read(configuration, "Mail:From");
         if (host == null || from == null)
@@ -57,13 +82,20 @@ public sealed class SmtpAccountMail(IConfiguration configuration, ILogger<SmtpAc
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            if (!configuration.GetValue("Mail:StartTls", true))
+                throw new InvalidOperationException("Account mail requires STARTTLS.");
             using var client = new SmtpClient(host, configuration.GetValue("Mail:Port", 587))
             {
-                EnableSsl = configuration.GetValue("Mail:StartTls", true),
+                EnableSsl = true,
                 DeliveryMethod = SmtpDeliveryMethod.Network
             };
             if (AccountMode.Read(configuration, "Mail:Username") is { } username)
-                client.Credentials = new NetworkCredential(username, configuration["Mail:Password"]);
+            {
+                var password = await PasswordAsync(configuration, timeout.Token);
+                if (string.IsNullOrWhiteSpace(password))
+                    throw new InvalidOperationException("Missing SMTP password.");
+                client.Credentials = new NetworkCredential(username, password);
+            }
             using var email = new MailMessage(new MailAddress(from), new MailAddress(message.Recipient))
             {
                 Subject = message.Subject,

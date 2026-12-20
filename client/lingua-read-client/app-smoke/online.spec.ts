@@ -39,7 +39,7 @@ async function openProof(page: Page, address: string, subject: string, purpose: 
   expect(new URL(page.url()).hash.length).toBe(0);
 }
 
-test('trusted HTTPS, STARTTLS enrollment, two private libraries, reset and suspension', async ({ browser, page, baseURL }) => {
+test('trusted HTTPS, STARTTLS enrollment, two private libraries, reset, suspension and verified email change', async ({ browser, page, baseURL }) => {
   // All browser contexts share one nginx address. Respect the real 5/minute,
   // burst-five auth limit, including on fast CI machines.
   let calls = 1; // The rejected local profile selection also uses this zone.
@@ -157,6 +157,26 @@ test('trusted HTTPS, STARTTLS enrollment, two private libraries, reset and suspe
     const headers = await login(reader.tab, address, credential);
     expect((await (await reader.tab.request.get(reader.word, { headers })).json()).translation).toBe(definition);
     expect((await (await reader.tab.request.get('/api/srs/last-review', { headers })).json()).srsReviewLogId).toBe(reader.reviewId);
+    if (reader === a) {
+      const nextAddress = 'new-reader-a@example.test';
+      await reader.tab.goto('/settings');
+      const form = reader.tab.locator('form').filter({ has: reader.tab.getByLabel('New email') });
+      await form.getByLabel('Current password').fill(credential);
+      await form.getByLabel('New email').fill(nextAddress);
+      await submit(reader.tab, 'Verify new email');
+      await expect(reader.tab.getByText('Check your new inbox for a verification link.')).toBeVisible();
+      const proof = await browser.newPage({ baseURL });
+      await openProof(proof, nextAddress, 'Confirm your new LinguaRead email address', 'verify-email');
+      expect((await status(reader.tab)).email).toBe(address);
+      await submit(proof, 'Confirm email change');
+      await expect(proof.getByRole('status')).toContainText('updated');
+      expect((await reader.tab.request.get(reader.word, { headers })).status()).toBe(401);
+      expect(await mail(address, 'LinguaRead email address changed')).toContain('changed');
+      const changed = await login(proof, nextAddress, credential);
+      expect((await (await proof.request.get(reader.word, { headers: changed })).json()).translation).toBe(definition);
+      expect((await status(page)).sessionContext).toBe(op['X-LinguaRead-Context']);
+      await proof.close();
+    }
     await reader.tab.context().close();
   }
 });

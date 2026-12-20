@@ -50,16 +50,19 @@ public sealed class TagKeyUpgradeTests
     }
 
     [PostgresStudyFact]
-    public async Task LegacyUpgrade_UsesSameWhitespaceRulesAsPreviouslyStampedDatabase()
+    public async Task LegacyUpgrade_UsesSameWhitespaceAndDottedIRulesAsPreviouslyStampedDatabase()
     {
         await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
         await using var db = target.Context();
         await db.Database.MigrateAsync("20261212095315_AddSrsCardRemoval");
         db.Users.Add(new User { Id = Guid.NewGuid(), UserName = "owner" });
         await db.SaveChangesAsync();
-        await db.Database.ExecuteSqlRawAsync("""INSERT INTO "Tags" ("Name") VALUES (E'\tParis\t')""");
+        await db.Database.ExecuteSqlRawAsync("""INSERT INTO "Tags" ("Name") VALUES (E'\tParis\t'), ('I'), (U&'\0130')""");
         await db.Database.MigrateAsync();
-        Assert.Equal("paris", (await db.Tags.AsNoTracking().SingleAsync()).NormalizedName);
+        var keys = await db.Tags.AsNoTracking().ToDictionaryAsync(x => x.Name, x => x.NormalizedName);
+        Assert.Equal("paris", keys["\tParis\t"]);
+        Assert.Equal("i", keys["I"]);
+        Assert.Equal("\u0130", keys["\u0130"]);
     }
 
     [PostgresStudyFact]

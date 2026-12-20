@@ -31,7 +31,7 @@ namespace LinguaReadApi.Data.Migrations
                 nullable: false,
                 defaultValue: new Guid("00000000-0000-0000-0000-000000000000"));
 
-            migrationBuilder.Sql("""
+            migrationBuilder.Sql($$"""
                 CREATE TEMP TABLE tag_owners (
                     old_id integer NOT NULL,
                     owner_id uuid NOT NULL,
@@ -41,7 +41,7 @@ namespace LinguaReadApi.Data.Migrations
                 ) ON COMMIT DROP;
 
                 INSERT INTO tag_owners (old_id, owner_id, normalized)
-                SELECT DISTINCT tag."TagId", book."UserId", lower(regexp_replace(tag."Name", '^[[:space:]]+|[[:space:]]+$', '', 'g'))
+                SELECT DISTINCT tag."TagId", book."UserId", {{TagKeyMigrationSql.NormalizedName}}
                 FROM "Tags" tag
                 JOIN "BookTags" link ON link."TagId" = tag."TagId"
                 JOIN "Books" book ON book."BookId" = link."BookId";
@@ -49,7 +49,7 @@ namespace LinguaReadApi.Data.Migrations
                 -- A linkless tag can belong to the unambiguous original
                 -- owner. Otherwise its ownership must be resolved by the host.
                 INSERT INTO tag_owners (old_id, owner_id, normalized)
-                SELECT tag."TagId", "Users"."Id", lower(regexp_replace(tag."Name", '^[[:space:]]+|[[:space:]]+$', '', 'g'))
+                SELECT tag."TagId", "Users"."Id", {{TagKeyMigrationSql.NormalizedName}}
                 FROM "Tags" tag CROSS JOIN "Users"
                 WHERE (SELECT count(*) FROM "Users") = 1
                   AND NOT EXISTS (SELECT 1 FROM tag_owners o WHERE o.old_id = tag."TagId");

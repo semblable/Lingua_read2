@@ -2,7 +2,7 @@
 
 ## First milestone
 
-**Implementation in progress.** See the [pilot guide](MULTI_USER_PILOT.md)
+**Phase 4 in progress.** See the [pilot guide](MULTI_USER_PILOT.md)
 for implemented behavior, test commands, and outstanding release checks.
 This document describes the target and the evidence required before rollout.
 
@@ -106,7 +106,7 @@ computer. Keep the selected profile visible during study. Use separate browser
 profiles or OS sessions for simultaneous use. A local profile password controls
 access through the app. A machine administrator can manage its database and files.
 
-## Starting point
+## Starting point (historical, before account modes)
 
 | Area | What the repository already provides | What needs work |
 | --- | --- | --- |
@@ -543,6 +543,19 @@ existing legacy offline smoke tests passing.
 
 ## Phase 4 — Verify and roll out
 
+The [20 December matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
+tracks current results. Staging passed all 12 jobs at `79d673b5`. The
+candidate adds an independent recovery job to both PR and staging builds.
+All three image jobs depend on it. Keep the existing fresh-install defaults
+and production invitations closed until the corresponding gates pass.
+
+The next evidence needed is a return on the next UTC date with the original
+study volumes, a second device on the intended workstation LAN, a real phone,
+and inbox receipt on a restricted publicly trusted HTTPS origin. Current
+Docker browser tests use private trust and Mailpit. The small staging host
+showed slow reviews during simultaneous imports. Recheck a sustained mix
+on the intended host before expanding beyond controlled evaluation.
+
 ### Automated evidence
 
 Use two peers with identical titles, term keys, tag names and event IDs but
@@ -563,7 +576,10 @@ The [Docker runner](../client/lingua-read-client/app-smoke/README.md) checks
 published ports and runs separate legacy, shared-local and online fixtures.
 The online browser uses the production TLS proxy, an isolated trust store
 and a STARTTLS mail sink. The [cutover rehearsal](../verification/README.md#previous-release-cutover)
-builds the prior release and checks an actual queued edit on the same origin.
+builds the prior release and checks an actual queued edit on the same origin
+through conversion and rollback. PostgreSQL tests interrupt the earlier
+account schema at the EF history write and the online claim rewrite at
+replacement insert. Each test checks the surviving state before two restarts.
 The server CI job checks the TRX totals to reject an empty run or skipped
 PostgreSQL tests even when the test command exits successfully.
 Keep fixtures and retained traces synthetic. Record run IDs, counts, skips,
@@ -741,8 +757,8 @@ ownership boundaries or release gates above:
   validation, real external SMTP delivery and wall-clock next-day study remain
   open for `online`; target workstation LAN-denial verification remains open for
   `shared-local`; production environment/workflow records and physical phone
-  verification in `DEPLOYMENT_EVIDENCE.md` remain pending; and CI execution of
-  `verification/cutover.py` and `verification/restore.py` remains follow-up work.
+  verification in `DEPLOYMENT_EVIDENCE.md` remain pending. The recovery CI
+  work identified at this review is included in Phase 4 above.
 
 ## Review follow-up after 77d0e36b
 

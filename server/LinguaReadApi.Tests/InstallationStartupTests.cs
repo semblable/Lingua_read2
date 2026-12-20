@@ -15,9 +15,9 @@ namespace LinguaReadApi.Tests;
 public sealed class InstallationStartupTests
 {
     private const string Baseline = "20261212095315_AddSrsCardRemoval";
-    private const string Current = "20261212202735_AddAccountModes";
+    private const string PreviousAccountSchema = "20261212202735_AddAccountModes";
     private const string Target = "synthetic-database-target";
-    private static readonly string[] History = [Baseline, Current];
+    private static readonly string[] History = [Baseline, PreviousAccountSchema];
     private static readonly Guid Installation = Guid.NewGuid();
 
     [Fact]
@@ -244,13 +244,37 @@ public sealed class InstallationStartupTests
 
         public async Task StartAsync(IConfiguration configuration, AccountRuntime runtime)
         {
-            await using var provider = new ServiceCollection()
-                .AddSingleton(configuration)
-                .AddDbContext<AppDbContext>(options => options.UseNpgsql(_connection, npgsql => npgsql.EnableRetryOnFailure()))
-                .BuildServiceProvider();
+            await using var provider = CreateProvider(configuration);
             await using var scope = provider.CreateAsyncScope();
             await InstallationStartup.StartAsync(scope.ServiceProvider, configuration, runtime, _hostDirectory);
         }
+
+        public async Task InitializePreviousAccountSchemaAsync(string mode)
+        {
+            var configuration = Configuration("initialize", mode);
+            await using var provider = CreateProvider(configuration);
+            await using var scope = provider.CreateAsyncScope();
+            await InstallationStartup.WithLockAsync(scope.ServiceProvider, configuration, _hostDirectory,
+                async (db, _, path, target) =>
+                {
+                    await db.Database.MigrateAsync(PreviousAccountSchema);
+                    DbInitializer.Initialize(scope.ServiceProvider, seedOwner: false);
+                    var installationId = Guid.NewGuid();
+                    await db.Database.ExecuteSqlAsync($"""
+                        INSERT INTO "AccountInstallations" ("Slot", "Id", "Mode", "Generation", "Ready",
+                            "BootstrapClosed", "LearnerAccessEnabled", "RedemptionEnabled", "IssuanceEnabled")
+                        VALUES (1, {installationId}, {mode}, {Guid.NewGuid()}, true, false, false, false, false)
+                        """);
+                    var key = InstallationStartup.ResolveSigningKey(configuration, null, mode)!;
+                    InstallationStartup.WriteRecord(path, new InstallationRecord(installationId, target, mode, true,
+                        Convert.ToBase64String(key)));
+                }, CancellationToken.None);
+        }
+
+        private ServiceProvider CreateProvider(IConfiguration configuration) => new ServiceCollection()
+            .AddSingleton(configuration)
+            .AddDbContext<AppDbContext>(options => options.UseNpgsql(_connection, npgsql => npgsql.EnableRetryOnFailure()))
+            .BuildServiceProvider();
 
         public async ValueTask DisposeAsync()
         {

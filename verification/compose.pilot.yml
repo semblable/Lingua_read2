@@ -1,0 +1,25 @@
+# Opt-in, fresh installation only. Apply after the base and production
+# overlays with an independent project name, env file and TLS directory.
+services:
+  api:
+    environment:
+      Auth__AccountMode: online
+      Auth__PublicOrigin: ${PILOT_ORIGIN:?Set the restricted HTTPS origin}
+      ExternalWrites__Disabled: "true"
+      Mail__OnlyRecipient: ${PILOT_INBOX:?Set the single controlled test inbox}
+      Mail__Host: smtp.resend.com
+      Mail__Port: "587"
+      Mail__StartTls: "true"
+      Mail__From: ${PILOT_FROM:?Set an address on the verified sender domain}
+      Mail__Username: resend
+      Mail__Password: ""
+      Mail__PasswordFile: /run/secrets/pilot_smtp
+    secrets: [pilot_smtp]
+  nginx:
+    ports: !override
+      - "127.0.0.1:${PILOT_PORT:-18443}:8443"
+    volumes:
+      - ${PILOT_TLS_DIR:?Set the absolute pilot certificate directory}:/etc/nginx/certs:ro
+secrets:
+  pilot_smtp:
+    file: ${PILOT_SMTP_FILE:?Set the absolute path of a sending-only key}

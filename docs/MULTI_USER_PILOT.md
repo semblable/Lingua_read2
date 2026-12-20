@@ -7,6 +7,12 @@ profile for testing. Keep production invitations closed.
 
 ## Release evidence and remaining work
 
+The [20 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
+supersedes earlier checklists. [Staging 50554981512](https://github.com/semblable/Lingua_read2/actions/runs/50554981512)
+passed at `79d673b5`. PR and staging builds now also require the two
+recovery drills. Staging deploys the existing legacy site. A green run
+does not open either new mode for general use.
+
 [Staging run 49041812114](https://github.com/semblable/Lingua_read2/actions/runs/49041812114)
 passed for `7d4ea3ef` on `dev`, including PostgreSQL 18.7, both Chromium shards,
 legacy persistence and shared-local isolation in Docker, and Deploy / staging.
@@ -37,9 +43,9 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
 3. Before an online release, provision a restricted hostname with trusted HTTPS
    and a verified sender. Internal STARTTLS mail passed. Verify enrollment,
    reset and revocation with a controlled inbox and return the next day to
-   study. A bounded staging run measured two simultaneous TXT imports and
-   one review. Repeat with representative EPUBs and sustained activity,
-   set disk quotas and review latency and failure rates.
+   study. The short staging EPUB run found high review latency. Keep bulk
+   imports outside study sessions on that host. Set disk quotas and repeat
+   under sustained load on the intended host.
    Follow the [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)
    before changing defaults, opening invitations or enabling learner access.
 
@@ -115,9 +121,9 @@ Use a fresh, isolated HTTPS site. Set `LINGUAREAD_ACCOUNT_MODE=online`,
 `LINGUAREAD_PUBLIC_ORIGIN`. Disable legacy auth and supply
 `LINGUAREAD_MAIL_HOST`, `LINGUAREAD_MAIL_PORT`, `LINGUAREAD_MAIL_FROM`
 and any required `LINGUAREAD_MAIL_USERNAME` and `LINGUAREAD_MAIL_PASSWORD`.
-Compose uses STARTTLS. Use the base and production Compose files together
-with your certificates and an isolated project. Restrict ingress while
-testing. Switch the deployment intent to `start` after initialization.
+The transport requires STARTTLS. The production overlay publishes ports
+80 and 443 on all interfaces. For a restricted test use the additional
+overlay below. Switch the deployment intent to `start` after initialization.
 
 Run the host `status` and `bootstrap` commands. Open the private one-time
 link in a trusted browser within 30 minutes, enter the operator address and
@@ -128,6 +134,71 @@ Reissue failed invitations. Verify reset delivery, suspension and sign-out.
 A recovery mail request can require a retry after a service restart. To
 pause the pilot, disable all three controls. Use host recovery if the operator
 loses access to the verified mailbox.
+
+### Single-inbox external pilot
+
+Use a **new checkout, project, keys, volumes and private environment file**.
+Never add external mail to the staging refresh target or point this overlay
+at a copy of a personal library. The external-writes flag for integrations
+does not disable account mail. The overlay binds only nginx TLS to loopback
+and restricts the SMTP transport to one exact address. It blocks other
+recipients without redirecting their links. It is separate from CI.
+
+1. Verify a dedicated sender subdomain using the provider's [DNS records](https://resend.com/docs/dashboard/domains/introduction).
+   Keep the root website and inbound MX unchanged. Disable link and open
+   tracking. Create a sending-only key scoped to that subdomain. Store it
+   as a single line outside the checkout, readable by the API container
+   user only and the host administrator. Keep the key out of Git, logs,
+   command arguments and environment dumps. The [SMTP endpoint](https://resend.com/docs/send-with-smtp)
+   uses port 587 and username `resend`.
+2. Obtain a trusted certificate for a separate pilot hostname, for example
+   with DNS validation. Put `fullchain.pem` and `privkey.pem` in a dedicated
+   directory readable by nginx uid 101. Configure an SSH local forward from
+   127.0.0.1:18443 to 127.0.0.1:18443 on the pilot host. Resolve the pilot
+   hostname to 127.0.0.1 on that client only. Use its exact HTTPS origin
+   including the port, with normal certificate and hostname checks enabled.
+3. Start with private copies of the base settings and new credentials.
+   Set both image tags to the reviewed staging SHA tag, choose a narrow
+   proxy network and size PostgreSQL and the API for the host. Clear legacy
+   auth settings, provider keys, report destinations and all backup/refresh
+   options. Do not copy the deployment environment. Example placeholders follow.
+
+```dotenv
+LINGUAREAD_ACCOUNT_MODE=online
+LINGUAREAD_DEPLOYMENT_INTENT=initialize
+PILOT_ORIGIN=https://pilot.example.org:18443
+PILOT_FROM=accounts@mail.example.org
+PILOT_INBOX=controlled@example.org
+PILOT_TLS_DIR=/private/pilot/tls
+PILOT_SMTP_FILE=/private/pilot/sending-key
+```
+
+```bash
+dc=(docker compose --env-file /private/pilot/app.env -p linguaread-mail-pilot
+    -f docker-compose.yml -f docker-compose.prod.yml -f verification/compose.pilot.yml)
+"${dc[@]}" config --quiet
+"${dc[@]}" up -d --no-build db api nginx
+"${dc[@]}" ps
+```
+
+Use this same command prefix for host operations. With the intent set
+to `start`, recreate the API and nginx and recheck readiness. Verify
+operator enrollment, forgot-password, confirmation and host recovery by
+opening the actual messages in the controlled inbox. In a separate fresh
+fixture enroll a synthetic operator with an internal sink first, then switch
+to the single-inbox transport to invite the controlled address as a learner.
+One address cannot hold both roles. Test an email change from a synthetic
+address to the controlled address in a separate fixture. Mail to the old
+address will be blocked by design. Record delivery time and result only.
+SMTP acceptance and a provider dashboard entry alone do not prove receipt.
+
+Stop the pilot on any delivery to the wrong address, unexpected outbound
+traffic or account leakage. Pause issuance, redemption and learner access,
+stop ingress, revoke grants and sessions with `host revoke-all`, then revoke
+the test key. Remove disposable data after recording sanitized outcomes.
+Before moving domains, verify the new sender, provision TLS and change the
+origin together. Revoke old grants and reissue links on the new origin.
+Keep the old domain under operator control until links can no longer be used.
 
 ## Upgrading an existing pilot
 

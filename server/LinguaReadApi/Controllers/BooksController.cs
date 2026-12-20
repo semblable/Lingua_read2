@@ -866,6 +866,15 @@ namespace LinguaReadApi.Controllers
                 if (!commitStarted) CleanupBookAssets(userId, book.BookId);
                 return BadRequest("Book content could not be processed within the allowed time.");
             }
+            catch (IOException ex) when (epubBook != null && !commitStarted && IsDiskFull(ex))
+            {
+                _logger.LogWarning(ex, "Insufficient disk space while saving EPUB assets for book {BookId}", book.BookId);
+                CleanupBookAssets(userId, book.BookId);
+                return StatusCode(StatusCodes.Status507InsufficientStorage, new
+                {
+                    message = "There is not enough space to save this EPUB's images. Free space on the server or contact the host, then try again."
+                });
+            }
             catch (Exception ex)
             {
                  _logger.LogError(ex, "Error splitting or saving text parts during upload");
@@ -874,6 +883,11 @@ namespace LinguaReadApi.Controllers
             }
 
         }
+
+        private static bool IsDiskFull(IOException error) => error.HResult is
+            28 or                           // ENOSPC, reported as a native errno on Unix
+            unchecked((int)0x80070070) or   // HRESULT_FROM_WIN32(ERROR_DISK_FULL)
+            unchecked((int)0x80070027);     // HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)
 
         internal static bool IsWithinImportLimits(IFormFile file, string extension) =>
             IsWithinImportLimitsAsync(file, extension, CancellationToken.None).GetAwaiter().GetResult();

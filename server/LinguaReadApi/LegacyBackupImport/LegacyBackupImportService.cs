@@ -5,13 +5,17 @@ using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace LinguaReadApi.LegacyBackupImport;
 
 public sealed class LegacyBackupImportService : IDisposable
 {
+    internal const long MultipartFramingOverheadBytes = 1024L * 1024L;
+    private const int MaxMultipartSections = 16;
     private sealed record PendingPreview(
         Guid PreviewId,
         Guid UserId,
@@ -49,6 +53,7 @@ public sealed class LegacyBackupImportService : IDisposable
     private readonly IConfiguration _configuration;
     private readonly LegacyBackupImportOptions _options;
     private readonly TimeProvider _clock;
+    private readonly IHostEnvironment _environment;
     private readonly ILogger<LegacyBackupImportService> _logger;
 
     private readonly SemaphoreSlim _stageGate = new(1, 1);
@@ -65,19 +70,27 @@ public sealed class LegacyBackupImportService : IDisposable
         IConfiguration configuration,
         IOptions<LegacyBackupImportOptions> options,
         TimeProvider clock,
+        IHostEnvironment environment,
         ILogger<LegacyBackupImportService> logger)
     {
         _scopeFactory = scopeFactory;
         _configuration = configuration;
         _options = options.Value;
         _clock = clock;
+        _environment = environment;
         _logger = logger;
     }
 
     internal ChannelReader<Guid> JobQueueReader => _jobQueue.Reader;
+    internal SemaphoreSlim StageGate => _stageGate;
 
-    public async Task<LegacyBackupPreviewResponse> PreviewAsync(
-        Guid userId, Stream archiveStream, long? reportedLength, CancellationToken ct)
+    public async Task<LegacyBackupPreviewResponse> PreviewMultipartAsync(
+        Guid userId,
+        string multipartBoundary,
+        Stream requestBody,
+        long? contentLength,
+        Func<bool>? admitThrottle,
+        CancellationToken ct)
     {
         PruneExpiredPreviews();
         if (HasActiveJobForUser(userId))
@@ -86,15 +99,17 @@ public sealed class LegacyBackupImportService : IDisposable
                 "An import is already running for your account. Wait for it to finish.");
         }
 
-        if (reportedLength is > 0 && reportedLength > _options.MaxUploadBytes)
+        var maxUploadBytes = _options.MaxUploadBytes;
+        var maxRequestBodyBytes = maxUploadBytes + MultipartFramingOverheadBytes;
+        if (contentLength is > 0 && contentLength > maxRequestBodyBytes)
         {
             throw new LegacyBackupImportException(413, "backup_too_large",
-                $"Backup file exceeds the {_options.MaxUploadBytes / (1024 * 1024)} MiB upload limit.");
+                $"Backup file exceeds the {Math.Max(1, maxUploadBytes / (1024 * 1024))} MiB upload limit.");
         }
 
-        // Acquire the global staging gate and check account emptiness BEFORE spooling
-        // up to 29 MiB to temporary disk so concurrent or ineligible calls cannot fill /tmp.
-        if (!await _stageGate.WaitAsync(TimeSpan.FromSeconds(5), ct))
+        // Acquire the global staging gate non-blocking BEFORE charging throttle or reading any
+        // multipart bytes, so retries after another user's 429 import_busy never burn throttle budget.
+        if (!await _stageGate.WaitAsync(0, ct))
         {
             throw new LegacyBackupImportException(429, "import_busy",
                 "Another backup preview or import is currently running. Please retry in a moment.");
@@ -103,17 +118,34 @@ public sealed class LegacyBackupImportService : IDisposable
         string? tempFile = null;
         try
         {
+            if (HasActiveJobForUser(userId))
+            {
+                throw new LegacyBackupImportException(409, "import_in_progress",
+                    "An import is already running for your account. Wait for it to finish.");
+            }
+
             using var scope = _scopeFactory.CreateScope();
             var live = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var runtime = scope.ServiceProvider.GetRequiredService<AccountRuntime>();
+
+            await VerifyAccountEligibleAsync(live, runtime, userId, lockForCommit: false, ct);
+
             if (!await LegacyAccountRemapper.IsTargetAccountEmptyAsync(live, userId, ct))
             {
                 throw new LegacyBackupImportException(409, "account_not_empty",
                     "This account already contains study data. Legacy backup import is only available for an empty account.");
             }
 
+            if (admitThrottle != null && !admitThrottle())
+            {
+                throw new LegacyBackupImportException(429, "rate_limited",
+                    "Too many backup import attempts. Wait a few minutes and try again.");
+            }
+
             var previewId = Guid.NewGuid();
             tempFile = Path.Combine(EnsureTempRoot(), $"preview-{previewId:N}.backup");
-            var sha256 = await SaveAndHashAsync(archiveStream, tempFile, _options.MaxUploadBytes, ct);
+            var sha256 = await ReadMultipartBackupFileAsync(
+                multipartBoundary, requestBody, tempFile, maxUploadBytes, maxRequestBodyBytes, ct);
 
             var liveConn = live.Database.GetConnectionString()
                 ?? throw new LegacyBackupImportException(500, "missing_connection", "Database connection is not configured.");
@@ -140,19 +172,28 @@ public sealed class LegacyBackupImportService : IDisposable
         }
     }
 
-    public LegacyBackupJobResponse EnqueueCommit(Guid userId, Guid previewId, string sha256)
+    public async Task<LegacyBackupJobResponse> EnqueueCommitAsync(
+        Guid userId, Guid previewId, string sha256, CancellationToken ct)
     {
-        PruneExpiredPreviews();
-        if (HasActiveJobForUser(userId))
+        using (var scope = _scopeFactory.CreateScope())
         {
-            throw new LegacyBackupImportException(409, "import_in_progress",
-                "An import is already running for your account.");
+            var live = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var runtime = scope.ServiceProvider.GetRequiredService<AccountRuntime>();
+            await VerifyAccountEligibleAsync(live, runtime, userId, lockForCommit: false, ct);
         }
 
-        PendingPreview? pending;
+        PruneExpiredPreviews();
+
+        JobEntry entry;
         lock (_previewLock)
         {
-            if (!_previewsByUser.TryGetValue(userId, out pending) ||
+            if (HasActiveJobForUser(userId))
+            {
+                throw new LegacyBackupImportException(409, "import_in_progress",
+                    "An import is already running for your account.");
+            }
+
+            if (!_previewsByUser.TryGetValue(userId, out var pending) ||
                 pending.PreviewId != previewId ||
                 !string.Equals(pending.Sha256, sha256?.Trim(), StringComparison.OrdinalIgnoreCase) ||
                 pending.ExpiresAt <= _clock.GetUtcNow() ||
@@ -163,13 +204,21 @@ public sealed class LegacyBackupImportService : IDisposable
                     "This backup preview has expired or no longer matches. Upload and preview the backup again.");
             }
             _previewsByUser.Remove(userId);
+
+            var jobId = Guid.NewGuid();
+            entry = new JobEntry(jobId, userId, pending.TempFilePath, _clock.GetUtcNow());
+            _jobs[jobId] = entry;
         }
 
-        var jobId = Guid.NewGuid();
-        var entry = new JobEntry(jobId, userId, pending.TempFilePath, _clock.GetUtcNow());
-        _jobs[jobId] = entry;
-        _jobQueue.Writer.TryWrite(jobId);
+        _jobQueue.Writer.TryWrite(entry.Snapshot.JobId);
         return entry.Snapshot;
+    }
+
+    internal Guid SeedPreviewForTesting(Guid userId, string tempFilePath, string sha256, DateTimeOffset expiresAt)
+    {
+        var previewId = Guid.NewGuid();
+        StorePreview(new PendingPreview(previewId, userId, sha256, tempFilePath, true, expiresAt));
+        return previewId;
     }
 
     public LegacyBackupJobResponse? GetJob(Guid userId, Guid jobId)
@@ -193,7 +242,7 @@ public sealed class LegacyBackupImportService : IDisposable
             var wordLinkingChannel = scope.ServiceProvider.GetRequiredService<WordLinkingChannel>();
             var statsRecompute = scope.ServiceProvider.GetRequiredService<StatsRecomputeService>();
 
-            await VerifyAccountEligibleAsync(live, runtime, job.UserId, ct);
+            await VerifyAccountEligibleAsync(live, runtime, job.UserId, lockForCommit: false, ct);
 
             var liveConn = live.Database.GetConnectionString()
                 ?? throw new LegacyBackupImportException(500, "missing_connection", "Database connection is not configured.");
@@ -212,7 +261,8 @@ public sealed class LegacyBackupImportService : IDisposable
                 _clock,
                 _logger,
                 ct,
-                verifyEligibilityInTx: (txDb, token) => VerifyAccountEligibleAsync(txDb, runtime, job.UserId, token));
+                verifyEligibilityInTx: (txDb, lockForCommit, token) =>
+                    VerifyAccountEligibleAsync(txDb, runtime, job.UserId, lockForCommit, token));
 
             job.Publish("completed", "Import completed", _clock.GetUtcNow(), summary: summary);
         }
@@ -240,9 +290,31 @@ public sealed class LegacyBackupImportService : IDisposable
         }
     }
 
-    private static async Task VerifyAccountEligibleAsync(
-        AppDbContext db, AccountRuntime runtime, Guid userId, CancellationToken ct)
+    internal static async Task VerifyAccountEligibleAsync(
+        AppDbContext db, AccountRuntime runtime, Guid userId, bool lockForCommit, CancellationToken ct)
     {
+        if (lockForCommit && db.Database.IsNpgsql() && db.Database.CurrentTransaction != null)
+        {
+            var rows = await db.Database.SqlQuery<int>($"""
+                SELECT 1 AS "Value"
+                FROM "AccountAccess" a
+                JOIN "AccountInstallations" i ON i."Id" = {runtime.InstallationId}
+                WHERE a."UserId" = {userId}
+                  AND a."Enabled" = TRUE
+                  AND a."Mode" = {runtime.Mode}
+                  AND i."Ready" = TRUE
+                  AND i."Mode" = {runtime.Mode}
+                  AND (a."Role" <> {AccountAccess.Learner} OR i."LearnerAccessEnabled" = TRUE)
+                FOR SHARE OF a, i
+                """).ToListAsync(ct);
+            if (rows.Count == 0)
+            {
+                throw new LegacyBackupImportException(403, "account_ineligible",
+                    "Account access is currently paused or disabled.");
+            }
+            return;
+        }
+
         var eligible = await db.AccountAccess.AsNoTracking().AnyAsync(a =>
             a.UserId == userId && a.Enabled && a.Mode == runtime.Mode &&
             db.AccountInstallations.Any(i =>
@@ -253,6 +325,120 @@ public sealed class LegacyBackupImportService : IDisposable
             throw new LegacyBackupImportException(403, "account_ineligible",
                 "Account access is currently paused or disabled.");
         }
+    }
+
+    internal async Task SweepOrphanedResourcesAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var live = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (live.Database.IsNpgsql() && live.Database.GetConnectionString() is { Length: > 0 } liveConn)
+            {
+                await LegacyBackupStager.SweepOrphanedStageResourcesAsync(liveConn, _logger, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Best-effort startup sweep of orphaned legacy import DB resources failed.");
+        }
+
+        if (_environment.IsEnvironment("Testing"))
+            return;
+
+        try
+        {
+            var tempBase = Path.GetTempPath();
+            var currentRoot = _tempRoot;
+            var cutoffUtc = _clock.GetUtcNow().UtcDateTime.AddMinutes(-30);
+
+            foreach (var dir in Directory.EnumerateDirectories(tempBase, "linguaread-legacy-import-*"))
+            {
+                if (currentRoot != null && string.Equals(Path.GetFullPath(dir), Path.GetFullPath(currentRoot), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try
+                {
+                    if (Directory.GetLastWriteTimeUtc(dir) < cutoffUtc)
+                        Directory.Delete(dir, recursive: true);
+                }
+                catch { }
+            }
+
+            foreach (var file in Directory.EnumerateFiles(tempBase, "linguaread-toc-*.list"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoffUtc)
+                        File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Best-effort startup sweep of stale legacy import temp files failed.");
+        }
+    }
+
+    private static async Task<string> ReadMultipartBackupFileAsync(
+        string boundary,
+        Stream requestBody,
+        string destination,
+        long maxUploadBytes,
+        long maxRequestBodyBytes,
+        CancellationToken ct)
+    {
+        var reader = new MultipartReader(boundary, requestBody)
+        {
+            HeadersCountLimit = 16,
+            HeadersLengthLimit = 16 * 1024,
+            BodyLengthLimit = maxRequestBodyBytes
+        };
+
+        var sectionsRead = 0;
+        try
+        {
+            while (await reader.ReadNextSectionAsync(ct) is { } section)
+            {
+                if (++sectionsRead > MaxMultipartSections)
+                {
+                    throw new LegacyBackupImportException(400, "invalid_request",
+                        "Too many form fields in the backup upload.");
+                }
+
+                if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var contentDisposition))
+                    continue;
+                if (!contentDisposition.IsFileDisposition() && !contentDisposition.IsFormDisposition())
+                    continue;
+
+                var fieldName = HeaderUtilities.RemoveQuotes(contentDisposition.Name).Value;
+                if (!string.Equals(fieldName, "backupFile", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                return await SaveAndHashAsync(section.Body, destination, maxUploadBytes, ct);
+            }
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            throw new LegacyBackupImportException(413, "backup_too_large",
+                $"Backup file exceeds the {Math.Max(1, maxUploadBytes / (1024 * 1024))} MiB upload limit.");
+        }
+        catch (InvalidDataException ex)
+        {
+            if (ex.Message.Contains("length limit", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new LegacyBackupImportException(413, "backup_too_large",
+                    $"Backup file exceeds the {Math.Max(1, maxUploadBytes / (1024 * 1024))} MiB upload limit.");
+            }
+            throw new LegacyBackupImportException(400, "invalid_request",
+                "Could not read the uploaded multipart backup form.");
+        }
+
+        throw new LegacyBackupImportException(400, "empty_file", "Choose a .backup file to preview.");
     }
 
     private string EnsureTempRoot()
@@ -284,6 +470,11 @@ public sealed class LegacyBackupImportService : IDisposable
         string? replacedFile = null;
         lock (_previewLock)
         {
+            if (HasActiveJobForUser(preview.UserId))
+            {
+                throw new LegacyBackupImportException(409, "import_in_progress",
+                    "An import is already running for your account. Wait for it to finish.");
+            }
             if (_previewsByUser.TryGetValue(preview.UserId, out var existing))
                 replacedFile = existing.TempFilePath;
             _previewsByUser[preview.UserId] = preview;
@@ -292,7 +483,7 @@ public sealed class LegacyBackupImportService : IDisposable
             TryDeleteFile(replacedFile);
     }
 
-    private void PruneExpiredPreviews()
+    internal void PruneExpiredPreviews()
     {
         var now = _clock.GetUtcNow();
         var expiredFiles = new List<string>();
@@ -310,7 +501,7 @@ public sealed class LegacyBackupImportService : IDisposable
         foreach (var file in expiredFiles) TryDeleteFile(file);
     }
 
-    private void PruneOldJobs()
+    internal void PruneOldJobs()
     {
         var cutoff = _clock.GetUtcNow().AddHours(-1);
         foreach (var (id, job) in _jobs)
@@ -347,7 +538,7 @@ public sealed class LegacyBackupImportService : IDisposable
             if (total > maxBytes)
             {
                 throw new LegacyBackupImportException(413, "backup_too_large",
-                    $"Backup file exceeds the {maxBytes / (1024 * 1024)} MiB upload limit.");
+                    $"Backup file exceeds the {Math.Max(1, maxBytes / (1024 * 1024))} MiB upload limit.");
             }
             hasher.AppendData(buffer, 0, read);
             await output.WriteAsync(buffer.AsMemory(0, read), ct);
@@ -386,20 +577,48 @@ public sealed class LegacyBackupImportWorker(
         if (!options.Value.Enabled || !runtime.IsNewMode)
             return;
 
-        await foreach (var jobId in service.JobQueueReader.ReadAllAsync(stoppingToken))
+        await service.SweepOrphanedResourcesAsync(stoppingToken);
+
+        using var pruneCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var pruneTask = Task.Run(async () =>
         {
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
             try
             {
-                await service.ProcessJobAsync(jobId, stoppingToken);
+                while (await timer.WaitForNextTickAsync(pruneCts.Token))
+                {
+                    service.PruneExpiredPreviews();
+                    service.PruneOldJobs();
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
-                break;
+                // Shutdown.
             }
-            catch (Exception ex)
+        }, CancellationToken.None);
+
+        try
+        {
+            await foreach (var jobId in service.JobQueueReader.ReadAllAsync(stoppingToken))
             {
-                logger.LogError(ex, "LegacyBackupImportWorker failed unexpectedly on job {JobId}.", jobId);
+                try
+                {
+                    await service.ProcessJobAsync(jobId, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "LegacyBackupImportWorker failed unexpectedly on job {JobId}.", jobId);
+                }
             }
+        }
+        finally
+        {
+            await pruneCts.CancelAsync();
+            try { await pruneTask; } catch { }
         }
     }
 }

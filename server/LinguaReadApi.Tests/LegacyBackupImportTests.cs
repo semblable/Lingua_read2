@@ -54,6 +54,368 @@ public sealed class LegacyBackupImportTests
         var (badCleaned, badDropped) = LegacyAccountRemapper.StripImageBlocks("not valid json");
         Assert.Equal(0, badDropped);
         Assert.Null(badCleaned);
+
+        var (nullCleaned, nullDropped) = LegacyAccountRemapper.StripImageBlocks("[null]");
+        Assert.Equal(0, nullDropped);
+        Assert.Null(nullCleaned);
+    }
+
+    [Fact]
+    public void RemapSentenceCoverage_MergesCollision_HydratesLegacyCreditedIndices_AndSanitizesUnmappedLanguage()
+    {
+        var sameLangId = 7;
+        var audioRev = LessonStudyActivity.Revision("hola mundo", sameLangId, "audio_lessons/a.mp3");
+        var plainRev = LessonStudyActivity.Revision("hola mundo", sameLangId, null);
+        var historicalMappedRev = LessonStudyActivity.Revision("old draft", 99, null);
+        var historicalUnmappedRev = LessonStudyActivity.Revision("orphan draft", 123, null);
+
+        // Build raw JSON where:
+        // 1. plainRev and audioRev will collide onto plainRev once audio is stripped (same LanguageId!)
+        // 2. plainRev has NO stored "CreditedIndices" property (legacy pre-CreditedIndices row)
+        // 3. historicalMappedRev references unused-but-mappable source language 99 -> 44
+        // 4. historicalUnmappedRev references truly unmapped source language 123 -> 0
+        var rawJson = $$"""
+            {
+              "{{plainRev}}": {
+                "SourceRevision": "{{plainRev}}",
+                "Ranges": [{"Start": 0, "End": 5}],
+                "LegacyIndices": [0],
+                "Source": {"LanguageId": {{sameLangId}}, "SegmentationProfile": null},
+                "CreditedWordCount": 3
+              },
+              "{{audioRev}}": {
+                "SourceRevision": "{{audioRev}}",
+                "Ranges": [{"Start": 4, "End": 10}, {"Start": 15, "End": 20}],
+                "LegacyIndices": [1],
+                "CreditedIndices": [1, 2],
+                "Source": {"LanguageId": {{sameLangId}}, "SegmentationProfile": "v1"},
+                "CreditedWordCount": 4
+              },
+              "{{historicalMappedRev}}": {
+                "SourceRevision": "{{historicalMappedRev}}",
+                "Ranges": [{"Start": 0, "End": 4}],
+                "LegacyIndices": [],
+                "CreditedIndices": [0],
+                "Source": {"LanguageId": 99, "SegmentationProfile": null},
+                "CreditedWordCount": 2
+              },
+              "{{historicalUnmappedRev}}": {
+                "SourceRevision": "{{historicalUnmappedRev}}",
+                "Ranges": [{"Start": 0, "End": 4}],
+                "LegacyIndices": [],
+                "CreditedIndices": [0],
+                "Source": {"LanguageId": 123, "SegmentationProfile": null},
+                "CreditedWordCount": 5
+              }
+            }
+            """;
+
+        var textRevisionRemap = new Dictionary<int, (string OldRevision, string NewRevision)>
+        {
+            [5] = (audioRev, plainRev)
+        };
+        var allSourceLangMap = new Dictionary<int, int>
+        {
+            [sameLangId] = sameLangId,
+            [99] = 44
+        };
+
+        var result = LegacyAccountRemapper.RemapSentenceCoverage(
+            rawJson,
+            creditedSegmentIndicesJson: "[0, 5]",
+            oldTextId: 5,
+            textRevisionRemap,
+            allSourceLangMap);
+
+        var parsed = SentenceSourceCoverage.ReadVersions(result);
+        Assert.Equal(3, parsed.Count);
+
+        // Collision merged: overlapping [0,5] and [4,10] coalesced to [0,10], plus [15,20];
+        // LegacyIndices unioned; CreditedIndices hydrated from [0,5] AND unioned with [1,2];
+        // CreditedWordCount summed (3 + 4 = 7); latest active Source ("v1") preserved.
+        Assert.True(parsed.TryGetValue(plainRev, out var merged));
+        Assert.Equal(plainRev, merged!.SourceRevision);
+        Assert.Equal(
+            [new SentenceSourceRange(0, 10), new SentenceSourceRange(15, 20)],
+            merged.Ranges);
+        Assert.Equal(new HashSet<int> { 0, 1 }, merged.LegacyIndices);
+        Assert.Equal(new HashSet<int> { 0, 1, 2, 5 }, merged.CreditedIndices);
+        Assert.True(merged.HasStoredCreditedIndices);
+        Assert.Equal(7, merged.CreditedWordCount);
+        Assert.Equal(sameLangId, merged.Source?.LanguageId);
+        Assert.Equal("v1", merged.Source?.SegmentationProfile);
+
+        // Unused-but-mappable source language 99 was remapped to 44.
+        Assert.Equal(44, parsed[historicalMappedRev].Source?.LanguageId);
+
+        // Unmapped historical source language 123 was sanitized to 0 so it never collides with live presets.
+        Assert.Equal(0, parsed[historicalUnmappedRev].Source?.LanguageId);
+    }
+
+    [Fact]
+    public async Task LegacyMode_WithFeatureEnabled_Returns404AndOmitsCapability()
+    {
+        using var fixture = new LegacyLocalModeFixture(enabled: true);
+        using var client = fixture.Client();
+
+        var statusRes = await client.GetAsync("/api/auth/status");
+        statusRes.EnsureSuccessStatusCode();
+        var statusJson = await statusRes.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("legacy-backup-import", statusJson, StringComparison.OrdinalIgnoreCase);
+
+        using var previewForm = new MultipartFormDataContent();
+        previewForm.Add(new ByteArrayContent("PGDMP"u8.ToArray()), "backupFile", "old.backup");
+        var previewRes = await client.PostAsync("/api/legacy-backup-import/preview", previewForm);
+        Assert.Equal(HttpStatusCode.NotFound, previewRes.StatusCode);
+
+        var commitRes = await client.PostAsJsonAsync(
+            "/api/legacy-backup-import/commit",
+            new LegacyBackupCommitRequest(Guid.NewGuid(), "ABC"));
+        Assert.Equal(HttpStatusCode.NotFound, commitRes.StatusCode);
+
+        var jobRes = await client.GetAsync($"/api/legacy-backup-import/jobs/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, jobRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task CrossUserIsolation_RejectsOtherUsersPreviewAndJob()
+    {
+        using var fixture = new InMemoryAccountFixture(enabled: true);
+        using var clientA = fixture.Client();
+        using var clientB = fixture.Client();
+
+        var sessionA = await fixture.CreateAndSelectProfileAsync(clientA, "User Alpha");
+        var sessionB = await fixture.CreateAndSelectProfileAsync(clientB, "User Beta");
+
+        var tempFile = Path.GetTempFileName();
+        try
+        {
+            var service = fixture.Services.GetRequiredService<LegacyBackupImportService>();
+            var previewId = service.SeedPreviewForTesting(
+                sessionA.UserId!.Value, tempFile, "AABBCC", DateTimeOffset.UtcNow.AddMinutes(10));
+
+            // User B cannot commit User A's previewId.
+            using var commitOtherReq = fixture.AuthedRequest(HttpMethod.Post, "/api/legacy-backup-import/commit", sessionB,
+                new LegacyBackupCommitRequest(previewId, "AABBCC"));
+            var commitOtherRes = await clientB.SendAsync(commitOtherReq);
+            Assert.Equal(HttpStatusCode.Conflict, commitOtherRes.StatusCode);
+
+            // Hold staging gate briefly so User A's job remains queued/inspectable.
+            await service.StageGate.WaitAsync();
+            try
+            {
+                using var commitOwnReq = fixture.AuthedRequest(HttpMethod.Post, "/api/legacy-backup-import/commit", sessionA,
+                    new LegacyBackupCommitRequest(previewId, "AABBCC"));
+                var commitOwnRes = await clientA.SendAsync(commitOwnReq);
+                Assert.Equal(HttpStatusCode.Accepted, commitOwnRes.StatusCode);
+                var job = (await commitOwnRes.Content.ReadFromJsonAsync<LegacyBackupJobResponse>())!;
+
+                // User B cannot read User A's job.
+                using var jobOtherReq = fixture.AuthedRequest(HttpMethod.Get, $"/api/legacy-backup-import/jobs/{job.JobId}", sessionB);
+                var jobOtherRes = await clientB.SendAsync(jobOtherReq);
+                Assert.Equal(HttpStatusCode.NotFound, jobOtherRes.StatusCode);
+
+                // User A can read their own job.
+                using var jobOwnReq = fixture.AuthedRequest(HttpMethod.Get, $"/api/legacy-backup-import/jobs/{job.JobId}", sessionA);
+                var jobOwnRes = await clientA.SendAsync(jobOwnReq);
+                Assert.Equal(HttpStatusCode.OK, jobOwnRes.StatusCode);
+            }
+            finally
+            {
+                service.StageGate.Release();
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task StreamingPreview_RejectsOversizedAndNonEmpty_HandlesTrailingSlash_AndBusyDoesNotBurnThrottle()
+    {
+        using var fixture = new InMemoryAccountFixture(enabled: true, maxUploadBytes: 64);
+        using var client = fixture.Client();
+        var session = await fixture.CreateAndSelectProfileAsync(client, "Stream Reader");
+        var service = fixture.Services.GetRequiredService<LegacyBackupImportService>();
+
+        // 1. Busy staging gate returns 429 import_busy and does NOT consume preview throttle budget.
+        await service.StageGate.WaitAsync();
+        try
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                using var busyForm = new MultipartFormDataContent();
+                busyForm.Add(new ByteArrayContent("PGDMP"u8.ToArray()), "backupFile", "tiny.backup");
+                using var busyReq = fixture.AuthedRequest(HttpMethod.Post, "/api/legacy-backup-import/preview", session);
+                busyReq.Content = busyForm;
+                var busyRes = await client.SendAsync(busyReq);
+                Assert.Equal(HttpStatusCode.TooManyRequests, busyRes.StatusCode);
+                var busyBody = await busyRes.Content.ReadAsStringAsync();
+                Assert.Contains("import_busy", busyBody);
+            }
+        }
+        finally
+        {
+            service.StageGate.Release();
+        }
+
+        // 2. After releasing the gate, preview throttle budget is still intact -> oversized file hits 413 backup_too_large (NOT 429 rate_limited).
+        using (var bigForm = new MultipartFormDataContent())
+        {
+            bigForm.Add(new ByteArrayContent(new byte[128]), "backupFile", "too_big.backup");
+            using var bigReq = fixture.AuthedRequest(HttpMethod.Post, "/api/legacy-backup-import/preview", session);
+            bigReq.Content = bigForm;
+            var bigRes = await client.SendAsync(bigReq);
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, bigRes.StatusCode);
+            Assert.Contains("backup_too_large", await bigRes.Content.ReadAsStringAsync());
+        }
+
+        // 3. Trailing slash /commit/ is routed to Commit and uses the commit throttle bucket (not preview).
+        for (var i = 0; i < 5; i++)
+        {
+            using var slashReq = fixture.AuthedRequest(HttpMethod.Post, "/api/legacy-backup-import/commit/", session,
+                new LegacyBackupCommitRequest(Guid.NewGuid(), "DEAD"));
+            var slashRes = await client.SendAsync(slashReq);
+            Assert.Equal(HttpStatusCode.Conflict, slashRes.StatusCode);
+        }
+        using (var sixthCommitReq = fixture.AuthedRequest(HttpMethod.Post, "/api/legacy-backup-import/commit/", session,
+            new LegacyBackupCommitRequest(Guid.NewGuid(), "DEAD")))
+        {
+            var sixthCommitRes = await client.SendAsync(sixthCommitReq);
+            Assert.Equal(HttpStatusCode.TooManyRequests, sixthCommitRes.StatusCode);
+            Assert.Contains("rate_limited", await sixthCommitRes.Content.ReadAsStringAsync());
+        }
+
+        // 4. Non-empty account is rejected with 409 account_not_empty before reading/staging.
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+            db.Books.Add(new Book { UserId = session.UserId!.Value, LanguageId = 1, Title = "Already Studying" });
+            await db.SaveChangesAsync();
+        }
+        using (var nonEmptyForm = new MultipartFormDataContent())
+        {
+            nonEmptyForm.Add(new ByteArrayContent("PGDMP"u8.ToArray()), "backupFile", "old.backup");
+            using var nonEmptyReq = fixture.AuthedRequest(HttpMethod.Post, "/api/legacy-backup-import/preview", session);
+            nonEmptyReq.Content = nonEmptyForm;
+            var nonEmptyRes = await client.SendAsync(nonEmptyReq);
+            Assert.Equal(HttpStatusCode.Conflict, nonEmptyRes.StatusCode);
+            Assert.Contains("account_not_empty", await nonEmptyRes.Content.ReadAsStringAsync());
+        }
+    }
+
+    [Fact]
+    public async Task OnlineMode_SuspendedLearnerOrPausedAccess_RejectedWith403OnPreviewCommitAndMidImport()
+    {
+        using var fixture = new InMemoryAccountFixture(enabled: true, mode: AccountMode.Online);
+        var service = fixture.Services.GetRequiredService<LegacyBackupImportService>();
+        var learnerId = Guid.NewGuid();
+        var tempFile = Path.GetTempFileName();
+
+        try
+        {
+            using (var scope = fixture.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                db.Users.Add(new User { Id = learnerId, UserName = "learner@example.com", NormalizedUserName = "LEARNER@EXAMPLE.COM" });
+                db.AccountAccess.Add(new AccountAccess
+                {
+                    UserId = learnerId,
+                    Mode = AccountMode.Online,
+                    Role = AccountAccess.Learner,
+                    Enabled = false,
+                    DisplayName = "Learner"
+                });
+                await db.SaveChangesAsync();
+            }
+
+            // Suspended learner rejected with 403 on PreviewMultipartAsync.
+            var suspendedPreviewEx = await Assert.ThrowsAsync<LegacyBackupImportException>(() =>
+                service.PreviewMultipartAsync(learnerId, "bound", Stream.Null, 0, null, CancellationToken.None));
+            Assert.Equal(403, suspendedPreviewEx.StatusCode);
+            Assert.Equal("account_ineligible", suspendedPreviewEx.Code);
+
+            // Suspended learner rejected with 403 on EnqueueCommitAsync.
+            var previewId = service.SeedPreviewForTesting(learnerId, tempFile, "ABC", DateTimeOffset.UtcNow.AddMinutes(10));
+            var suspendedCommitEx = await Assert.ThrowsAsync<LegacyBackupImportException>(() =>
+                service.EnqueueCommitAsync(learnerId, previewId, "ABC", CancellationToken.None));
+            Assert.Equal(403, suspendedCommitEx.StatusCode);
+            Assert.Equal("account_ineligible", suspendedCommitEx.Code);
+
+            // Re-enable learner, pause installation LearnerAccessEnabled -> still rejected with 403.
+            using (var scope = fixture.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                (await db.AccountAccess.SingleAsync(a => a.UserId == learnerId)).Enabled = true;
+                (await db.AccountInstallations.SingleAsync()).LearnerAccessEnabled = false;
+                await db.SaveChangesAsync();
+            }
+            var pausedEx = await Assert.ThrowsAsync<LegacyBackupImportException>(() =>
+                service.EnqueueCommitAsync(learnerId, previewId, "ABC", CancellationToken.None));
+            Assert.Equal(403, pausedEx.StatusCode);
+            Assert.Equal("account_ineligible", pausedEx.Code);
+
+            // Re-enable LearnerAccessEnabled, then simulate suspension occurring mid-transaction
+            // so the pre-commit verifyEligibilityInTx check catches it!
+            using (var scope = fixture.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                (await db.AccountInstallations.SingleAsync()).LearnerAccessEnabled = true;
+                db.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+                db.UserSettings.Add(ManualStudySettings.Create(learnerId, DateTimeOffset.UtcNow));
+                await db.SaveChangesAsync();
+            }
+
+            await using var stage = NewInMemoryContext("stage_suspend_" + Guid.NewGuid());
+            stage.Languages.Add(new Language { LanguageId = 1, Name = "Spanish", Code = "es" });
+            stage.Users.Add(new User { Id = LocalMode.OwnerId, UserName = "legacy", NormalizedUserName = "LEGACY" });
+            stage.Books.Add(new Book { BookId = 1, UserId = LocalMode.OwnerId, LanguageId = 1, Title = "Book", CreatedAt = DateTime.UtcNow });
+            await stage.SaveChangesAsync();
+
+            using (var scope = fixture.Services.CreateScope())
+            {
+                var live = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var runtime = scope.ServiceProvider.GetRequiredService<AccountRuntime>();
+                var channel = new WordLinkingChannel(runtime);
+                var stats = new StatsRecomputeService(
+                    new ServiceCollection().BuildServiceProvider(),
+                    NullLogger<StatsRecomputeService>.Instance,
+                    new MigrationSignal());
+
+                var verifyCalls = 0;
+                var midTxEx = await Assert.ThrowsAsync<LegacyBackupImportException>(() =>
+                    LegacyAccountRemapper.ImportAsync(
+                        live,
+                        stage,
+                        learnerId,
+                        new StagedFixupReport("20261213202634_UpgradeAccountKeysAndTags", 0, 0, 0, 0),
+                        channel,
+                        stats,
+                        TimeProvider.System,
+                        NullLogger.Instance,
+                        CancellationToken.None,
+                        verifyEligibilityInTx: async (txDb, lockForCommit, token) =>
+                        {
+                            verifyCalls++;
+                            if (lockForCommit)
+                            {
+                                var access = await txDb.AccountAccess.SingleAsync(a => a.UserId == learnerId, token);
+                                access.Enabled = false;
+                                await txDb.SaveChangesAsync(token);
+                            }
+                            await LegacyBackupImportService.VerifyAccountEligibleAsync(txDb, runtime, learnerId, lockForCommit, token);
+                        }));
+                Assert.Equal(403, midTxEx.StatusCode);
+                Assert.Equal("account_ineligible", midTxEx.Code);
+                Assert.Equal(2, verifyCalls);
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+        }
     }
 
     [Fact]
@@ -377,7 +739,7 @@ public sealed class LegacyBackupImportTests
                     VALUES (11, 'house', NOW()), (12, 'house, home', NOW());
 
                     INSERT INTO "TextWords" ("TextWordId", "TextId", "WordId", "CreatedAt")
-                    VALUES (1, 1, 10, NOW()), (2, 1, 11, NOW()), (3, 1, 12, NOW());
+                    VALUES (1, 1, 11, NOW()), (2, 1, 12, NOW());
                     """);
                 await HostBackup.CreateAsync(srcDb, config, dumpPath, CancellationToken.None);
             }
@@ -396,25 +758,30 @@ public sealed class LegacyBackupImportTests
             await dstDb.SaveChangesAsync();
 
             // 3. Stage, fix up, migrate, preview, and import.
-            await using var staged = await LegacyBackupStager.StageAndUpgradeAsync(targetConn, config, dumpPath, NullLogger.Instance, CancellationToken.None);
-            Assert.True(staged.Fixups.DuplicateTranslationsFixed >= 1);
-            Assert.Equal(1, staged.Fixups.CollidingTagsMerged);
-            Assert.Equal(1, staged.Fixups.BlankTagsRemoved);
+            await using (var staged = await LegacyBackupStager.StageAndUpgradeAsync(targetConn, config, dumpPath, NullLogger.Instance, CancellationToken.None))
+            {
+                Assert.True(staged.Fixups.DuplicateTranslationsFixed >= 1);
+                Assert.Equal(1, staged.Fixups.CollidingTagsMerged);
+                Assert.Equal(1, staged.Fixups.BlankTagsRemoved);
 
-            var channel = new WordLinkingChannel(new AccountRuntime { Mode = AccountMode.Online });
-            var statsService = new StatsRecomputeService(
-                new ServiceCollection().BuildServiceProvider(),
-                NullLogger<StatsRecomputeService>.Instance,
-                new MigrationSignal());
+                var channel = new WordLinkingChannel(new AccountRuntime { Mode = AccountMode.Online });
+                var statsService = new StatsRecomputeService(
+                    new ServiceCollection().BuildServiceProvider(),
+                    NullLogger<StatsRecomputeService>.Instance,
+                    new MigrationSignal());
 
-            var summary = await LegacyAccountRemapper.ImportAsync(
-                dstDb, staged.Db, learnerId, staged.Fixups, channel, statsService, TimeProvider.System, NullLogger.Instance, CancellationToken.None);
+                var summary = await LegacyAccountRemapper.ImportAsync(
+                    dstDb, staged.Db, learnerId, staged.Fixups, channel, statsService, TimeProvider.System, NullLogger.Instance, CancellationToken.None);
 
-            Assert.Equal(1, summary.Counts.Books);
-            Assert.Equal(1, summary.Counts.Texts);
-            Assert.Equal(1, summary.Counts.Tags);
-            Assert.Equal(1, summary.Counts.Words);
-            Assert.Equal(1, summary.Counts.WordTranslations);
+                Assert.Equal(1, summary.Counts.Books);
+                Assert.Equal(1, summary.Counts.Texts);
+                Assert.Equal(1, summary.Counts.Tags);
+                Assert.Equal(1, summary.Counts.Words);
+                Assert.Equal(1, summary.Counts.WordTranslations);
+            }
+
+            // Confirm zero leaked staging databases or ephemeral roles after DisposeAsync.
+            Assert.Equal(0, await CountLeakedStageResourcesAsync(adminConn));
 
             var word = await dstDb.Words.Include(w => w.Translation).SingleAsync(w => w.UserId == learnerId);
             Assert.Equal(5, word.LanguageId);
@@ -470,6 +837,97 @@ public sealed class LegacyBackupImportTests
                 LegacyBackupStager.StageAndUpgradeAsync(adminConn, config, dumpPath, NullLogger.Instance, CancellationToken.None));
             Assert.Equal(400, ex.StatusCode);
             Assert.Equal("unsafe_backup_contents", ex.Code);
+            Assert.Equal(0, await CountLeakedStageResourcesAsync(adminConn));
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await ExecuteAdminSqlAsync(adminConn, $"""DROP DATABASE IF EXISTS "{sourceDbName}" WITH (FORCE)""");
+            try { tempDir.Delete(recursive: true); } catch { }
+        }
+    }
+
+    [PostgresStudyFact]
+    public async Task StagedImport_SkipsAclEntries_RejectsUnsafeCheckConstraints_AndSweepsOrphans()
+    {
+        var adminConn = Environment.GetEnvironmentVariable("LINGUA_STUDY_TEST_POSTGRES")!;
+        if (new NpgsqlConnectionStringBuilder(adminConn).Database != "studycheck")
+            throw new InvalidOperationException("Use an isolated studycheck database.");
+
+        var sourceDbName = $"lingua_aclsrc_{Guid.NewGuid():N}";
+        var tempDir = Directory.CreateTempSubdirectory("lingua-legacy-acl-");
+        var aclDumpPath = Path.Combine(tempDir.FullName, "with_acl.backup");
+        var checkDumpPath = Path.Combine(tempDir.FullName, "with_check.backup");
+        var tamperedCheckDumpPath = Path.Combine(tempDir.FullName, "tampered_check.backup");
+
+        await ExecuteAdminSqlAsync(adminConn, $"""CREATE DATABASE "{sourceDbName}" WITH TEMPLATE template0""");
+
+        try
+        {
+            var sourceConn = new NpgsqlConnectionStringBuilder(adminConn) { Database = sourceDbName, Pooling = false }.ConnectionString;
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PGDUMP_PATH"] = Environment.GetEnvironmentVariable("LINGUA_TEST_PGDUMP"),
+                ["PGRESTORE_PATH"] = Environment.GetEnvironmentVariable("LINGUA_TEST_PGRESTORE")
+            }).Build();
+
+            // 1. Post-AddAccountModes single-owner backup with explicit GRANT (produces ACL TOC entry)
+            //    AND legitimate CK_Account* constraints -> must succeed cleanly!
+            await using (var srcDb = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(sourceConn).Options))
+            {
+                await srcDb.Database.MigrateAsync();
+                await srcDb.Database.ExecuteSqlRawAsync("""
+                    INSERT INTO "Users" ("Id", "UserName", "NormalizedUserName", "Email", "NormalizedEmail", "EmailConfirmed", "AccessFailedCount", "LockoutEnabled", "PhoneNumberConfirmed", "TwoFactorEnabled", "CreatedAt")
+                    VALUES ('a1a1a1a1-b2b2-c3c3-d4d4-e5e5e5e5e5e5', 'default@local', 'DEFAULT@LOCAL', 'default@local', 'DEFAULT@LOCAL', true, 0, false, false, false, NOW());
+                    INSERT INTO "AccountInstallations" ("Slot", "Id", "Mode", "Generation", "Ready", "BootstrapClosed", "IssuanceEnabled", "RedemptionEnabled", "LearnerAccessEnabled", "EmailNormalizationVersion")
+                    VALUES (1, '22222222-2222-2222-2222-222222222222', 'legacy-owner', '33333333-3333-3333-3333-333333333333', true, false, false, false, false, 1);
+                    GRANT SELECT ON TABLE public."Books" TO PUBLIC;
+                    """);
+                await HostBackup.CreateAsync(srcDb, config, aclDumpPath, CancellationToken.None);
+
+                await using (var staged = await LegacyBackupStager.StageAndUpgradeAsync(adminConn, config, aclDumpPath, NullLogger.Instance, CancellationToken.None))
+                {
+                    Assert.Equal("20261213202634_UpgradeAccountKeysAndTags", staged.Fixups.LatestSourceMigration);
+                }
+                Assert.Equal(0, await CountLeakedStageResourcesAsync(adminConn));
+
+                // 2. Adding an arbitrary CHECK constraint on "Words" must be rejected with 400 unsafe_backup_contents.
+                await srcDb.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE public."Words" ADD CONSTRAINT ck_sneaky CHECK ("Status" >= 0);
+                    """);
+                await HostBackup.CreateAsync(srcDb, config, checkDumpPath, CancellationToken.None);
+
+                var checkEx = await Assert.ThrowsAsync<LegacyBackupImportException>(() =>
+                    LegacyBackupStager.StageAndUpgradeAsync(adminConn, config, checkDumpPath, NullLogger.Instance, CancellationToken.None));
+                Assert.Equal(400, checkEx.StatusCode);
+                Assert.Equal("unsafe_backup_contents", checkEx.Code);
+                Assert.Equal(0, await CountLeakedStageResourcesAsync(adminConn));
+
+                // 3. Replacing an allowlisted CK_Account* constraint name with a function call must ALSO be rejected.
+                await srcDb.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE public."Words" DROP CONSTRAINT ck_sneaky;
+                    ALTER TABLE public."AccountInstallations" DROP CONSTRAINT "CK_AccountInstallations_Singleton";
+                    ALTER TABLE public."AccountInstallations" ADD CONSTRAINT "CK_AccountInstallations_Singleton" CHECK (length("Mode") > 0);
+                    """);
+                await HostBackup.CreateAsync(srcDb, config, tamperedCheckDumpPath, CancellationToken.None);
+
+                var tamperedEx = await Assert.ThrowsAsync<LegacyBackupImportException>(() =>
+                    LegacyBackupStager.StageAndUpgradeAsync(adminConn, config, tamperedCheckDumpPath, NullLogger.Instance, CancellationToken.None));
+                Assert.Equal(400, tamperedEx.StatusCode);
+                Assert.Equal("unsafe_backup_contents", tamperedEx.Code);
+                Assert.Equal(0, await CountLeakedStageResourcesAsync(adminConn));
+            }
+
+            // 4. Verify startup orphan sweep cleans up crashed staging DB + role.
+            var orphanId = Guid.NewGuid().ToString("N");
+            var orphanRole = $"linguaread_stage_{orphanId}";
+            var orphanDb = $"linguaread_legacy_import_{orphanId}";
+            await ExecuteAdminSqlAsync(adminConn, $"""CREATE ROLE "{orphanRole}" LOGIN NOSUPERUSER""");
+            await ExecuteAdminSqlAsync(adminConn, $"""CREATE DATABASE "{orphanDb}" WITH OWNER "{orphanRole}" TEMPLATE template0""");
+            Assert.True(await CountLeakedStageResourcesAsync(adminConn) >= 2);
+
+            await LegacyBackupStager.SweepOrphanedStageResourcesAsync(adminConn, NullLogger.Instance, CancellationToken.None);
+            Assert.Equal(0, await CountLeakedStageResourcesAsync(adminConn));
         }
         finally
         {
@@ -493,12 +951,26 @@ public sealed class LegacyBackupImportTests
         await cmd.ExecuteNonQueryAsync();
     }
 
+    private static async Task<int> CountLeakedStageResourcesAsync(string adminConn)
+    {
+        await using var conn = new NpgsqlConnection(adminConn);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("""
+            SELECT
+                (SELECT COUNT(*) FROM pg_catalog.pg_database WHERE datname LIKE 'linguaread\_legacy\_import\_%' ESCAPE '\') +
+                (SELECT COUNT(*) FROM pg_catalog.pg_roles WHERE rolname LIKE 'linguaread\_stage\_%' ESCAPE '\')
+            """, conn);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync());
+    }
+
     private sealed class InMemoryAccountFixture : IDisposable
     {
         private readonly string _dbName = "legacy_import_http_" + Guid.NewGuid().ToString("N");
         private readonly WebApplicationFactory<Program> _factory;
 
-        public InMemoryAccountFixture(bool enabled)
+        public IServiceProvider Services => _factory.Services;
+
+        public InMemoryAccountFixture(bool enabled, long? maxUploadBytes = null, string mode = AccountMode.SharedLocal)
         {
             var installationId = Guid.NewGuid();
             _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -506,16 +978,19 @@ public sealed class LegacyBackupImportTests
                 builder.UseEnvironment("Testing");
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
-                    cfg.AddInMemoryCollection(new Dictionary<string, string?>
+                    var settings = new Dictionary<string, string?>
                     {
-                        ["Auth:AccountMode"] = AccountMode.SharedLocal,
+                        ["Auth:AccountMode"] = mode,
                         ["Auth:PublicOrigin"] = "https://localhost:7443",
                         ["Auth:TestInstallationId"] = installationId.ToString("D"),
                         ["Auth:LocalMode"] = "false",
                         ["Auth:LocalProxy"] = "false",
                         ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=unused",
                         ["LegacyBackupImport:Enabled"] = enabled ? "true" : "false"
-                    });
+                    };
+                    if (maxUploadBytes.HasValue)
+                        settings["LegacyBackupImport:MaxUploadBytes"] = maxUploadBytes.Value.ToString();
+                    cfg.AddInMemoryCollection(settings);
                 });
                 builder.ConfigureServices(services =>
                 {
@@ -540,9 +1015,10 @@ public sealed class LegacyBackupImportTests
             {
                 Slot = AccountInstallation.Singleton,
                 Id = installationId,
-                Mode = AccountMode.SharedLocal,
+                Mode = mode,
                 Generation = Guid.NewGuid(),
-                Ready = true
+                Ready = true,
+                LearnerAccessEnabled = true
             });
             db.SaveChanges();
         }
@@ -589,6 +1065,72 @@ public sealed class LegacyBackupImportTests
             req.Headers.Add(AccountSessions.ProtocolHeader, AccountSessions.ProtocolVersion);
             req.Headers.Add("Origin", "https://localhost:7443");
             req.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        }
+
+        public void Dispose() => _factory.Dispose();
+    }
+
+    private sealed class LegacyLocalModeFixture : IDisposable
+    {
+        private readonly string _dbName = "legacy_local_http_" + Guid.NewGuid().ToString("N");
+        private readonly WebApplicationFactory<Program> _factory;
+
+        public LegacyLocalModeFixture(bool enabled)
+        {
+            _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            {
+                builder.UseEnvironment("Testing");
+                builder.ConfigureAppConfiguration((_, cfg) =>
+                {
+                    cfg.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["Auth:AccountMode"] = "",
+                        ["Auth:LocalMode"] = "true",
+                        ["Auth:LocalProxy"] = "false",
+                        ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=unused",
+                        ["LegacyBackupImport:Enabled"] = enabled ? "true" : "false"
+                    });
+                });
+                builder.ConfigureServices(services =>
+                {
+                    foreach (var descriptor in services.Where(d =>
+                        d.ServiceType == typeof(DbContextOptions<AppDbContext>) ||
+                        d.ServiceType == typeof(DbContextOptions) ||
+                        (d.ServiceType.IsGenericType &&
+                         d.ServiceType.GetGenericTypeDefinition().Name.StartsWith("IDbContextOptionsConfiguration", StringComparison.Ordinal))).ToList())
+                    {
+                        services.Remove(descriptor);
+                    }
+                    services.AddDbContext<AppDbContext>(options =>
+                        options.UseInMemoryDatabase(_dbName)
+                            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+                    services.AddSingleton<IStartupFilter, LoopbackFilter>();
+                });
+            });
+
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Users.Add(new User
+            {
+                Id = LocalMode.OwnerId,
+                UserName = "default@local",
+                NormalizedUserName = "DEFAULT@LOCAL",
+                Email = "default@local",
+                NormalizedEmail = "DEFAULT@LOCAL"
+            });
+            db.SaveChanges();
+        }
+
+        public HttpClient Client()
+        {
+            var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
+            {
+                BaseAddress = new Uri("https://localhost:7443"),
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+            client.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");
+            return client;
         }
 
         public void Dispose() => _factory.Dispose();

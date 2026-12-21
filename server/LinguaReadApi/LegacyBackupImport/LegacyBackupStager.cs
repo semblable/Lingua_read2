@@ -58,6 +58,37 @@ internal static partial class LegacyBackupStager
     private const string UpgradeTagsMigration = "20261213202634_UpgradeAccountKeysAndTags";
     private const string InitialCreateMigration = "20250422070243_InitialCreate";
     private const long MaxStagedDatabaseBytes = 2L * 1024 * 1024 * 1024;
+    private const int MaxTocLines = 50_000;
+    private const int MaxTocBytes = 16 * 1024 * 1024;
+    private static readonly TimeSpan PgRestoreTimeout = TimeSpan.FromMinutes(3);
+
+    // Exact allowlist of LinguaRead's 4 schema CHECK constraints introduced in 20261212202735_AddAccountModes.
+    // Every other CHECK constraint in a staged backup is rejected, and even these 4 must have zero pg_proc
+    // dependencies and contain only the expected column/literal/keyword vocabulary.
+    private static readonly HashSet<(string Table, string Constraint)> AllowedAccountCheckConstraints = new()
+    {
+        ("AccountInstallations", "CK_AccountInstallations_Singleton"),
+        ("AccountInstallations", "CK_AccountInstallations_Mode"),
+        ("AccountAccess", "CK_AccountAccess_RoleAndProfileName"),
+        ("AccountEmailClaims", "CK_AccountEmailClaims_Purpose")
+    };
+
+    private static readonly HashSet<string> AllowedAccountCheckTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CHECK", "AND", "OR", "IS", "NOT", "NULL", "IN", "ANY", "ARRAY",
+        "character", "varying", "text", "Slot", "Mode", "Role", "NormalizedProfileName",
+        "Purpose", "ExpiresAt", "legacy-owner", "shared-local", "online",
+        "profile", "operator", "learner", "verified", "enrollment", "email-change", "1"
+    };
+
+    [GeneratedRegex(@"^linguaread_legacy_import_[0-9a-f]{32}$", RegexOptions.CultureInvariant)]
+    private static partial Regex StageDbNameRegex();
+
+    [GeneratedRegex(@"^linguaread_stage_[0-9a-f]{32}$", RegexOptions.CultureInvariant)]
+    private static partial Regex StageRoleNameRegex();
+
+    [GeneratedRegex(@"""[^""]*""|'[^']*'|[A-Za-z_][A-Za-z0-9_-]*|\d+|[()\[\],=]|::", RegexOptions.CultureInvariant)]
+    private static partial Regex CheckConstraintTokenRegex();
 
     // Additional abandoned/reverted migrations seen in real post-April-2025 backups whose
     // extra nullable columns do not collide with any subsequent schema migration.
@@ -110,9 +141,10 @@ internal static partial class LegacyBackupStager
         var stageName = $"linguaread_legacy_import_{stageId}";
         var stageRole = $"linguaread_stage_{stageId}";
         var stageRolePassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-        var stageSettings = new NpgsqlConnectionStringBuilder(liveSettings.ConnectionString) { Database = stageName };
-        var unprivilegedSettings = new NpgsqlConnectionStringBuilder(stageSettings.ConnectionString)
+        var stageAdminPreRestoreSettings = new NpgsqlConnectionStringBuilder(liveSettings.ConnectionString) { Database = stageName };
+        var unprivilegedSettings = new NpgsqlConnectionStringBuilder(liveSettings.ConnectionString)
         {
+            Database = stageName,
             Username = stageRole,
             Password = stageRolePassword
         };
@@ -134,58 +166,62 @@ internal static partial class LegacyBackupStager
                 roleCreated = true;
                 await ExecuteSqlAsync(creator, $"""ALTER ROLE "{stageRole}" SET statement_timeout = '10min'""", ct);
                 await ExecuteSqlAsync(creator, $"""ALTER ROLE "{stageRole}" SET lock_timeout = '30s'""", ct);
+                try
+                {
+                    await ExecuteSqlAsync(creator, $"""ALTER ROLE "{stageRole}" SET temp_file_limit = '256MB'""", ct);
+                }
+                catch (PostgresException ex) when (ex.SqlState == "42501")
+                {
+                    logger.LogDebug(ex, "Could not set temp_file_limit on ephemeral role {RoleName} (insufficient privilege).", stageRole);
+                }
 
-                var createSql = await BuildCreateStageDatabaseSqlAsync(creator, stageName, ct);
+                var createSql = await BuildCreateStageDatabaseSqlAsync(creator, stageName, stageRole, ct);
                 await ExecuteSqlAsync(creator, createSql, ct);
                 dbCreated = true;
-
-                await ExecuteSqlAsync(creator, $"""ALTER DATABASE "{stageName}" OWNER TO "{stageRole}" """, ct);
             }
 
-            // Prepare the staging DB public schema ownership and trusted unaccent extension before restore.
-            await using (var stageAdmin = new NpgsqlConnection(stageSettings.ConnectionString))
+            // Prepare the clean empty template0 DB BEFORE pg_restore starts, then close the admin
+            // connection to stageName permanently — never reconnect to stageName as liveSettings.Username.
+            await using (var stageAdmin = new NpgsqlConnection(stageAdminPreRestoreSettings.ConnectionString))
             {
                 await stageAdmin.OpenAsync(ct);
                 await ExecuteSqlAsync(stageAdmin, $"""ALTER SCHEMA public OWNER TO "{stageRole}" """, ct);
                 await ExecuteSqlAsync(stageAdmin, "CREATE EXTENSION IF NOT EXISTS unaccent", ct);
             }
 
-            // 2. Restore ONLY the allowlisted TOC entries under the unprivileged ephemeral role.
-            await RunPgRestoreAsync(unprivilegedSettings, configuration, archivePath, tocListPath, logger, ct);
+            // 2. Restore ONLY the allowlisted TOC entries under the unprivileged ephemeral role,
+            //    with an active live-admin size watchdog and bounded timeout.
+            await RunPgRestoreAsync(unprivilegedSettings, liveSettings, stageName, configuration, archivePath, tocListPath, logger, ct);
 
-            // 3. Reclaim ownership for migrations and immediately drop the ephemeral role.
-            var liveOwner = liveSettings.Username ?? "postgres";
-            await using (var stageAdmin = new NpgsqlConnection(stageSettings.ConnectionString))
+            // 3. Verify final staged DB size from the LIVE admin connection (never connecting to stageName as admin).
+            await using (var liveAdmin = new NpgsqlConnection(liveSettings.ConnectionString))
             {
-                await stageAdmin.OpenAsync(ct);
-                var safeOwner = liveOwner.Replace("\"", "\"\"", StringComparison.Ordinal);
-                await ExecuteSqlAsync(stageAdmin, $"""REASSIGN OWNED BY "{stageRole}" TO "{safeOwner}" """, ct);
-                await ExecuteSqlAsync(stageAdmin, $"""ALTER DATABASE "{stageName}" OWNER TO "{safeOwner}" """, ct);
-                await ExecuteSqlAsync(stageAdmin, $"""ALTER SCHEMA public OWNER TO "{safeOwner}" """, ct);
-
-                var stageSize = await ExecuteScalarLongAsync(stageAdmin, "SELECT pg_database_size(current_database())", ct);
+                await liveAdmin.OpenAsync(ct);
+                var stageSize = await QueryStageDatabaseSizeAsync(liveAdmin, stageName, ct);
                 if (stageSize > MaxStagedDatabaseBytes)
                 {
-                    throw new LegacyBackupImportException(400, "backup_expanded_too_large",
+                    throw new LegacyBackupImportException(400, "backup_too_large",
                         "This backup expands beyond the maximum allowed staging database size.");
                 }
-
-                await VerifyStageHasNoExecutableObjectsAsync(stageAdmin, ct);
             }
 
-            await DropRoleBestEffortAsync(liveSettings.ConnectionString, stageRole, logger);
-            roleCreated = false;
+            // 4. Verify staged catalogs strictly as the unprivileged role with search_path pinned to pg_catalog.
+            await using (var verifyConn = new NpgsqlConnection(unprivilegedSettings.ConnectionString))
+            {
+                await verifyConn.OpenAsync(ct);
+                await VerifyStageHasNoExecutableObjectsAsync(verifyConn, ct);
+            }
 
-            // Construct AppDbContext WITHOUT IDataProtectionProvider so encrypted secret columns
-            // are read raw (never throwing CryptographicException when old DP keys are absent).
+            // Construct AppDbContext as the unprivileged role WITHOUT IDataProtectionProvider so encrypted
+            // secret columns are read raw (never throwing CryptographicException when old DP keys are absent).
             stage = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
-                .UseNpgsql(stageSettings.ConnectionString)
+                .UseNpgsql(unprivilegedSettings.ConnectionString)
                 .Options);
 
             InstallationObservation observed;
             try
             {
-                observed = await InspectStageAsync(stageSettings, ct);
+                observed = await InspectStageAsync(unprivilegedSettings, ct);
             }
             catch (InvalidOperationException ex)
             {
@@ -248,7 +284,7 @@ internal static partial class LegacyBackupStager
             var collidingTagsMerged = 0;
             var blankTagsRemoved = 0;
 
-            await using (var conn = new NpgsqlConnection(stageSettings.ConnectionString))
+            await using (var conn = new NpgsqlConnection(unprivilegedSettings.ConnectionString))
             {
                 await conn.OpenAsync(ct);
 
@@ -326,6 +362,82 @@ internal static partial class LegacyBackupStager
         }
     }
 
+    internal static async Task SweepOrphanedStageResourcesAsync(
+        string liveConnectionString, ILogger logger, CancellationToken ct)
+    {
+        var liveSettings = new NpgsqlConnectionStringBuilder(liveConnectionString) { Pooling = false };
+        await using var conn = new NpgsqlConnection(liveSettings.ConnectionString);
+        await conn.OpenAsync(ct);
+
+        var orphanDbs = new List<string>();
+        await using (var cmd = new NpgsqlCommand("""
+            SELECT d.datname
+            FROM pg_catalog.pg_database d
+            WHERE d.datname LIKE 'linguaread\_legacy\_import\_%' ESCAPE '\'
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.datname = d.datname
+              )
+            """, conn))
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var name = reader.GetString(0);
+                if (StageDbNameRegex().IsMatch(name))
+                    orphanDbs.Add(name);
+            }
+        }
+
+        foreach (var dbName in orphanDbs)
+        {
+            try
+            {
+                await ExecuteSqlAsync(conn, $"""DROP DATABASE IF EXISTS "{dbName}" """, ct);
+                logger.LogInformation("Swept orphaned legacy import staging database {StageDb}.", dbName);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Could not sweep orphaned legacy import staging database {StageDb}.", dbName);
+            }
+        }
+
+        var orphanRoles = new List<string>();
+        await using (var cmd = new NpgsqlCommand("""
+            SELECT r.rolname
+            FROM pg_catalog.pg_roles r
+            WHERE r.rolname LIKE 'linguaread\_stage\_%' ESCAPE '\'
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usename = r.rolname
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_database d
+                  WHERE d.datname = 'linguaread_legacy_import_' || pg_catalog.substr(r.rolname, pg_catalog.length('linguaread_stage_') + 1)
+              )
+            """, conn))
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var name = reader.GetString(0);
+                if (StageRoleNameRegex().IsMatch(name))
+                    orphanRoles.Add(name);
+            }
+        }
+
+        foreach (var roleName in orphanRoles)
+        {
+            try
+            {
+                await ExecuteSqlAsync(conn, $"""DROP ROLE IF EXISTS "{roleName}" """, ct);
+                logger.LogInformation("Swept orphaned legacy import staging role {RoleName}.", roleName);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Could not sweep orphaned legacy import staging role {RoleName}.", roleName);
+            }
+        }
+    }
+
     internal static async Task CleanupStageResourcesAsync(
         string adminConnectionString, string? stageDbName, string? stageRoleName, ILogger logger)
     {
@@ -395,12 +507,19 @@ internal static partial class LegacyBackupStager
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
         using var process = Process.Start(start)
             ?? throw new LegacyBackupImportException(500, "pg_restore_missing", "Could not start pg_restore.");
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var tocReadTask = ReadTocLinesBoundedAsync(process.StandardOutput, MaxTocLines, MaxTocBytes, timeout.Token);
         var stderrTask = ReadBoundedAsync(process.StandardError, 2048, timeout.Token);
         try
         {
+            var (lines, exceeded) = await tocReadTask;
+            if (exceeded)
+            {
+                logger.LogWarning("Rejected oversized pg_restore --list output exceeding {MaxLines} lines or {MaxBytes} bytes.",
+                    MaxTocLines, MaxTocBytes);
+                throw new LegacyBackupImportException(400, "invalid_backup",
+                    "The backup table of contents exceeds the maximum supported size.");
+            }
             await process.WaitForExitAsync(timeout.Token);
-            var stdout = await stdoutTask;
             var stderr = (await stderrTask).Trim();
             if (process.ExitCode != 0)
             {
@@ -411,7 +530,7 @@ internal static partial class LegacyBackupStager
 
             var filteredLines = new List<string>();
             var sawEntry = false;
-            foreach (var rawLine in stdout.Split('\n'))
+            foreach (var rawLine in lines)
             {
                 var line = rawLine.TrimEnd('\r');
                 if (string.IsNullOrWhiteSpace(line) || line.StartsWith(';')) continue;
@@ -427,8 +546,11 @@ internal static partial class LegacyBackupStager
 
                 var rest = match.Groups["rest"].Value.TrimStart();
 
-                // Skip harmless metadata comments and trusted unaccent extension (pre-created by stager).
-                if (rest.StartsWith("COMMENT ", StringComparison.Ordinal))
+                // Skip harmless metadata comments, privilege ACLs (--no-privileges is used),
+                // and trusted unaccent extension (pre-created by stager).
+                if (rest.StartsWith("COMMENT ", StringComparison.Ordinal) ||
+                    rest.StartsWith("ACL ", StringComparison.Ordinal) ||
+                    rest.StartsWith("DEFAULT ACL ", StringComparison.Ordinal))
                     continue;
                 if (rest == "EXTENSION - unaccent" || rest.StartsWith("EXTENSION - unaccent ", StringComparison.Ordinal))
                     continue;
@@ -486,40 +608,178 @@ internal static partial class LegacyBackupStager
 
     private static async Task VerifyStageHasNoExecutableObjectsAsync(NpgsqlConnection conn, CancellationToken ct)
     {
+        await ExecuteSqlAsync(conn, "SET search_path = pg_catalog", ct);
+
         const string sql = """
             SELECT EXISTS (
                 SELECT 1
                 FROM pg_catalog.pg_proc p
                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                WHERE n.nspname = 'public'
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
                   AND NOT EXISTS (
                       SELECT 1 FROM pg_catalog.pg_depend d
-                      WHERE d.objid = p.oid AND d.deptype = 'e'
+                      WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                        AND d.objid = p.oid AND d.deptype = 'e'
                   )
+            )
+            OR EXISTS (
+                SELECT 1 FROM pg_catalog.pg_extension
+                WHERE extname NOT IN ('plpgsql', 'unaccent')
             )
             OR EXISTS (
                 SELECT 1
                 FROM pg_catalog.pg_trigger t
                 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = 'public' AND NOT t.tgisinternal
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND NOT t.tgisinternal
             )
             OR EXISTS (
-                SELECT 1 FROM pg_catalog.pg_class c
+                SELECT 1
+                FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = 'public' AND c.relkind IN ('v', 'm', 'f')
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND c.relkind IN ('v', 'm', 'f', 'c')
             )
             OR EXISTS (
                 SELECT 1 FROM pg_catalog.pg_rules
-                WHERE schemaname = 'public'
+                WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+            )
+            OR EXISTS (
+                SELECT 1 FROM pg_catalog.pg_db_role_setting s
+                WHERE s.setdatabase = (
+                    SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()
+                )
+            )
+            OR EXISTS (
+                SELECT 1 FROM pg_catalog.pg_db_role_setting s
+                JOIN pg_catalog.pg_roles r ON r.oid = s.setrole
+                CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) AS cfg(val)
+                WHERE r.rolname = current_user
+                  AND cfg.val NOT LIKE 'statement\_timeout=%' ESCAPE '\'
+                  AND cfg.val NOT LIKE 'lock\_timeout=%' ESCAPE '\'
+                  AND cfg.val NOT LIKE 'temp\_file\_limit=%' ESCAPE '\'
+            )
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy)
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger)
+            OR EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_operator o
+                JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_depend d
+                      WHERE d.classid = 'pg_catalog.pg_operator'::pg_catalog.regclass
+                        AND d.objid = o.oid AND d.deptype = 'e'
+                  )
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_type t
+                JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND t.typtype IN ('d', 'e', 'r', 'm')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_depend d
+                      WHERE d.classid = 'pg_catalog.pg_type'::pg_catalog.regclass
+                        AND d.objid = t.oid AND d.deptype = 'e'
+                  )
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_attrdef ad
+                JOIN pg_catalog.pg_class c ON c.oid = ad.adrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_catalog.pg_depend d
+                  ON d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass
+                 AND d.objid = ad.oid
+                 AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid
+                JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND (pn.nspname <> 'pg_catalog'
+                       OR p.proname NOT IN ('nextval', 'now', 'clock_timestamp', 'statement_timestamp', 'transaction_timestamp', 'timezone'))
             );
             """;
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        if (await cmd.ExecuteScalarAsync(ct) is true)
+        await using (var cmd = new NpgsqlCommand(sql, conn))
         {
-            throw new LegacyBackupImportException(400, "unsafe_backup_contents",
-                "This backup archive contains unsupported executable objects and cannot be imported.");
+            if (await cmd.ExecuteScalarAsync(ct) is true)
+            {
+                throw new LegacyBackupImportException(400, "unsafe_backup_contents",
+                    "This backup archive contains unsupported executable objects and cannot be imported.");
+            }
         }
+
+        // Verify CHECK constraints: only the 4 known LinguaRead AddAccountModes constraints on public
+        // Account* tables are permitted, and even those must have zero function dependencies and only
+        // contain their safe column/literal/keyword vocabulary.
+        const string checkSql = """
+            SELECT n.nspname, COALESCE(c.relname, ''), con.conname,
+                   pg_catalog.pg_get_constraintdef(con.oid),
+                   EXISTS (
+                       SELECT 1 FROM pg_catalog.pg_depend d
+                       WHERE d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass
+                         AND d.objid = con.oid
+                         AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                   ) AS has_proc_dep
+            FROM pg_catalog.pg_constraint con
+            JOIN pg_catalog.pg_namespace n ON n.oid = con.connamespace
+            LEFT JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
+            WHERE con.contype = 'c'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema');
+            """;
+        await using var checkCmd = new NpgsqlCommand(checkSql, conn);
+        await using var reader = await checkCmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var schema = reader.GetString(0);
+            var table = reader.GetString(1);
+            var name = reader.GetString(2);
+            var def = reader.GetString(3);
+            var hasProcDep = reader.GetBoolean(4);
+
+            if (!string.Equals(schema, "public", StringComparison.Ordinal) ||
+                hasProcDep ||
+                !AllowedAccountCheckConstraints.Contains((table, name)) ||
+                !IsSafeAllowedAccountCheckDefinition(def))
+            {
+                throw new LegacyBackupImportException(400, "unsafe_backup_contents",
+                    "This backup archive contains unsupported constraint definitions and cannot be imported.");
+            }
+        }
+    }
+
+    private static bool IsSafeAllowedAccountCheckDefinition(string definition)
+    {
+        if (string.IsNullOrWhiteSpace(definition) || definition.Length > 512)
+            return false;
+
+        var pos = 0;
+        foreach (Match match in CheckConstraintTokenRegex().Matches(definition))
+        {
+            // Only whitespace is allowed between matched tokens.
+            for (var i = pos; i < match.Index; i++)
+            {
+                if (!char.IsWhiteSpace(definition[i]))
+                    return false;
+            }
+            pos = match.Index + match.Length;
+
+            var token = match.Value;
+            if (token is "(" or ")" or "[" or "]" or "," or "=" or "::")
+                continue;
+            var unquoted = token.Length >= 2 && ((token[0] == '"' && token[^1] == '"') || (token[0] == '\'' && token[^1] == '\''))
+                ? token[1..^1]
+                : token;
+            if (!AllowedAccountCheckTokens.Contains(unquoted))
+                return false;
+        }
+        for (var i = pos; i < definition.Length; i++)
+        {
+            if (!char.IsWhiteSpace(definition[i]))
+                return false;
+        }
+        return true;
     }
 
     // Resolves duplicate WordTranslations before 20260205135241_OptimizeDatabaseSchema runs:
@@ -773,6 +1033,8 @@ internal static partial class LegacyBackupStager
 
     private static async Task RunPgRestoreAsync(
         NpgsqlConnectionStringBuilder connection,
+        NpgsqlConnectionStringBuilder liveAdminSettings,
+        string stageName,
         IConfiguration configuration,
         string source,
         string tocListPath,
@@ -796,17 +1058,55 @@ internal static partial class LegacyBackupStager
         start.ArgumentList.Add(Path.GetFullPath(source));
         HostBackup.ApplyConnection(start, connection);
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        using var restoreCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        restoreCts.CancelAfter(PgRestoreTimeout);
+        using var watchdogStop = CancellationTokenSource.CreateLinkedTokenSource(restoreCts.Token);
+        var sizeExceeded = 0;
+
         using var process = Process.Start(start)
             ?? throw new LegacyBackupImportException(500, "pg_restore_missing", "Could not start pg_restore.");
-        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-        var stderrTask = ReadBoundedAsync(process.StandardError, 2048, timeout.Token);
+        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, restoreCts.Token);
+        var stderrTask = ReadBoundedAsync(process.StandardError, 2048, restoreCts.Token);
+        var watchdogTask = Task.Run(async () =>
+        {
+            try
+            {
+                await using var monitor = new NpgsqlConnection(liveAdminSettings.ConnectionString);
+                await monitor.OpenAsync(watchdogStop.Token);
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                while (await timer.WaitForNextTickAsync(watchdogStop.Token))
+                {
+                    var size = await QueryStageDatabaseSizeAsync(monitor, stageName, watchdogStop.Token);
+                    if (size > MaxStagedDatabaseBytes)
+                    {
+                        Interlocked.Exchange(ref sizeExceeded, 1);
+                        logger.LogWarning("Staged database {StageDb} exceeded {Limit} bytes ({Size} bytes) during pg_restore; aborting.",
+                            stageName, MaxStagedDatabaseBytes, size);
+                        await restoreCts.CancelAsync();
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Restore finished or was cancelled.
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "Staging database size watchdog stopped early for {StageDb}.", stageName);
+            }
+        }, CancellationToken.None);
+
         try
         {
-            await process.WaitForExitAsync(timeout.Token);
+            await process.WaitForExitAsync(restoreCts.Token);
             await stdout;
             var stderr = (await stderrTask).Trim();
+            if (Volatile.Read(ref sizeExceeded) == 1)
+            {
+                throw new LegacyBackupImportException(400, "backup_too_large",
+                    "This backup expands beyond the maximum allowed staging database size.");
+            }
             if (process.ExitCode != 0)
             {
                 logger.LogWarning("pg_restore failed (exit {Code}): {Stderr}", process.ExitCode, stderr);
@@ -814,18 +1114,31 @@ internal static partial class LegacyBackupStager
                     "Could not read the backup archive. Ensure it is a valid, uncorrupted LinguaRead .backup file.");
             }
         }
+        catch (OperationCanceledException) when (Volatile.Read(ref sizeExceeded) == 1)
+        {
+            throw new LegacyBackupImportException(400, "backup_too_large",
+                "This backup expands beyond the maximum allowed staging database size.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("pg_restore timed out after {Timeout} on staging database {StageDb}.", PgRestoreTimeout, stageName);
+            throw new LegacyBackupImportException(400, "pg_restore_timeout",
+                "The backup took too long to inspect and could not be imported.");
+        }
         finally
         {
+            await watchdogStop.CancelAsync();
             if (!process.HasExited)
             {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None);
+                try { process.Kill(entireProcessTree: true); } catch { }
+                try { await process.WaitForExitAsync(CancellationToken.None); } catch { }
             }
+            try { await watchdogTask; } catch { }
         }
     }
 
     private static async Task<string> BuildCreateStageDatabaseSqlAsync(
-        NpgsqlConnection connection, string stageName, CancellationToken ct)
+        NpgsqlConnection connection, string stageName, string stageRole, CancellationToken ct)
     {
         static string QuoteLiteral(string value) => $"'{value.Replace("'", "''", StringComparison.Ordinal)}'";
         int versionNum;
@@ -857,7 +1170,7 @@ internal static partial class LegacyBackupStager
         await using var cmd = new NpgsqlCommand(metadataSql, connection);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
-            return $"""CREATE DATABASE "{stageName}" WITH TEMPLATE template0""";
+            return $"""CREATE DATABASE "{stageName}" WITH OWNER "{stageRole}" TEMPLATE template0""";
 
         var encoding = reader.GetString(0);
         var provider = reader.IsDBNull(1) ? "c" : reader.GetString(1);
@@ -867,7 +1180,7 @@ internal static partial class LegacyBackupStager
         var icuRules = reader.IsDBNull(5) ? null : reader.GetString(5);
 
         if (versionNum < 150000)
-            return $"""CREATE DATABASE "{stageName}" WITH TEMPLATE template0 ENCODING {QuoteLiteral(encoding)} LC_COLLATE {QuoteLiteral(collate)} LC_CTYPE {QuoteLiteral(ctype)}""";
+            return $"""CREATE DATABASE "{stageName}" WITH OWNER "{stageRole}" TEMPLATE template0 ENCODING {QuoteLiteral(encoding)} LC_COLLATE {QuoteLiteral(collate)} LC_CTYPE {QuoteLiteral(ctype)}""";
 
         var providerName = provider switch
         {
@@ -875,7 +1188,7 @@ internal static partial class LegacyBackupStager
             "b" => "builtin",
             _ => "libc"
         };
-        var sb = new StringBuilder($"""CREATE DATABASE "{stageName}" WITH TEMPLATE template0 ENCODING {QuoteLiteral(encoding)} LOCALE_PROVIDER {providerName} LC_COLLATE {QuoteLiteral(collate)} LC_CTYPE {QuoteLiteral(ctype)}""");
+        var sb = new StringBuilder($"""CREATE DATABASE "{stageName}" WITH OWNER "{stageRole}" TEMPLATE template0 ENCODING {QuoteLiteral(encoding)} LOCALE_PROVIDER {providerName} LC_COLLATE {QuoteLiteral(collate)} LC_CTYPE {QuoteLiteral(ctype)}""");
         if (provider == "b" && !string.IsNullOrWhiteSpace(locale))
             sb.Append($" BUILTIN_LOCALE {QuoteLiteral(locale)}");
         else if (provider == "i")
@@ -894,10 +1207,55 @@ internal static partial class LegacyBackupStager
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<long> ExecuteScalarLongAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    private static async Task<long> QueryStageDatabaseSizeAsync(NpgsqlConnection adminConn, string stageName, CancellationToken ct)
     {
-        await using var cmd = new NpgsqlCommand(sql, connection);
+        await using var cmd = new NpgsqlCommand("SELECT pg_catalog.pg_database_size(@stageName)", adminConn);
+        cmd.Parameters.AddWithValue("stageName", stageName);
         return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+    }
+
+    private static async Task<(List<string> Lines, bool Exceeded)> ReadTocLinesBoundedAsync(
+        StreamReader reader, int maxLines, int maxBytes, CancellationToken ct)
+    {
+        var lines = new List<string>();
+        long totalBytes = 0;
+        var buffer = new char[4096];
+        var currentLine = new StringBuilder();
+
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(), ct);
+            if (read == 0) break;
+
+            totalBytes += Encoding.UTF8.GetByteCount(buffer, 0, read);
+            if (totalBytes > maxBytes)
+                return (lines, true);
+
+            for (var i = 0; i < read; i++)
+            {
+                var ch = buffer[i];
+                if (ch == '\n')
+                {
+                    if (lines.Count >= maxLines)
+                        return (lines, true);
+                    lines.Add(currentLine.ToString());
+                    currentLine.Clear();
+                }
+                else
+                {
+                    currentLine.Append(ch);
+                }
+            }
+        }
+
+        if (currentLine.Length > 0)
+        {
+            if (lines.Count >= maxLines)
+                return (lines, true);
+            lines.Add(currentLine.ToString());
+        }
+
+        return (lines, false);
     }
 
     private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken ct)

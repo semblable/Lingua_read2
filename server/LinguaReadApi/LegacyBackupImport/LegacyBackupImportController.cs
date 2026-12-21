@@ -1,13 +1,33 @@
 using LinguaReadApi.Authorization;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace LinguaReadApi.LegacyBackupImport;
 
-// Runs BEFORE MVC multipart model binding so disabled/legacy-mode requests never buffer
-// a 30 MiB upload body to disk, and throttles preview/commit before reading multipart data.
+// Disables ASP.NET Core multipart form buffering so Preview streams directly into a single temp file
+// only AFTER gate, eligibility, emptiness, staging-slot, and throttle checks succeed.
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+internal sealed class DisableFormValueModelBindingAttribute : Attribute, IResourceFilter
+{
+    public void OnResourceExecuting(ResourceExecutingContext context)
+    {
+        context.ValueProviderFactories.RemoveType<FormValueProviderFactory>();
+        context.ValueProviderFactories.RemoveType<FormFileValueProviderFactory>();
+        context.ValueProviderFactories.RemoveType<JQueryFormValueProviderFactory>();
+    }
+
+    public void OnResourceExecuted(ResourceExecutedContext context) { }
+}
+
+// Runs BEFORE MVC model binding so disabled/legacy-mode requests return 404 without reading
+// request bodies, and throttles commit requests before JSON binding. Preview throttling is charged
+// inside LegacyBackupImportService only after confirming no slot/active-job contention.
 internal sealed class LegacyBackupImportGateFilter(
     AccountRuntime runtime,
     IOptions<LegacyBackupImportOptions> options,
@@ -28,14 +48,14 @@ internal sealed class LegacyBackupImportGateFilter(
             return;
         }
 
-        var method = context.HttpContext.Request.Method;
-        if (HttpMethods.IsPost(method))
+        if (HttpMethods.IsPost(context.HttpContext.Request.Method))
         {
-            var path = context.HttpContext.Request.Path.Value ?? "";
-            var op = path.EndsWith("/commit", StringComparison.OrdinalIgnoreCase)
-                ? "legacy-backup-commit"
-                : "legacy-backup-preview";
-            if (!throttles.Admit(context.HttpContext, op, session.User.Id.ToString("N"), perSource: 10, perTarget: 5))
+            var actionName = (context.ActionDescriptor as ControllerActionDescriptor)?.ActionName;
+            var trimmedPath = (context.HttpContext.Request.Path.Value ?? "").TrimEnd('/');
+            var isCommit = string.Equals(actionName, nameof(LegacyBackupImportController.Commit), StringComparison.OrdinalIgnoreCase) ||
+                           trimmedPath.EndsWith("/commit", StringComparison.OrdinalIgnoreCase);
+            if (isCommit &&
+                !throttles.Admit(context.HttpContext, "legacy-backup-commit", session.User.Id.ToString("N"), perSource: 10, perTarget: 5))
             {
                 context.Result = new ObjectResult(new
                 {
@@ -58,21 +78,56 @@ internal sealed class LegacyBackupImportGateFilter(
 [Authorize]
 [ServiceFilter(typeof(LegacyBackupImportGateFilter))]
 public sealed class LegacyBackupImportController(
-    LegacyBackupImportService service) : ControllerBase
+    LegacyBackupImportService service,
+    IOptions<LegacyBackupImportOptions> options,
+    AccountThrottles throttles) : ControllerBase
 {
+    private const int MaxMultipartBoundaryLength = 128;
+
     [HttpPost("preview")]
     [Consumes("multipart/form-data")]
-    public async Task<IActionResult> Preview(IFormFile? backupFile, CancellationToken ct)
+    [DisableFormValueModelBinding]
+    public async Task<IActionResult> Preview(CancellationToken ct)
     {
         var session = VerifiedAccountSession.Get(HttpContext);
         if (session == null) return Unauthorized();
-        if (backupFile == null || backupFile.Length == 0)
-            return BadRequest(new { code = "empty_file", message = "Choose a .backup file to preview." });
+
+        var maxUploadBytes = options.Value.MaxUploadBytes;
+        var maxRequestBodyBytes = maxUploadBytes + LegacyBackupImportService.MultipartFramingOverheadBytes;
+        var maxBodyFeature = HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (maxBodyFeature is { IsReadOnly: false })
+            maxBodyFeature.MaxRequestBodySize = maxRequestBodyBytes;
+
+        if (!MediaTypeHeaderValue.TryParse(Request.ContentType, out var mediaType) ||
+            !mediaType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { code = "invalid_request", message = "Upload must use multipart/form-data." });
+        }
+
+        var boundary = HeaderUtilities.RemoveQuotes(mediaType.Boundary).Value;
+        if (string.IsNullOrWhiteSpace(boundary) || boundary.Length > MaxMultipartBoundaryLength)
+        {
+            return BadRequest(new { code = "invalid_request", message = "Missing or invalid multipart upload boundary." });
+        }
+
+        if (Request.ContentLength is { } contentLength && contentLength > maxRequestBodyBytes)
+        {
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new
+            {
+                code = "backup_too_large",
+                message = $"Backup file exceeds the {Math.Max(1, maxUploadBytes / (1024 * 1024))} MiB upload limit."
+            });
+        }
 
         try
         {
-            await using var stream = backupFile.OpenReadStream();
-            var preview = await service.PreviewAsync(session.User.Id, stream, backupFile.Length, ct);
+            var preview = await service.PreviewMultipartAsync(
+                session.User.Id,
+                boundary,
+                Request.Body,
+                Request.ContentLength,
+                () => throttles.Admit(HttpContext, "legacy-backup-preview", session.User.Id.ToString("N"), perSource: 10, perTarget: 5),
+                ct);
             return Ok(preview);
         }
         catch (LegacyBackupImportException ex)
@@ -82,7 +137,7 @@ public sealed class LegacyBackupImportController(
     }
 
     [HttpPost("commit")]
-    public IActionResult Commit([FromBody] LegacyBackupCommitRequest? request)
+    public async Task<IActionResult> Commit([FromBody] LegacyBackupCommitRequest? request, CancellationToken ct)
     {
         var session = VerifiedAccountSession.Get(HttpContext);
         if (session == null) return Unauthorized();
@@ -91,7 +146,7 @@ public sealed class LegacyBackupImportController(
 
         try
         {
-            var job = service.EnqueueCommit(session.User.Id, request.PreviewId, request.Sha256);
+            var job = await service.EnqueueCommitAsync(session.User.Id, request.PreviewId, request.Sha256, ct);
             return Accepted(job);
         }
         catch (LegacyBackupImportException ex)

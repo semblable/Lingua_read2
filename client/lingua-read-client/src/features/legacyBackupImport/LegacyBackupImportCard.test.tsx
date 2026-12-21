@@ -4,11 +4,15 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { LegacyBackupImportCard } from './LegacyBackupImportCard';
 import * as api from './legacyBackupImportApi';
 
-vi.mock('./legacyBackupImportApi', () => ({
-  previewLegacyBackup: vi.fn(),
-  commitLegacyBackup: vi.fn(),
-  getLegacyBackupJob: vi.fn()
-}));
+vi.mock('./legacyBackupImportApi', async () => {
+  const actual = await vi.importActual<typeof import('./legacyBackupImportApi')>('./legacyBackupImportApi');
+  return {
+    ...actual,
+    previewLegacyBackup: vi.fn(),
+    commitLegacyBackup: vi.fn(),
+    getLegacyBackupJob: vi.fn()
+  };
+});
 
 const samplePreview: api.LegacyBackupPreviewResponse = {
   previewId: '11111111-1111-1111-1111-111111111111',
@@ -225,5 +229,131 @@ describe('LegacyBackupImportCard', () => {
       { timeout: 7000 }
     );
     expect(api.getLegacyBackupJob).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops polling immediately on 404 job_not_found, surfaces an actionable error, and restores the file input', async () => {
+    vi.mocked(api.previewLegacyBackup).mockResolvedValue(samplePreview);
+    vi.mocked(api.commitLegacyBackup).mockResolvedValue({
+      jobId: '55555555-5555-5555-5555-555555555555',
+      status: 'running',
+      stage: 'Staging backup',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      error: null,
+      summary: null
+    });
+    vi.mocked(api.getLegacyBackupJob).mockRejectedValue(
+      new api.LegacyBackupApiError('Import job not found.', 404, 'job_not_found')
+    );
+
+    render(<LegacyBackupImportCard />);
+
+    const input = screen.getByLabelText(/legacy backup file/i);
+    const file = new File(['PGDMP-test'], 'old.backup', { type: 'application/octet-stream' });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: /preview backup/i }));
+
+    await screen.findByRole('button', { name: /import into this account/i });
+    fireEvent.click(screen.getByRole('button', { name: /import into this account/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/server restarted or the import status expired/i)).toBeInTheDocument();
+      },
+      { timeout: 4000 }
+    );
+    expect(screen.getByLabelText(/legacy backup file/i)).toBeInTheDocument();
+    expect(api.getLegacyBackupJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates onImported rejections without triggering poll failures or retries', async () => {
+    vi.mocked(api.previewLegacyBackup).mockResolvedValue(samplePreview);
+    vi.mocked(api.commitLegacyBackup).mockResolvedValue({
+      jobId: '66666666-6666-6666-6666-666666666666',
+      status: 'queued',
+      stage: 'Queued for import',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      error: null,
+      summary: null
+    });
+    vi.mocked(api.getLegacyBackupJob).mockResolvedValue({
+      jobId: '66666666-6666-6666-6666-666666666666',
+      status: 'completed',
+      stage: 'Import completed',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      error: null,
+      summary: {
+        counts: samplePreview.counts,
+        fixes: samplePreview.fixes,
+        sm2CardsUpgraded: 3,
+        textsQueuedForRelink: 5
+      }
+    });
+
+    const onImported = vi.fn().mockRejectedValue(new Error('Refresh failed'));
+    render(<LegacyBackupImportCard onImported={onImported} />);
+
+    const input = screen.getByLabelText(/legacy backup file/i);
+    const file = new File(['PGDMP-test'], 'old.backup', { type: 'application/octet-stream' });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: /preview backup/i }));
+
+    await screen.findByRole('button', { name: /import into this account/i });
+    fireEvent.click(screen.getByRole('button', { name: /import into this account/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Backup imported into your account/i)).toBeInTheDocument();
+      },
+      { timeout: 4000 }
+    );
+    expect(onImported).toHaveBeenCalledTimes(1);
+    expect(api.getLegacyBackupJob).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('clears a previous failed job banner when selecting a new file', async () => {
+    vi.mocked(api.previewLegacyBackup).mockResolvedValue(samplePreview);
+    vi.mocked(api.commitLegacyBackup).mockResolvedValue({
+      jobId: '77777777-7777-7777-7777-777777777777',
+      status: 'queued',
+      stage: 'Queued for import',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      error: null,
+      summary: null
+    });
+    vi.mocked(api.getLegacyBackupJob).mockResolvedValue({
+      jobId: '77777777-7777-7777-7777-777777777777',
+      status: 'failed',
+      stage: 'Import failed',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      error: 'Previous attempt failed.',
+      summary: null
+    });
+
+    render(<LegacyBackupImportCard />);
+
+    const input = screen.getByLabelText(/legacy backup file/i);
+    const file1 = new File(['PGDMP-1'], 'old1.backup', { type: 'application/octet-stream' });
+    fireEvent.change(input, { target: { files: [file1] } });
+    fireEvent.click(screen.getByRole('button', { name: /preview backup/i }));
+
+    await screen.findByRole('button', { name: /import into this account/i });
+    fireEvent.click(screen.getByRole('button', { name: /import into this account/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Previous attempt failed/i)).toBeInTheDocument();
+      },
+      { timeout: 4000 }
+    );
+
+    const file2 = new File(['PGDMP-2'], 'old2.backup', { type: 'application/octet-stream' });
+    fireEvent.change(screen.getByLabelText(/legacy backup file/i), { target: { files: [file2] } });
+    expect(screen.queryByText(/Previous attempt failed/i)).not.toBeInTheDocument();
   });
 });

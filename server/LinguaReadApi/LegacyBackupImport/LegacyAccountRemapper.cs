@@ -62,7 +62,7 @@ internal static class LegacyAccountRemapper
             blockers.Add("This account already contains study data. Legacy backup import is only available for an empty account.");
         }
 
-        var (mappedLanguages, missingLanguages, duplicateTargets, _) = await ResolveLanguagesAsync(live, stage, sourceOwner, ct);
+        var (mappedLanguages, missingLanguages, duplicateTargets, _, _) = await ResolveLanguagesAsync(live, stage, sourceOwner, ct);
         if (missingLanguages.Count > 0)
         {
             var labels = string.Join(", ", missingLanguages.Select(l => $"{l.SourceName} ({l.SourceCode})"));
@@ -180,7 +180,7 @@ internal static class LegacyAccountRemapper
         TimeProvider clock,
         ILogger logger,
         CancellationToken ct,
-        Func<AppDbContext, CancellationToken, Task>? verifyEligibilityInTx = null)
+        Func<AppDbContext, bool, CancellationToken, Task>? verifyEligibilityInTx = null)
     {
         var sourceOwner = LocalMode.OwnerId;
 
@@ -280,7 +280,7 @@ internal static class LegacyAccountRemapper
         }
 
         // Resolve language mappings against the live server before acquiring the write lock.
-        var (_, missingLanguages, duplicateTargets, languageIdMap) = await ResolveLanguagesAsync(live, stage, sourceOwner, ct);
+        var (_, missingLanguages, duplicateTargets, languageIdMap, allSourceLanguageIdMap) = await ResolveLanguagesAsync(live, stage, sourceOwner, ct);
         if (missingLanguages.Count > 0)
         {
             var labels = string.Join(", ", missingLanguages.Select(l => $"{l.SourceName} ({l.SourceCode})"));
@@ -340,7 +340,7 @@ internal static class LegacyAccountRemapper
         {
             // Re-verify eligibility and emptiness inside the user transaction lock.
             if (verifyEligibilityInTx != null)
-                await verifyEligibilityInTx(live, ct);
+                await verifyEligibilityInTx(live, false, ct);
 
             if (!await IsTargetAccountEmptyAsync(live, targetUserId, ct))
             {
@@ -357,6 +357,7 @@ internal static class LegacyAccountRemapper
             }
 
             droppedImageBlocks = 0;
+            firstQueuedText = default;
             var now = clock.GetUtcNow();
             var previousAutoDetect = live.ChangeTracker.AutoDetectChangesEnabled;
             live.ChangeTracker.AutoDetectChangesEnabled = false;
@@ -955,7 +956,12 @@ internal static class LegacyAccountRemapper
                 foreach (var src in sourceSentenceProgresses)
                 {
                     if (!textIdMap.TryGetValue(src.TextId, out var newTextId)) continue;
-                    var remappedCoverage = RemapSentenceCoverage(src.SourceCoverageJson, src.TextId, textRevisionRemap, languageIdMap);
+                    var remappedCoverage = RemapSentenceCoverage(
+                        src.SourceCoverageJson,
+                        src.CreditedSegmentIndicesJson,
+                        src.TextId,
+                        textRevisionRemap,
+                        allSourceLanguageIdMap);
                     progressBatch.Add(new UserSentenceProgress
                     {
                         UserId = targetUserId,
@@ -1219,7 +1225,7 @@ internal static class LegacyAccountRemapper
                 AccountLifecycle.Audit(live, targetUserId, targetUserId, "legacy-backup-import", now);
                 await live.SaveChangesAsync(ct);
 
-                return new LegacyBackupCounts(
+                var importedCounts = new LegacyBackupCounts(
                     importedBooksCount,
                     textIdMap.Count,
                     wordIdMap.Count,
@@ -1240,6 +1246,13 @@ internal static class LegacyAccountRemapper
                     insertedBookmarks,
                     insertedProgress,
                     mergedStats.Count);
+
+                // Restore AutoDetectChangesEnabled before running the final pre-commit eligibility check.
+                live.ChangeTracker.AutoDetectChangesEnabled = previousAutoDetect;
+                if (verifyEligibilityInTx != null)
+                    await verifyEligibilityInTx(live, true, ct);
+
+                return importedCounts;
             }
             finally
             {
@@ -1288,38 +1301,67 @@ internal static class LegacyAccountRemapper
 
     internal static string? RemapSentenceCoverage(
         string? rawJson,
+        string? creditedSegmentIndicesJson,
         int oldTextId,
         Dictionary<int, (string OldRevision, string NewRevision)> textRevisionRemap,
-        Dictionary<int, int> languageIdMap)
+        IReadOnlyDictionary<int, int> allSourceLanguageIdMap)
     {
         if (string.IsNullOrWhiteSpace(rawJson)) return rawJson;
         var versions = SentenceSourceCoverage.ReadVersions(rawJson);
         if (versions.Count == 0) return rawJson;
 
         var hasTextRev = textRevisionRemap.TryGetValue(oldTextId, out var revPair);
+        HashSet<int>? fallbackCreditedIndices = null;
         var remapped = new Dictionary<string, SentenceSourceCoverage>(versions.Count, StringComparer.Ordinal);
         foreach (var (key, entry) in versions)
         {
+            var isRemappedCurrent = hasTextRev && string.Equals(key, revPair.OldRevision, StringComparison.Ordinal);
             var nextRev = hasTextRev && string.Equals(entry.SourceRevision, revPair.OldRevision, StringComparison.Ordinal)
                 ? revPair.NewRevision
                 : entry.SourceRevision;
-            var nextKey = hasTextRev && string.Equals(key, revPair.OldRevision, StringComparison.Ordinal)
-                ? revPair.NewRevision
-                : key;
-            var nextSource = entry.Source != null && languageIdMap.TryGetValue(entry.Source.LanguageId, out var mappedLang)
-                ? entry.Source with { LanguageId = mappedLang }
-                : entry.Source;
+            var nextKey = isRemappedCurrent ? revPair.NewRevision : key;
 
-            remapped[nextKey] = new SentenceSourceCoverage
+            SentenceSourceCoverage.ReadingSource? nextSource = null;
+            if (entry.Source != null)
             {
-                SourceRevision = nextRev,
-                Ranges = entry.Ranges,
-                LegacyIndices = entry.LegacyIndices,
-                CreditedIndices = entry.CreditedIndices,
-                HasStoredCreditedIndices = entry.HasStoredCreditedIndices,
-                Source = nextSource,
-                CreditedWordCount = entry.CreditedWordCount
-            };
+                nextSource = allSourceLanguageIdMap.TryGetValue(entry.Source.LanguageId, out var mappedLang)
+                    ? entry.Source with { LanguageId = mappedLang }
+                    : entry.Source with { LanguageId = 0 };
+            }
+
+            var creditedIndices = new HashSet<int>(entry.CreditedIndices);
+            if (!entry.HasStoredCreditedIndices)
+            {
+                fallbackCreditedIndices ??= SentenceSourceCoverage.ReadCreditedIndices(creditedSegmentIndicesJson);
+                creditedIndices.UnionWith(fallbackCreditedIndices);
+            }
+
+            if (remapped.TryGetValue(nextKey, out var existing))
+            {
+                foreach (var range in entry.Ranges)
+                    existing.Mark(range);
+                existing.LegacyIndices.UnionWith(entry.LegacyIndices);
+                existing.CreditedIndices.UnionWith(creditedIndices);
+                existing.CreditedWordCount += entry.CreditedWordCount;
+                if (nextSource != null && (isRemappedCurrent || existing.Source == null))
+                    existing.Source = nextSource;
+            }
+            else
+            {
+                var created = new SentenceSourceCoverage
+                {
+                    SourceRevision = nextRev,
+                    Ranges = [],
+                    LegacyIndices = [.. entry.LegacyIndices],
+                    CreditedIndices = creditedIndices,
+                    HasStoredCreditedIndices = true,
+                    Source = nextSource,
+                    CreditedWordCount = entry.CreditedWordCount
+                };
+                foreach (var range in entry.Ranges)
+                    created.Mark(range);
+                remapped[nextKey] = created;
+            }
         }
         return SentenceSourceCoverage.WriteVersions(remapped);
     }
@@ -1328,7 +1370,8 @@ internal static class LegacyAccountRemapper
         List<LegacyBackupMappedLanguage> Mapped,
         List<LegacyBackupMissingLanguage> Missing,
         List<string> DuplicateTargetCodes,
-        Dictionary<int, int> IdMap)> ResolveLanguagesAsync(
+        Dictionary<int, int> IdMap,
+        Dictionary<int, int> AllSourceLanguageIdMap)> ResolveLanguagesAsync(
         AppDbContext live, AppDbContext stage, Guid sourceOwner, CancellationToken ct)
     {
         var sourceLanguages = await stage.Languages.AsNoTracking().ToDictionaryAsync(l => l.LanguageId, ct);
@@ -1413,7 +1456,17 @@ internal static class LegacyAccountRemapper
             }
         }
 
-        return (mapped, missing, duplicateTargets, idMap);
+        var allSourceLanguageIdMap = new Dictionary<int, int>(idMap);
+        foreach (var (srcId, srcLang) in sourceLanguages)
+        {
+            if (!allSourceLanguageIdMap.ContainsKey(srcId) &&
+                targetByCode.TryGetValue(srcLang.Code.Trim(), out var targetLang))
+            {
+                allSourceLanguageIdMap[srcId] = targetLang.LanguageId;
+            }
+        }
+
+        return (mapped, missing, duplicateTargets, idMap, allSourceLanguageIdMap);
     }
 
     private static async Task<LegacyBackupCounts> ReadCountsAsync(AppDbContext stage, Guid sourceOwner, CancellationToken ct)
@@ -1457,8 +1510,14 @@ internal static class LegacyAccountRemapper
 
             var kept = new List<ReaderContentBlock>(blocks.Count);
             var dropped = 0;
+            var sawNull = false;
             foreach (var block in blocks)
             {
+                if (block == null)
+                {
+                    sawNull = true;
+                    continue;
+                }
                 if (string.Equals(block.Type, ReaderContentBlockTypes.Image, StringComparison.OrdinalIgnoreCase))
                 {
                     dropped++;
@@ -1467,8 +1526,8 @@ internal static class LegacyAccountRemapper
                 kept.Add(block);
             }
 
-            if (dropped == 0) return (raw, 0);
             if (kept.Count == 0) return (null, dropped);
+            if (dropped == 0 && !sawNull) return (raw, 0);
             return (JsonSerializer.Serialize(kept, StructuredContentJsonOptions), dropped);
         }
         catch (JsonException)

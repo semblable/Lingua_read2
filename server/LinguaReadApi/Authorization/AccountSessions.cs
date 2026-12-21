@@ -33,7 +33,7 @@ internal sealed record VerifiedAccountSession(AccountInstallation Installation, 
     public DateTimeOffset? IdleExpiresAt => Session.LastActivityAt + IdleLimit;
     public bool IsOperator => Access.Role == AccountAccess.Operator;
 
-    public AccountStatus Status(bool legacyBackupImportEnabled = false)
+    public AccountStatus Status(bool legacyBackupImportEnabled = false) // LEGACY-BACKUP-IMPORT
     {
         var capabilities = new List<string> { "study" };
         if (Access.Mode == AccountMode.SharedLocal) capabilities.Add("manage-profile");

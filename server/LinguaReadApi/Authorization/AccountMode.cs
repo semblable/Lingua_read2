@@ -44,7 +44,7 @@ public sealed class AccountRuntime
         InstallationId = installationId;
         if (!IsNewMode)
         {
-            LegacyBackupImportEnabled = false;
+            LegacyBackupImportEnabled = false; // LEGACY-BACKUP-IMPORT
             return;
         }
         // LEGACY-BACKUP-IMPORT

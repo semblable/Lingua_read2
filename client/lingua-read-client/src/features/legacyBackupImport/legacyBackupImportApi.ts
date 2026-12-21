@@ -96,6 +96,18 @@ export type LegacyBackupJobResponse = {
   summary: LegacyBackupImportSummary | null;
 };
 
+export class LegacyBackupApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'LegacyBackupApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function parseResponse<T>(response: Response): Promise<T> {
   if (isMultiUser() && response.status === 403) {
     window.dispatchEvent(new Event('linguaread:recheck'));
@@ -106,14 +118,15 @@ async function parseResponse<T>(response: Response): Promise<T> {
   const result = await response.json().catch(() => null);
   checkSessionResponse(response.status, result);
   if (!response.ok) {
-    throw new Error(
+    const code = typeof result?.code === 'string' ? result.code : undefined;
+    const message =
       result?.message ||
-        (response.status === 413
-          ? 'This backup file is larger than the 29 MB upload limit.'
-          : response.status === 429
-            ? 'Another import is currently running. Please retry in a moment.'
-            : 'Could not process the backup file. Check the file and try again.')
-    );
+      (response.status === 413
+        ? 'This backup file is larger than the 29 MB upload limit.'
+        : response.status === 429
+          ? 'Another import is currently running. Please retry in a moment.'
+          : 'Could not process the backup file. Check the file and try again.');
+    throw new LegacyBackupApiError(message, response.status, code);
   }
   return result as T;
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Card, Form, ListGroup, Spinner } from 'react-bootstrap';
 import {
+  LegacyBackupApiError,
   commitLegacyBackup,
   getLegacyBackupJob,
   previewLegacyBackup,
@@ -19,6 +20,7 @@ function isAbortError(error: unknown): boolean {
 export function LegacyBackupImportCard({ onImported }: { onImported?: () => Promise<void> | void }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const onImportedRef = useRef(onImported);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<LegacyBackupPreviewResponse | null>(null);
   const [job, setJob] = useState<LegacyBackupJobResponse | null>(null);
@@ -26,6 +28,10 @@ export function LegacyBackupImportCard({ onImported }: { onImported?: () => Prom
   const [pollFailures, setPollFailures] = useState(0);
   const [busy, setBusy] = useState<'preview' | 'commit' | null>(null);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    onImportedRef.current = onImported;
+  }, [onImported]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -40,26 +46,44 @@ export function LegacyBackupImportCard({ onImported }: { onImported?: () => Prom
     let active = true;
     const delayMs = POLL_INTERVAL_MS * Math.min(4, 1 + pollFailures);
     const timer = window.setTimeout(async () => {
+      let latest: LegacyBackupJobResponse;
       try {
-        const latest = await getLegacyBackupJob(job.jobId);
-        if (!active || !mountedRef.current) return;
-        setPollFailures(0);
-        setError('');
-        setJob(latest);
-        if (latest.status === 'completed') {
-          setPreview(null);
-          setSelectedFile(null);
-          if (fileInputRef.current) fileInputRef.current.value = '';
-          await onImported?.();
-        } else if (latest.status === 'failed') {
-          setPreview(null);
-        } else {
-          setPollTick(tick => tick + 1);
-        }
+        latest = await getLegacyBackupJob(job.jobId);
       } catch (err) {
         if (!active || !mountedRef.current || isAbortError(err)) return;
+        if (err instanceof LegacyBackupApiError && (err.status === 404 || err.status === 403)) {
+          setJob(null);
+          setPollFailures(0);
+          setPollTick(0);
+          setError(
+            err.status === 404
+              ? 'The server restarted or the import status expired. Refresh and check your library before trying again.'
+              : err.message || 'Account access is currently paused or disabled.'
+          );
+          return;
+        }
         setPollFailures(count => count + 1);
         setError(err instanceof Error ? err.message : 'Lost connection while checking import status.');
+        setPollTick(tick => tick + 1);
+        return;
+      }
+
+      if (!active || !mountedRef.current) return;
+      setPollFailures(0);
+      setError('');
+      setJob(latest);
+      if (latest.status === 'completed') {
+        setPreview(null);
+        setSelectedFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        try {
+          await onImportedRef.current?.();
+        } catch {
+          // Isolate post-import callback failures so they never re-trigger polling or fail banners.
+        }
+      } else if (latest.status === 'failed') {
+        setPreview(null);
+      } else {
         setPollTick(tick => tick + 1);
       }
     }, delayMs);
@@ -67,7 +91,7 @@ export function LegacyBackupImportCard({ onImported }: { onImported?: () => Prom
       active = false;
       window.clearTimeout(timer);
     };
-  }, [job, pollTick, pollFailures, onImported]);
+  }, [job, pollTick, pollFailures]);
 
   const handlePreview = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -119,10 +143,21 @@ export function LegacyBackupImportCard({ onImported }: { onImported?: () => Prom
     setPollTick(tick => tick + 1);
   };
 
+  const handleStartOver = () => {
+    setJob(null);
+    setPreview(null);
+    setSelectedFile(null);
+    setPollFailures(0);
+    setPollTick(0);
+    setError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
   const handleReset = () => {
     setPreview(null);
     setSelectedFile(null);
     setError('');
+    if (job?.status === 'failed') setJob(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -181,9 +216,14 @@ export function LegacyBackupImportCard({ onImported }: { onImported?: () => Prom
         {pollPaused && (
           <Alert variant="warning" role="status" className="d-flex align-items-center justify-content-between gap-2 flex-wrap">
             <span>Status checks paused after connection errors. Your import may still be running on the server.</span>
-            <Button type="button" size="sm" variant="outline-dark" onClick={handleRetryPoll}>
-              Retry status check
-            </Button>
+            <div className="d-flex gap-2">
+              <Button type="button" size="sm" variant="outline-dark" onClick={handleRetryPoll}>
+                Retry status check
+              </Button>
+              <Button type="button" size="sm" variant="outline-secondary" onClick={handleStartOver}>
+                Start over
+              </Button>
+            </div>
           </Alert>
         )}
 
@@ -200,6 +240,7 @@ export function LegacyBackupImportCard({ onImported }: { onImported?: () => Prom
                   setSelectedFile(event.target.files?.[0] ?? null);
                   setPreview(null);
                   setError('');
+                  if (job?.status === 'failed') setJob(null);
                 }}
               />
             </Form.Group>

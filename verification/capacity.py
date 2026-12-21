@@ -18,10 +18,13 @@ import math
 import os
 from pathlib import Path
 import random
+import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
+import threading
 from threading import Barrier, Event
 import time
 import uuid
@@ -33,6 +36,7 @@ HERE = Path(__file__).resolve().parent
 MIB = 1024 * 1024
 MEDIA = "/app/wwwroot/epub_assets"
 CAPS = {"api": (0.85, 384), "db": (0.65, 160), "web": (0.20, 64)}
+CHAPTERS = 12
 ROUNDS = 6
 REVIEWS = 18
 IMPORT_PERIOD = 6
@@ -157,17 +161,46 @@ class Stack:
 
 
 @contextmanager
-def isolated_stack(path, args, fault=False):
-    stack = Stack(path, args, fault)
+def isolated_stack(path, args, fault=False, *, stack=None):
+    if stack is None:
+        stack = Stack(path, args, fault)
+    install_sigterm = hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread()
+    previous_sigterm = None
+    if install_sigterm:
+        def _handle_sigterm(_signum, _frame):
+            raise SystemExit(143)
+
+        previous_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+    primary_error = None
     try:
-        stack.start()
-        yield stack
+        try:
+            stack.start()
+            yield stack
+        except BaseException as exc:
+            primary_error = exc
+            raise
+        finally:
+            down_error = None
+            try:
+                stack.compose("down", "--volumes", "--timeout", "10", timeout=75)
+            except BaseException as exc:
+                down_error = exc
+            try:
+                label = f"label=com.docker.compose.project={stack.name}"
+                for kind in ("container", "volume", "network"):
+                    flags = ["--all", "-q"] if kind == "container" else ["-q"]
+                    require(not docker(kind, "ls", *flags, "--filter", label),
+                            f"Cleanup left a {kind} in {stack.name}")
+                if down_error is not None:
+                    raise down_error
+            except BaseException as cleanup_error:
+                if primary_error is not None:
+                    print(f"Cleanup error for {stack.name}: {cleanup_error}", file=sys.stderr)
+                else:
+                    raise
     finally:
-        stack.compose("down", "--volumes", "--timeout", "10", timeout=75)
-        label = f"label=com.docker.compose.project={stack.name}"
-        for kind in ("container", "volume", "network"):
-            flags = ["--all", "-q"] if kind == "container" else ["-q"]
-            require(not docker(kind, "ls", *flags, "--filter", label), f"Cleanup left a {kind} in {stack.name}")
+        if install_sigterm and previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 class Client:
@@ -435,10 +468,14 @@ def sample_cgroups(sampler, baseline, done):
     return {service: cgroup_summary(samples, *CAPS[service]) for service, samples in points.items()}
 
 
-def checked_book(client, peer, body):
+def checked_book(client, peer, body, expected_parts=None):
     book = json.loads(body)
     book_path = f"/api/books/{book['bookId']}"
-    require(client.json(book_path)["parts"], "Imported book has no text parts")
+    parts = client.json(book_path)["parts"]
+    require(parts, "Imported book has no text parts")
+    if expected_parts is not None:
+        require(len(parts) == expected_parts,
+                f"Imported book has {len(parts)} text parts; expected {expected_parts}")
     cover = "/" + book["coverImagePath"].lstrip("/")
     status, image, _ = client.request(cover)
     require(status == 200 and image.startswith(b"\x89PNG\r\n\x1a\n"), "Owner cannot read the imported artwork")
@@ -465,6 +502,12 @@ def overlap(records):
         "grades_during_import": sum(any(start < import_end and import_start < end for import_start, import_end in imports)
                                     for operation, _, start, end in records if operation == "srs_grade"),
     }
+
+
+def window_summary(records, window_start, window_end):
+    started_in_window = [record for record in records if window_start <= record[2] < window_end]
+    overlapping = [record for record in records if record[2] < window_end and record[3] >= window_start]
+    return {"http": latency(started_in_window), "overlap": overlap(overlapping)}
 
 
 def workload(stack, big, small, duration=None, cgroup_version=None):
@@ -566,7 +609,7 @@ def workload(stack, big, small, duration=None, cgroup_version=None):
         if last_review is None or fresh.json("/api/srs/last-review")["srsReviewLogId"] != last_review:
             failures.append("Last SRS grade did not persist across sessions")
     for client, peer, body in checks:
-        checked_book(client, peer, body)
+        checked_book(client, peer, body, expected_parts=CHAPTERS)
     result = {"duration_seconds": round(elapsed, 2), "utc_elapsed_seconds": round(utc_elapsed, 2),
               "http": latency(records), "resources": resources,
               "overlap": overlap(records),
@@ -588,10 +631,8 @@ def workload(stack, big, small, duration=None, cgroup_version=None):
         result["windows"] = []
         for begin in range(0, duration, WINDOW_SECONDS):
             end = min(begin + WINDOW_SECONDS, duration)
-            window = [record for record in records if started + begin <= record[2] < started + end]
             result["windows"].append({"start_second": begin, "end_second": end,
-                                      "http": latency(window),
-                                      "overlap": overlap(window)})
+                                      **window_summary(records, started + begin, started + end)})
     else:
         result["media_quota"] = quota_check(stack, small, *importers)
         result["database_quota"] = database_quota_check(stack, small, importers[0], readers[0])
@@ -607,12 +648,12 @@ def quota_check(stack, small, owner, peer):
                 f"Wrong response when owner media is over quota: {status} {body[:300]!r}")
         peer_status, peer_body = peer.upload(small, "Peer import during owner quota rejection")
         require(peer_status == 201, f"Peer import failed while the owner was over quota: {peer_status}")
-        checked_book(peer, owner, peer_body)
+        checked_book(peer, owner, peer_body, expected_parts=1)
     finally:
         stack.command_in("api", "rm", "-f", "--", marker)
     recovered, recovered_body = owner.upload(small, "Import after owner media cleanup")
     require(recovered == 201, f"Owner import did not recover after freeing quota: {recovered}")
-    checked_book(owner, peer, recovered_body)
+    checked_book(owner, peer, recovered_body, expected_parts=1)
     return {"owner_over_quota": status, "peer_success": peer_status, "after_cleanup": recovered}
 
 
@@ -636,7 +677,7 @@ def database_quota_check(stack, small, importer, reader):
         stack.command_in("db", "sh", "-ec", f"rm -f -- {marker}")
     recovered, body = importer.upload(small, "Import after database quota cleanup")
     require(recovered == 201, f"Import after freeing database quota returned {recovered}")
-    checked_book(importer, reader, body)
+    checked_book(importer, reader, body, expected_parts=1)
     return {"logical_database_bytes": measured_bytes, "import_over_quota": status,
             "existing_review_readable": True, "after_cleanup": recovered}
 
@@ -658,7 +699,7 @@ def disk_full(stack, big, small, expected_status):
     require(not stack.command_in("api", "find", MEDIA, "-type", "f"), "Failed import left extracted files")
     recovered, body = owner.upload(small, "Import after disk-full cleanup")
     require(recovered == 201, f"Import after media ENOSPC returned {recovered}")
-    checked_book(owner, peer, body)
+    checked_book(owner, peer, body, expected_parts=1)
     return {"limit_bytes": 4 * MIB, "exhaustion_http_status": status, "kernel_enospc": True,
             "partial_book_or_media": False, "recovery_http_status": recovered}
 
@@ -682,12 +723,12 @@ def main():
                     "\n".join("{{json ." + key + "}}" for key in host_fields)).splitlines())))
     if duration:
         require(host["CgroupVersion"] in ("1", "2"), "Sustained resource sampling requires Linux container cgroups")
-    big, small = epub(12), epub(1)
+    big, small = epub(CHAPTERS), epub(1)
     result = {"utc": datetime.now(timezone.utc).isoformat(), "image_refs": refs, "image_ids": images,
               "host": host,
               "container_limits": {service: {"cpus": cpus, "ram_mib": memory, "ram_and_swap_mib": memory * 2}
                                    for service, (cpus, memory) in CAPS.items()},
-              "epub": {"bytes": len(big), "chapters": 12, "images": 12, "small_bytes": len(small)}}
+              "epub": {"bytes": len(big), "chapters": CHAPTERS, "images": CHAPTERS, "small_bytes": len(small)}}
     with tempfile.TemporaryDirectory(prefix="linguaread-capacity-") as directory:
         path = Path(directory)
         (path / "empty.env").touch()
@@ -715,6 +756,11 @@ def main():
         require(all(all(window["overlap"].values()) for window in measured["windows"]
                     if window["end_second"] - window["start_second"] == WINDOW_SECONDS),
                 "A full workload window did not contain both forms of overlap")
+    else:
+        require(measured["http"]["epub_import"]["requests"] == ROUNDS * 2
+                and measured["http"]["srs_due"]["requests"] == REVIEWS * 2
+                and measured["http"]["srs_grade"]["requests"] == REVIEWS * 2,
+                "The short workload did not complete all planned requests")
 
 
 if __name__ == "__main__":

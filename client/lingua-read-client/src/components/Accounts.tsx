@@ -364,7 +364,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       : !signingOut && <a className="btn btn-primary" href="/">Continue</a>}
   </>);
   return <>
-    {offlineCheck && <div ref={el => { retryPanel.current = el; setRetryPanelEl(el); }} onKeyDown={event => event.stopPropagation()}>{frame(<>
+    {offlineCheck && <div ref={el => { retryPanel.current = el; setRetryPanelEl(el); }} className="position-fixed top-0 start-0 w-100 h-100 overflow-auto bg-body" style={{ zIndex: 1060 }} onKeyDown={event => event.stopPropagation()}>{frame(<>
       <h1 className="h4">Unable to verify session</h1>
       <p>Reconnect to the server and try again.</p>
       <Button disabled={retryingOffline} onClick={() => {

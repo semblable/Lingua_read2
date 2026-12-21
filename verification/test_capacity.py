@@ -1,7 +1,10 @@
+import io
+import json
 import unittest
 from unittest.mock import patch
 
-from capacity import cgroup_summary, latency, paced_slots, read_cgroup
+from capacity import cgroup_summary, checked_book, isolated_stack, latency, paced_slots, read_cgroup, window_summary
+from db_quota import QUOTA_MOUNT, has_tablespace_enospc_log, validate_quota_error
 
 
 def cgroup_output(start, usage, periods, throttled, throttle_usec, io=""):
@@ -150,6 +153,154 @@ class CapacityMeasurements(unittest.TestCase):
 
         self.assertEqual(starts, [(0, 0), (2, 7), (3, 9)])
         self.assertEqual(now, 12)
+
+    def test_isolated_stack_sigterm_triggers_teardown_and_restores_handler(self):
+        events = []
+
+        class FakeStack:
+            name = "linguaread-test-sigterm"
+
+            def start(self):
+                events.append("start")
+
+            def compose(self, *args, timeout=30):
+                events.append(("compose", args, timeout))
+                return ""
+
+        captured = {}
+
+        def fake_signal(sig, handler):
+            if "installed" not in captured:
+                captured["installed"] = handler
+                return "previous-handler"
+            captured["restored"] = (sig, handler)
+            return captured["installed"]
+
+        with patch("capacity.signal.signal", side_effect=fake_signal), \
+                patch("capacity.signal.SIGTERM", 15, create=True), \
+                patch("capacity.docker", return_value=""):
+            with self.assertRaises(SystemExit) as ctx:
+                with isolated_stack(None, None, stack=FakeStack()):
+                    captured["installed"](15, None)
+
+        self.assertEqual(ctx.exception.code, 143)
+        self.assertEqual(events, ["start", ("compose", ("down", "--volumes", "--timeout", "10"), 75)])
+        self.assertEqual(captured["restored"], (15, "previous-handler"))
+
+    def test_isolated_stack_fails_on_leftover_resources(self):
+        class FakeStack:
+            name = "linguaread-test-orphan"
+
+            def start(self):
+                pass
+
+            def compose(self, *args, timeout=30):
+                return ""
+
+        for leftover_kind in ("container", "volume", "network"):
+            with self.subTest(kind=leftover_kind):
+                def fake_docker(kind, *_args, target=leftover_kind):
+                    return "orphan-id" if kind == target else ""
+
+                with patch("capacity.docker", side_effect=fake_docker):
+                    with self.assertRaisesRegex(RuntimeError, f"Cleanup left a {leftover_kind}"):
+                        with isolated_stack(None, None, stack=FakeStack()):
+                            pass
+
+    def test_isolated_stack_does_not_mask_primary_exception_on_cleanup_failure(self):
+        class FakeStack:
+            name = "linguaread-test-primary"
+
+            def start(self):
+                pass
+
+            def compose(self, *args, timeout=30):
+                raise RuntimeError("down failed")
+
+        stderr = io.StringIO()
+        with patch("capacity.docker", return_value=""), patch("sys.stderr", stderr):
+            with self.assertRaisesRegex(ValueError, "primary boom"):
+                with isolated_stack(None, None, stack=FakeStack()):
+                    raise ValueError("primary boom")
+        self.assertIn("down failed", stderr.getvalue())
+
+    def test_window_summary_counts_cross_boundary_overlap_without_double_counting_http(self):
+        records = [
+            ("epub_import", 201, 29.0, 32.0),
+            ("srs_grade", 200, 31.0, 31.2),
+        ]
+        first = window_summary(records, 0, 30)
+        second = window_summary(records, 30, 60)
+        self.assertEqual(set(first["http"]), {"epub_import"})
+        self.assertEqual(first["http"]["epub_import"]["requests"], 1)
+        self.assertEqual(set(second["http"]), {"srs_grade"})
+        self.assertEqual(second["http"]["srs_grade"]["requests"], 1)
+        self.assertEqual(second["overlap"]["grades_during_import"], 1)
+
+    def test_checked_book_validates_expected_parts(self):
+        class FakeClient:
+            def __init__(self, part_count):
+                self.part_count = part_count
+
+            def json(self, path):
+                return {"parts": [{"textId": idx} for idx in range(self.part_count)]}
+
+            def request(self, path):
+                return 200, b"\x89PNG\r\n\x1a\nrest", {}
+
+        class FakePeer:
+            def request(self, path):
+                return 404, b"", {}
+
+        body = json.dumps({"bookId": 7, "coverImagePath": "/media/cover.png"}).encode()
+        checked_book(FakeClient(12), FakePeer(), body, expected_parts=12)
+        with self.assertRaisesRegex(RuntimeError, "expected 12"):
+            checked_book(FakeClient(11), FakePeer(), body, expected_parts=12)
+
+    def test_validate_quota_error_enforces_exact_json_and_blocks_path_leaks(self):
+        valid = json.dumps({
+            "message": "No partial book was saved. Please free space and retry."
+        }).encode("utf-8")
+        self.assertEqual(
+            validate_quota_error(507, valid),
+            {
+                "status_ok": True,
+                "valid_json_message": True,
+                "reported_rollback": True,
+                "offered_recovery": True,
+            },
+        )
+        malformed_cases = [
+            b"not json at all",
+            b"\xff\xfe",
+            json.dumps({"message": "No partial book was saved. Please free space.", "detail": "extra"}).encode(),
+        ]
+        for payload in malformed_cases:
+            with self.subTest(malformed=payload):
+                result = validate_quota_error(507, payload)
+                self.assertFalse(result["valid_json_message"])
+                self.assertFalse(result["reported_rollback"])
+                self.assertFalse(result["offered_recovery"])
+        leak_cases = [
+            json.dumps({"message": "No partial book was saved. Free space near pg_tblspc/16384."}).encode(),
+            json.dumps({"message": f"No partial book was saved. Free space on {QUOTA_MOUNT}."}).encode(),
+        ]
+        for payload in leak_cases:
+            with self.subTest(leak=payload):
+                result = validate_quota_error(507, payload)
+                self.assertTrue(result["valid_json_message"])
+                self.assertTrue(result["reported_rollback"])
+                self.assertFalse(result["offered_recovery"])
+
+    def test_has_tablespace_enospc_log(self):
+        log = "\n".join([
+            "2026-12-21 ERROR:  53100: could not extend file \"pg_tblspc/16384/PG_18/16385/16390\": No space left on device",
+            "2026-12-21 INFO:  checkpoint complete",
+        ])
+        self.assertTrue(has_tablespace_enospc_log(log, "16384"))
+        self.assertFalse(has_tablespace_enospc_log(log, "99999"))
+        self.assertFalse(has_tablespace_enospc_log("ERROR: pg_tblspc/16384/: No space left on device", "16384"))
+        self.assertFalse(has_tablespace_enospc_log("ERROR: 53100: pg_tblspc/16384/: permission denied", "16384"))
 
 
 if __name__ == "__main__":

@@ -40,6 +40,8 @@ namespace LinguaReadApi.Controllers
         private readonly IWebHostEnvironment? _env;
         /// <summary>Where uploaded audiobook media lives; tests use an isolated temp directory.</summary>
         internal string? WebRoot { get; init; }
+        /// <summary>Override for tests simulating cross-platform asset directory deletion failures.</summary>
+        internal Action<string>? DeleteAssetDirectory { get; init; }
         private string EffectiveWebRoot => BookAssetStorage.ResolveWebRoot(WebRoot, _env);
         private static readonly JsonSerializerOptions StructuredContentJsonOptions = new(JsonSerializerDefaults.Web)
         {
@@ -464,7 +466,7 @@ namespace LinguaReadApi.Controllers
                 await _context.Books.AsNoTracking().AnyAsync(b => b.BookId == pendingCommit.BookId && b.UserId == userId);
 
             ObjectResult RolledBack(Exception failure) =>
-                failure.GetBaseException() is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.DiskFull }
+                LinguaReadNpgsqlRetryingExecutionStrategy.IsPostgresDiskFull(failure)
                     ? StatusCode(StatusCodes.Status507InsufficientStorage, new
                     {
                         message = "The database is out of space. No partial book was saved. Ask the host to free space before retrying."
@@ -2177,9 +2179,18 @@ namespace LinguaReadApi.Controllers
         private void CleanupBookAssets(Guid userId, int bookId)
         {
             var assetDirectory = Path.Combine(EffectiveWebRoot, "epub_assets", userId.ToString(), bookId.ToString());
-            if (Directory.Exists(assetDirectory))
+            if (!Directory.Exists(assetDirectory))
             {
-                Directory.Delete(assetDirectory, recursive: true);
+                return;
+            }
+
+            try
+            {
+                (DeleteAssetDirectory ?? (path => Directory.Delete(path, recursive: true)))(assetDirectory);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to clean up book assets at {AssetDirectory}", assetDirectory);
             }
         }
 

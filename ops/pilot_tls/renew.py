@@ -27,11 +27,35 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
+class LockRetainedError(RuntimeError):
+    pass
+
+
 def docker(*args, timeout=60):
     # Output can include private details. Never relay it on failure.
     result = subprocess.run(["docker", *args], timeout=timeout, capture_output=True, check=False)
     require(result.returncode == 0, "Docker step failed: " + args[0])
     return result.stdout.decode().strip()
+
+
+def docker_run_named(name, *args, timeout=60):
+    try:
+        return docker("run", "--rm", "--pull", "never", "--name", name, *args, timeout=timeout)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        try:
+            stop = subprocess.run(["docker", "stop", "--time", "10", name], timeout=30, capture_output=True, check=False)
+            ps = subprocess.run(["docker", "ps", "-aq", "--filter", f"name=^{name}$"],
+                                timeout=15, capture_output=True, check=False)
+            stop_stderr = (stop.stderr or b"").lower()
+            stop_ok = stop.returncode == 0 or b"no such container" in stop_stderr
+            confirmed = stop_ok and ps.returncode == 0 and not ps.stdout.strip()
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            confirmed = False
+        if confirmed:
+            raise RuntimeError(f"Docker step timed out or interrupted after stopping {name}") from None
+        raise LockRetainedError(
+            f"Docker step timed out or interrupted; confirm {name} stopped before removing tls-operation.lock"
+        ) from None
 
 
 def local_engine():
@@ -92,14 +116,17 @@ def probe(host, port, expected, trust):
 
 def replace(target, data):
     require(target.resolve() == target, "Unexpected redirected file")
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    temp_path = None
     try:
-        os.replace(f.name, target)
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+            temp_path = Path(f.name)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, target)
     finally:
-        Path(f.name).unlink(missing_ok=True)
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 class Deployment:
@@ -195,21 +222,21 @@ def acme(root, host, volume, zone, candidate=None):
     hooks = ["--mount", f"type=bind,src={hook},dst=/hook.py,readonly",
              "--mount", f"type=bind,src={secret},dst=/run/secrets/desec,readonly",
              "-e", "PILOT_HOST=" + host, "-e", "PILOT_ZONE=" + zone]
-    docker("run", "--rm", "--pull", "never", *hooks, "--entrypoint", "python", CERTBOT, "/hook.py", "preflight")
+    docker_run_named(PROJECT + "-preflight", *hooks, "--entrypoint", "python", CERTBOT, "/hook.py", "preflight",
+                     timeout=60)
     command = (["certonly", "--server", STAGING, "--agree-tos", "--register-unsafely-without-email", "-d", host]
                if staging else ["renew", "--server", LIVE])
-    docker("run", "--rm", "--pull", "never", "--name", PROJECT + "-renew",
-           "--mount", mount, *hooks, CERTBOT, *command,
-           "--cert-name", host, "--non-interactive", "--no-directory-hooks", "--manual",
-           "--preferred-challenges", "dns", "--manual-auth-hook", "python /hook.py auth",
-           "--manual-cleanup-hook", "python /hook.py cleanup", timeout=2400)
+    docker_run_named(PROJECT + "-renew", "--mount", mount, *hooks, CERTBOT, *command,
+                     "--cert-name", host, "--non-interactive", "--no-directory-hooks", "--manual",
+                     "--preferred-challenges", "dns", "--manual-auth-hook", "python /hook.py auth",
+                     "--manual-cleanup-hook", "python /hook.py cleanup", timeout=2400)
     check_volume(True)
     if staging:
         return
-    docker("run", "--rm", "--pull", "never", "--network", "none", "--mount", mount + ",readonly",
-           "--mount", f"type=bind,src={candidate},dst=/out", "--entrypoint", "sh", CERTBOT,
-           "-c", 'set -eu; umask 077; cd "/etc/letsencrypt/live/$1"; cp -L fullchain.pem privkey.pem /out/',
-           "copy", host)
+    docker_run_named(PROJECT + "-copy", "--network", "none", "--mount", mount + ",readonly",
+                     "--mount", f"type=bind,src={candidate},dst=/out", "--entrypoint", "sh", CERTBOT,
+                     "-c", 'set -eu; umask 077; cd "/etc/letsencrypt/live/$1"; cp -L fullchain.pem privkey.pem /out/',
+                     "copy", host, timeout=60)
 
 
 def run(root, action):
@@ -240,6 +267,25 @@ def run(root, action):
         print("Renewal installed and verified" if site.install(Path(candidate)) else "Certificate unchanged")
 
 
+def execute_cli(action, root):
+    if action == "check":
+        run(root, action)
+        return
+    # Excludes a second launch during both issuance and deployment.
+    # Investigate an interrupted job before clearing its stale lock.
+    lock = root / "tls-operation.lock"
+    lock.touch(exist_ok=False)
+    retain_lock = False
+    try:
+        run(root, action)
+    except LockRetainedError:
+        retain_lock = True
+        raise
+    finally:
+        if not retain_lock:
+            lock.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("check", "rehearse", "renew"))
@@ -247,17 +293,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     root = args.private_directory.resolve(strict=True)
     try:
-        if args.action == "check":
-            run(root, args.action)
-        else:
-            # Excludes a second launch during both issuance and deployment.
-            # Investigate an interrupted job before clearing its stale lock.
-            lock = root / "tls-operation.lock"
-            lock.touch(exist_ok=False)
-            try:
-                run(root, args.action)
-            finally:
-                lock.unlink()
+        execute_cli(args.action, root)
+    except KeyboardInterrupt:
+        print("Pilot TLS check interrupted.", file=sys.stderr)
+        sys.exit(1)
     except Exception as error:
         print("Pilot TLS check failed.", str(error) if isinstance(error, RuntimeError) else type(error).__name__,
               file=sys.stderr)

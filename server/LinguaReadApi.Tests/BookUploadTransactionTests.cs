@@ -142,36 +142,358 @@ public class BookUploadTransactionTests
         }
     }
 
+    [Fact]
+    public void RetryingExecutionStrategy_DoesNotRetryDiskFull_ButRetriesTransientErrors()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=localhost;Database=lingua_read_test")
+            .Options;
+        using var context = new AppDbContext(options);
+        var strategy = new LinguaReadNpgsqlRetryingExecutionStrategy(
+            context,
+            maxRetryCount: 5,
+            maxRetryDelay: TimeSpan.FromSeconds(30),
+            errorCodesToAdd: null);
+
+        var diskFull = CreatePostgresException(Npgsql.PostgresErrorCodes.DiskFull);
+        var wrappedDiskFull = new DbUpdateException("Chapter write failed", diskFull);
+        var aggregateDiskFull = new AggregateException("Multiple failures", diskFull);
+        var serializationFailure = CreatePostgresException(Npgsql.PostgresErrorCodes.SerializationFailure);
+        var deadlockDetected = CreatePostgresException(Npgsql.PostgresErrorCodes.DeadlockDetected);
+        var uniqueViolation = CreatePostgresException(Npgsql.PostgresErrorCodes.UniqueViolation);
+
+        Assert.False(strategy.ShouldRetryForTesting(diskFull));
+        Assert.False(strategy.ShouldRetryForTesting(wrappedDiskFull));
+        Assert.False(strategy.ShouldRetryForTesting(aggregateDiskFull));
+        Assert.True(strategy.ShouldRetryForTesting(serializationFailure));
+        Assert.True(strategy.ShouldRetryForTesting(deadlockDetected));
+        Assert.False(strategy.ShouldRetryForTesting(uniqueViolation));
+    }
+
+    [Fact]
+    public async Task Upload_DiskFullWithRetryingStrategy_RunsOnceCleansAssetsAndRecovers()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lingua-diskfull-{Guid.NewGuid():N}");
+        try
+        {
+            await using var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            var outage = new ChapterOutage(diskFull: true);
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(connection)
+                .AddInterceptors(outage)
+                .ReplaceService<IExecutionStrategyFactory, NpgsqlLikeRetryFactory>()
+                .Options;
+            await using var context = new AppDbContext(options);
+            await context.Database.EnsureCreatedAsync();
+            var user = Guid.NewGuid();
+            context.Users.Add(new User { Id = user, UserName = "diskfull-test" });
+            context.Languages.Add(new Language { LanguageId = 1, Name = "English", Code = "en" });
+            await context.SaveChangesAsync();
+
+            string? asset = null;
+            context.SavingChanges += (_, _) =>
+            {
+                if (!context.ChangeTracker.Entries<Text>().Any(e => e.State == EntityState.Added)) return;
+                var book = context.ChangeTracker.Entries<Book>().Single().Entity;
+                asset = Path.Combine(root, "epub_assets", user.ToString(), book.BookId.ToString(), "cover.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
+                File.WriteAllText(asset, "image");
+            };
+
+            var channel = new WordLinkingChannel();
+            var controller = new BooksController(context, NullLogger<BooksController>.Instance, new ChapterDetectionService(), wordLinkingChannel: channel)
+            {
+                WebRoot = root,
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.ToString())], "test"))
+                    }
+                }
+            };
+
+            outage.Armed = true;
+            using (var stream = new MemoryStream(Encoding.UTF8.GetBytes("First paragraph here.\n\nAnother paragraph here.")))
+            {
+                var failedResult = await controller.UploadBook(new UploadBookDto
+                {
+                    File = new FormFile(stream, 0, stream.Length, "File", "book.txt"),
+                    LanguageId = 1,
+                    Tags = ["imported"],
+                    SplitMethod = "paragraph",
+                    MaxSegmentSize = 10
+                });
+
+                var failure = Assert.IsType<ObjectResult>(failedResult.Result);
+                Assert.Equal(StatusCodes.Status507InsufficientStorage, failure.StatusCode);
+                var response = System.Text.Json.JsonSerializer.Serialize(failure.Value);
+                Assert.Contains("free space", response);
+                Assert.DoesNotContain("pg_tblspc", response);
+            }
+
+            Assert.Equal(1, outage.Attempts);
+            Assert.NotNull(asset);
+            Assert.False(Directory.Exists(Path.GetDirectoryName(asset)!));
+            Assert.Empty(await context.Books.AsNoTracking().ToListAsync());
+            Assert.Empty(await context.Texts.AsNoTracking().ToListAsync());
+            Assert.Empty(await context.Tags.AsNoTracking().ToListAsync());
+            Assert.Empty(await context.BookTags.AsNoTracking().ToListAsync());
+            Assert.Equal(0, channel.Reader.Count);
+
+            // Recovery: after the outage is cleared, a subsequent upload on the same controller/context succeeds.
+            outage.Armed = false;
+            using (var retryStream = new MemoryStream(Encoding.UTF8.GetBytes("First paragraph here.\n\nAnother paragraph here.")))
+            {
+                var recoveredResult = await controller.UploadBook(new UploadBookDto
+                {
+                    File = new FormFile(retryStream, 0, retryStream.Length, "File", "book.txt"),
+                    LanguageId = 1,
+                    Tags = ["imported"],
+                    SplitMethod = "paragraph",
+                    MaxSegmentSize = 10
+                });
+
+                Assert.IsType<CreatedAtActionResult>(recoveredResult.Result);
+            }
+
+            await using var verify = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+            Assert.Single(await verify.Books.ToListAsync());
+            Assert.Single(await verify.BookTags.ToListAsync());
+            Assert.Equal(2, await verify.Texts.CountAsync());
+            Assert.Equal(2, channel.Reader.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Upload_DiskFullWithLockedArtworkFile_StillReturns507()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lingua-locked-{Guid.NewGuid():N}");
+        try
+        {
+            await using var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            var outage = new ChapterOutage(diskFull: true);
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(connection)
+                .AddInterceptors(outage)
+                .ReplaceService<IExecutionStrategyFactory, NpgsqlLikeRetryFactory>()
+                .Options;
+            await using var context = new AppDbContext(options);
+            await context.Database.EnsureCreatedAsync();
+            var user = Guid.NewGuid();
+            context.Users.Add(new User { Id = user, UserName = "locked-asset-test" });
+            context.Languages.Add(new Language { LanguageId = 1, Name = "English", Code = "en" });
+            await context.SaveChangesAsync();
+
+            string? asset = null;
+            context.SavingChanges += (_, _) =>
+            {
+                if (!context.ChangeTracker.Entries<Text>().Any(e => e.State == EntityState.Added)) return;
+                var book = context.ChangeTracker.Entries<Book>().Single().Entity;
+                asset = Path.Combine(root, "epub_assets", user.ToString(), book.BookId.ToString(), "cover.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
+                File.WriteAllText(asset, "image");
+            };
+
+            var deleteAttempted = false;
+            var channel = new WordLinkingChannel();
+            var controller = new BooksController(context, NullLogger<BooksController>.Instance, new ChapterDetectionService(), wordLinkingChannel: channel)
+            {
+                WebRoot = root,
+                DeleteAssetDirectory = _ =>
+                {
+                    deleteAttempted = true;
+                    throw new IOException("Simulated locked asset directory");
+                },
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.ToString())], "test"))
+                    }
+                }
+            };
+
+            outage.Armed = true;
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes("First paragraph here.\n\nAnother paragraph here."));
+            var result = await controller.UploadBook(new UploadBookDto
+            {
+                File = new FormFile(stream, 0, stream.Length, "File", "book.txt"),
+                LanguageId = 1,
+                Tags = ["imported"],
+                SplitMethod = "paragraph",
+                MaxSegmentSize = 10
+            });
+
+            var failure = Assert.IsType<ObjectResult>(result.Result);
+            Assert.Equal(StatusCodes.Status507InsufficientStorage, failure.StatusCode);
+            var response = System.Text.Json.JsonSerializer.Serialize(failure.Value);
+            Assert.Contains("free space", response);
+            Assert.DoesNotContain("pg_tblspc", response);
+            Assert.True(deleteAttempted);
+            Assert.NotNull(asset);
+            Assert.True(File.Exists(asset));
+            Assert.Equal(1, outage.Attempts);
+            Assert.Empty(await context.Books.AsNoTracking().ToListAsync());
+            Assert.Empty(await context.Texts.AsNoTracking().ToListAsync());
+            Assert.Equal(0, channel.Reader.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("rollback", 507)]
+    [InlineData("committed", 201)]
+    [InlineData("verification_failed", 500)]
+    public async Task CommitFailure_DiskFull_HandlesAllThreeVerificationOutcomes(string outcome, int expectedStatus)
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lingua-commit-diskfull-{Guid.NewGuid():N}");
+        try
+        {
+            await using var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            var verificationFailure = new VerificationFailureInterceptor();
+            var failure = new CommitFailure(
+                afterCommit: outcome == "committed",
+                diskFull: true,
+                onTriggered: outcome == "verification_failed" ? () => verificationFailure.Armed = true : null);
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(connection)
+                .AddInterceptors(failure, verificationFailure)
+                .ReplaceService<IExecutionStrategyFactory, NpgsqlLikeRetryFactory>()
+                .Options;
+            await using var context = new AppDbContext(options);
+            await context.Database.EnsureCreatedAsync();
+            var user = Guid.NewGuid();
+            context.Users.Add(new User { Id = user, UserName = "commit-diskfull-test" });
+            context.Languages.Add(new Language { LanguageId = 1, Name = "English", Code = "en" });
+            await context.SaveChangesAsync();
+
+            string? asset = null;
+            context.SavingChanges += (_, _) =>
+            {
+                if (!context.ChangeTracker.Entries<Text>().Any(e => e.State == EntityState.Added)) return;
+                var book = context.ChangeTracker.Entries<Book>().Single().Entity;
+                asset = Path.Combine(root, "epub_assets", user.ToString(), book.BookId.ToString(), "cover.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
+                File.WriteAllText(asset, "image");
+            };
+
+            var channel = new WordLinkingChannel();
+            var controller = new BooksController(context, NullLogger<BooksController>.Instance, new ChapterDetectionService(), wordLinkingChannel: channel)
+            {
+                WebRoot = root,
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.ToString())], "test"))
+                    }
+                }
+            };
+
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes("First paragraph here.\n\nAnother paragraph here."));
+            failure.Armed = true;
+            var result = await controller.UploadBook(new UploadBookDto
+            {
+                File = new FormFile(stream, 0, stream.Length, "File", "book.txt"),
+                LanguageId = 1,
+                SplitMethod = "paragraph",
+                MaxSegmentSize = 10
+            });
+
+            verificationFailure.Armed = false;
+            context.ChangeTracker.Clear();
+            Assert.Null(context.Database.CurrentTransaction);
+            Assert.Equal(1, failure.Attempts);
+            Assert.NotNull(asset);
+
+            if (outcome == "committed")
+            {
+                Assert.IsType<CreatedAtActionResult>(result.Result);
+                Assert.Single(await context.Books.ToListAsync());
+                Assert.Equal(2, await context.Texts.CountAsync());
+                Assert.Equal(2, channel.Reader.Count);
+                Assert.True(File.Exists(asset));
+            }
+            else if (outcome == "rollback")
+            {
+                var error = Assert.IsType<ObjectResult>(result.Result);
+                Assert.Equal(expectedStatus, error.StatusCode);
+                var response = System.Text.Json.JsonSerializer.Serialize(error.Value);
+                Assert.Contains("free space", response);
+                Assert.DoesNotContain("pg_tblspc", response);
+                Assert.Empty(await context.Books.ToListAsync());
+                Assert.False(File.Exists(asset));
+                Assert.Equal(0, channel.Reader.Count);
+            }
+            else
+            {
+                var error = Assert.IsType<ObjectResult>(result.Result);
+                Assert.Equal(expectedStatus, error.StatusCode);
+                Assert.Equal("Unable to confirm book import. Check your library before retrying.", error.Value);
+                Assert.True(File.Exists(asset));
+                Assert.Equal(0, channel.Reader.Count);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static Npgsql.PostgresException CreatePostgresException(string sqlState) =>
+        new("Simulated PostgreSQL error pg_tblspc/fixture", "ERROR", "ERROR", sqlState);
+
     private sealed class ChapterOutage(bool diskFull) : SaveChangesInterceptor
     {
         public bool Armed;
+        public int Attempts;
         private bool failed;
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
             InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
             if (Armed && (failed || eventData.Context!.ChangeTracker.Entries<Text>().Any(e => e.State == EntityState.Added)))
             {
+                Attempts++;
                 failed = true;
                 if (diskFull)
-                    throw new DbUpdateException("Chapter write failed", new Npgsql.PostgresException(
-                        "Could not extend file pg_tblspc/fixture", "ERROR", "ERROR", Npgsql.PostgresErrorCodes.DiskFull));
+                    throw new DbUpdateException("Chapter write failed", CreatePostgresException(Npgsql.PostgresErrorCodes.DiskFull));
                 throw new DbUpdateException("Database unavailable, including compensating writes.");
             }
             return base.SavingChangesAsync(eventData, result, cancellationToken);
         }
     }
 
-    private sealed class CommitFailure(bool afterCommit) : DbTransactionInterceptor
+    private sealed class CommitFailure(bool afterCommit, bool diskFull = false, Action? onTriggered = null) : DbTransactionInterceptor
     {
         public bool Armed;
         public int Attempts;
+        private Exception CreateException(string message) => diskFull
+            ? new DbUpdateException(message, CreatePostgresException(Npgsql.PostgresErrorCodes.DiskFull))
+            : new TimeoutException(message);
+
         public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
             TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
         {
             if (Armed)
             {
                 Attempts++;
-                if (!afterCommit) { Armed = false; throw new TimeoutException("Commit did not reach the server."); }
+                if (!afterCommit)
+                {
+                    Armed = false;
+                    onTriggered?.Invoke();
+                    throw CreateException("Commit did not reach the server.");
+                }
             }
             return new(result);
         }
@@ -179,8 +501,30 @@ public class BookUploadTransactionTests
         public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData,
             CancellationToken cancellationToken = default)
         {
-            if (Armed && afterCommit) { Armed = false; throw new TimeoutException("Commit acknowledgement lost."); }
+            if (Armed && afterCommit)
+            {
+                Armed = false;
+                onTriggered?.Invoke();
+                throw CreateException("Commit acknowledgement lost.");
+            }
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class VerificationFailureInterceptor : DbCommandInterceptor
+    {
+        public bool Armed;
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Armed)
+            {
+                throw new TimeoutException("Verification query timed out.");
+            }
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
 
@@ -192,5 +536,23 @@ public class BookUploadTransactionTests
     private sealed class CommitRetryStrategy(ExecutionStrategyDependencies dependencies) : ExecutionStrategy(dependencies, 2, TimeSpan.Zero)
     {
         protected override bool ShouldRetryOn(Exception exception) => exception is TimeoutException;
+    }
+
+    public sealed class NpgsqlLikeRetryFactory(ExecutionStrategyDependencies dependencies) : IExecutionStrategyFactory
+    {
+        public IExecutionStrategy Create() => new NpgsqlLikeRetryStrategy(dependencies);
+    }
+
+    private sealed class NpgsqlLikeRetryStrategy(ExecutionStrategyDependencies dependencies) : ExecutionStrategy(dependencies, 3, TimeSpan.Zero)
+    {
+        protected override bool ShouldRetryOn(Exception exception)
+        {
+            if (LinguaReadNpgsqlRetryingExecutionStrategy.IsPostgresDiskFull(exception))
+            {
+                return false;
+            }
+
+            return exception is TimeoutException or DbUpdateException;
+        }
     }
 }

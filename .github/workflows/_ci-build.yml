@@ -372,6 +372,17 @@ jobs:
       - name: Check password-free local boundary
         run: python3 verification/local_mode_config.py
 
+      - name: Test capacity counters and offline pilot TLS guards
+        run: |
+          python3 -B verification/test_capacity.py
+          if python3 -c "import requests, certifi" 2>/dev/null; then
+            python3 -B verification/pilot_tls.py
+          else
+            python3 -m venv "$RUNNER_TEMP/tls-test-venv"
+            "$RUNNER_TEMP/tls-test-venv/bin/pip" install --quiet requests certifi
+            "$RUNNER_TEMP/tls-test-venv/bin/python" -B verification/pilot_tls.py
+          fi
+
       # Host-side scripts run unattended (cron, first boot) where a typo only surfaces
       # as a missing backup or a half-provisioned host — lint them here instead.
       - name: Lint shell scripts

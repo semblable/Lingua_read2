@@ -8,10 +8,10 @@ profile for testing. Keep production invitations closed.
 ## Release evidence and remaining work
 
 The [21 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
-supersedes earlier checklists. [Staging 50627157206](https://github.com/semblable/Lingua_read2/actions/runs/50627157206)
-passed all 13 jobs at `73ac66b4`, including both recovery drills. The
-[evidence update at 0fc6b2c3](https://github.com/semblable/Lingua_read2/actions/runs/50760611931)
-also passed 13/13. See the [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
+supersedes earlier checklists. [Staging 50874927220](https://github.com/semblable/Lingua_read2/actions/runs/50874927220)
+passed 13/13 jobs at `94ab48bc`, following [50627157206](https://github.com/semblable/Lingua_read2/actions/runs/50627157206)
+at `73ac66b4` (including both recovery drills) and [50760611931](https://github.com/semblable/Lingua_read2/actions/runs/50760611931)
+at `0fc6b2c3`, both also 13/13. See the [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
 for trusted pilot TLS, phone network checks, touch emulation and disk pressure.
 Staging deploys the existing legacy site. A green run
 does not open either new mode for general use.
@@ -46,7 +46,10 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
    writers and verify the release images and complete checkpoint together.
 3. Six readers passed the real next-day visit. The [controlled inbox checks](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
    covered enrollment, password reset, host recovery, learner invitation,
-   address change and session revocation on restricted HTTPS installations.
+   address change and session revocation on the restricted `73ac66b4` HTTPS
+   installations (separate password-change notification receipt remains
+   unconfirmed; old-address alert delivery and invitation replay denial were
+   tested internally).
    Physical phone study remains open. The short staging EPUB run found
    high review latency. Keep bulk
    imports outside study sessions on that host. Set disk quotas and repeat

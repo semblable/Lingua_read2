@@ -56,10 +56,16 @@ test('touch reader saves, reviews and reopens study in a protected profile', asy
   expect((await wordSaved).status()).toBe(204);
   await lookup.getByRole('button', { name: 'Close word information' }).tap();
   await expect(lookup).toBeHidden();
+  await expect(word.locator('xpath=ancestor::*[@inert]')).toHaveCount(0);
 
-  await page.setViewportSize(landscape);
-  await expectViewport(page, landscape.width);
+  // Rotate portrait -> landscape while WordLookupSheet is open and confirm inert clears and landscape panel keeps translation.
   await word.tap();
+  await expect(lookup).toBeVisible();
+  await expect(word.locator('xpath=ancestor::*[@inert]')).toHaveCount(1);
+  await page.setViewportSize(landscape);
+  await expect(lookup).toBeHidden();
+  await expect(word.locator('xpath=ancestor::*[@inert]')).toHaveCount(0);
+  await expectViewport(page, landscape.width);
   const landscapeDefinition = page.getByRole('textbox', { name: 'Translation', exact: true });
   await expect(landscapeDefinition).toHaveValue(translation);
   await page.setViewportSize(portrait);

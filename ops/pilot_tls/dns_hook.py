@@ -23,15 +23,32 @@ class Challenge:
         self.auth = {"Authorization": "Token " + secret}
 
     def dns(self, resolver, kind):
-        response = self.http.get(resolver, params={"name": self.source, "type": kind},
-                                 headers={"Accept": "application/dns-json"}, timeout=12, allow_redirects=False)
-        if response.status_code != 200:
+        try:
+            response = self.http.get(resolver, params={"name": self.source, "type": kind},
+                                     headers={"Accept": "application/dns-json"}, timeout=12, allow_redirects=False)
+            if response.status_code != 200:
+                return set()
+            answer = response.json()
+        except (requests.RequestException, ValueError):
             return set()
-        answer = response.json()
-        if answer.get("Status") != 0:
+        if not isinstance(answer, dict) or answer.get("Status") != 0:
             return set()
-        return {(r["name"].lower().rstrip("."), r["type"], r["data"].rstrip("."))
-                for r in answer.get("Answer", [])}
+        answers = answer.get("Answer", [])
+        if not isinstance(answers, list):
+            return set()
+        result = set()
+        for r in answers:
+            if not isinstance(r, dict):
+                continue
+            name, rtype, data = r.get("name"), r.get("type"), r.get("data")
+            if (not isinstance(name, str) or not isinstance(rtype, int) or isinstance(rtype, bool)
+                    or not isinstance(data, str)):
+                continue
+            normalized = data.rstrip(".")
+            if rtype == 5:
+                normalized = normalized.lower()
+            result.add((name.lower().rstrip("."), rtype, normalized))
+        return result
 
     def visible(self, proof=None):
         for resolver in ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query"):
@@ -42,13 +59,38 @@ class Challenge:
                 return False
         return True
 
+    def _request_with_429_retry(self, method, url, **kwargs):
+        for attempt in range(3):
+            response = getattr(self.http, method)(url, **kwargs)
+            if response.status_code != 429 or attempt == 2:
+                return response
+            retry_after = response.headers.get("Retry-After")
+            delay = 2
+            if isinstance(retry_after, (str, int)) and not isinstance(retry_after, bool):
+                try:
+                    parsed = int(retry_after)
+                    if parsed >= 0:
+                        delay = min(max(parsed, 1), 10)
+                except ValueError:
+                    pass
+            time.sleep(delay)
+
     def records(self):
-        response = self.http.get(self.record, headers=self.auth, timeout=15, allow_redirects=False)
+        response = self._request_with_429_retry("get", self.record, headers=self.auth, timeout=15,
+                                                allow_redirects=False)
         if response.status_code == 404:
             return None
         if response.status_code != 200:
             raise RuntimeError("Cannot check existing DNS data")
-        return response.json()["records"]
+        try:
+            payload = response.json()
+        except ValueError:
+            raise RuntimeError("Cannot check existing DNS data") from None
+        if (not isinstance(payload, dict)
+                or not isinstance(payload.get("records"), list)
+                or not all(isinstance(item, str) for item in payload["records"])):
+            raise RuntimeError("Cannot check existing DNS data")
+        return payload["records"]
 
     def cleanup(self, proof):
         current = self.records()
@@ -56,7 +98,8 @@ class Challenge:
             return
         if current != ['"' + proof + '"']:
             raise RuntimeError("Unknown DNS contents. Refusing deletion")
-        response = self.http.delete(self.record, headers=self.auth, timeout=15, allow_redirects=False)
+        response = self._request_with_429_retry("delete", self.record, headers=self.auth, timeout=15,
+                                                allow_redirects=False)
         if response.status_code != 204:
             raise RuntimeError("Challenge cleanup failed")
 
@@ -65,7 +108,8 @@ class Challenge:
             raise RuntimeError("Delegation not confirmed")
         # POST is create-only. Never patch, replace or append to an occupied name.
         body = {"subname": "_acme-challenge", "type": "TXT", "ttl": 900, "records": ['"' + proof + '"']}
-        response = self.http.post(self.api, json=body, headers=self.auth, timeout=15, allow_redirects=False)
+        response = self._request_with_429_retry("post", self.api, json=body, headers=self.auth,
+                                                timeout=15, allow_redirects=False)
         if response.status_code != 201:
             raise RuntimeError("Challenge creation failed")
         deadline = time.monotonic() + 1200
@@ -78,7 +122,7 @@ class Challenge:
 
 def main(action):
     host = os.environ["PILOT_HOST"]
-    api = Challenge(host, os.environ["PILOT_ZONE"], Path("/run/secrets/desec").read_text().strip())
+    api = Challenge(host, os.environ["PILOT_ZONE"], Path("/run/secrets/desec").read_text(encoding="utf-8-sig").strip())
     if action == "preflight":
         if not api.visible() or api.records() is not None:
             raise RuntimeError("Expected an unused, dedicated delegation")

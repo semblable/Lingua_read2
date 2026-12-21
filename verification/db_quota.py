@@ -1,13 +1,12 @@
 """Rehearse PostgreSQL data-file ENOSPC in a disposable 32 MiB tablespace."""
 
 import argparse
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
 import uuid
 
-from capacity import MEDIA, MIB, Client, Stack, checked_book, docker, epub, require
+from capacity import MEDIA, MIB, Client, Stack, checked_book, docker, epub, isolated_stack, require
 
 
 QUOTA_MIB = 32
@@ -53,12 +52,46 @@ class QuotaStack(Stack):
         return set(self.command_in("api", "find", MEDIA, "-mindepth", "1").splitlines())
 
 
+def has_tablespace_enospc_log(log, tablespace_oid):
+    return any("53100" in line and f"pg_tblspc/{tablespace_oid}/" in line
+               and "No space left on device" in line for line in log.splitlines())
+
+
+def validate_quota_error(status, body):
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {
+            "status_ok": status == 507,
+            "valid_json_message": False,
+            "reported_rollback": False,
+            "offered_recovery": False,
+        }
+    valid_json_message = (isinstance(payload, dict) and set(payload) == {"message"}
+                          and isinstance(payload["message"], str))
+    if not valid_json_message:
+        return {
+            "status_ok": status == 507,
+            "valid_json_message": False,
+            "reported_rollback": False,
+            "offered_recovery": False,
+        }
+    message = payload["message"]
+    return {
+        "status_ok": status == 507,
+        "valid_json_message": True,
+        "reported_rollback": "No partial book was saved" in message,
+        "offered_recovery": ("free space" in message and "pg_tblspc" not in message
+                             and QUOTA_MOUNT not in message),
+    }
+
+
 def rehearse(stack, small, pressure):
     owner = Client.profile(stack.port, "Quota reader")
     peer = Client.profile(stack.port, "Quota peer")
     seed_status, seed_body = owner.upload(small, "Original book")
     require(seed_status == 201, f"Original EPUB import returned HTTP {seed_status}")
-    checked_book(owner, peer, seed_body)
+    checked_book(owner, peer, seed_body, expected_parts=1)
     seed_id = json.loads(seed_body)["bookId"]
     text_id = owner.json(f"/api/books/{seed_id}")["parts"][0]["textId"]
     word = owner.json("/api/words", {"textId": text_id, "term": "gato", "translation": "cat", "status": 2})
@@ -81,22 +114,20 @@ def rehearse(stack, small, pressure):
     before = stack.row_counts()
     media_before = stack.media_paths()
     require(media_before, "Original book artwork must exist before testing rollback")
-    since = datetime.now(timezone.utc).isoformat()
     try:
         # Write at most the free blocks reported by the verified private mount.
         stack.command_in("db", "dd", "if=/dev/zero", f"of={RESERVE}", "bs=1024",
                          f"count={available}", "status=none")
         require(stack.quota_free_kib() == 0, "The capped tablespace still has free blocks")
         failed_status, failed_body = owner.upload(pressure, TITLE, tag=TAG)
-        log = stack.compose("logs", "--no-color", "--since", since, "db")
-        require(any("53100" in line and f"pg_tblspc/{tablespace_oid}/" in line
-                    and "No space left on device" in line for line in log.splitlines()),
+        log = stack.compose("logs", "--no-color", "db")
+        require(has_tablespace_enospc_log(log, tablespace_oid),
                 f"Expected PostgreSQL ENOSPC in the quota tablespace, got HTTP {failed_status}")
         require(stack.row_counts() == before, "Failed import left book, text, tag or link rows")
         require(stack.media_paths() == media_before, "Failed import left or removed EPUB media")
         require([book["bookId"] for book in owner.json("/api/books")] == [seed_id],
                 "The library changed after the failed import")
-        checked_book(owner, peer, seed_body)
+        checked_book(owner, peer, seed_body, expected_parts=1)
         require(owner.json("/api/srs/last-review")["srsReviewLogId"] == receipt,
                 "The original study receipt could not be read while the tablespace was full")
         require(all(value["Running"] and not value["OOMKilled"] for value in stack.state().values()),
@@ -108,7 +139,7 @@ def rehearse(stack, small, pressure):
     require(recovered_kib > 0, "No free space after releasing the reserve")
     retry_status, retry_body = owner.upload(pressure, TITLE, tag=TAG)
     require(retry_status == 201, f"Retry returned HTTP {retry_status}")
-    checked_book(owner, peer, retry_body)
+    checked_book(owner, peer, retry_body, expected_parts=CHAPTERS)
     retry = json.loads(retry_body)
     require(retry["partCount"] == CHAPTERS and retry["tags"] == [TAG],
             "Retry did not create the expected chapters and tag")
@@ -120,6 +151,7 @@ def rehearse(stack, small, pressure):
             "The original book and single retry did not persist across sessions")
     require(fresh.json("/api/srs/last-review")["srsReviewLogId"] == receipt,
             "The original study receipt changed after recovery")
+    error_check = validate_quota_error(failed_status, failed_body)
     return {
         "test": "PostgreSQL tablespace ENOSPC",
         "postgres_version_num": int(stack.sql("SHOW server_version_num")),
@@ -127,8 +159,9 @@ def rehearse(stack, small, pressure):
         "free_bytes_at_failure": 0,
         "postgres_sqlstate": "53100",
         "failure_http_status": failed_status,
-        "failure_reported_rollback": b"No partial book was saved" in failed_body,
-        "failure_offered_recovery": b"free space" in failed_body and b"pg_tblspc" not in failed_body,
+        "failure_valid_json_message": error_check["valid_json_message"],
+        "failure_reported_rollback": error_check["reported_rollback"],
+        "failure_offered_recovery": error_check["offered_recovery"],
         "partial_book_text_tags_links_or_media": False,
         "original_book_artwork_and_review_readable": True,
         "free_bytes_after_releasing_reserve": recovered_kib * 1024,
@@ -150,15 +183,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="linguaread-db-quota-") as directory:
         path = Path(directory)
         (path / "empty.env").touch()
-        stack = QuotaStack(path, args)
-        try:
-            stack.start()
+        with isolated_stack(path, args, stack=QuotaStack(path, args)) as stack:
             result = rehearse(stack, small, pressure)
-        finally:
-            stack.compose("down", "--volumes", "--timeout", "10", timeout=75)
     print(json.dumps({"image_ids": images, "pressure_epub_bytes": len(pressure), **result}, indent=2))
-    require(result["failure_http_status"] == 507 and result["failure_reported_rollback"]
-            and result["failure_offered_recovery"], "Expected an actionable storage-full response (507)")
+    require(result["failure_http_status"] == 507 and result["failure_valid_json_message"]
+            and result["failure_reported_rollback"] and result["failure_offered_recovery"],
+            "Expected an actionable storage-full response (507)")
 
 
 if __name__ == "__main__":

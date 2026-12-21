@@ -118,10 +118,11 @@ builder.Services.AddDbContext<AppDbContext>(options =>
         builder.Configuration.GetConnectionString("DefaultConnection"),
         npgsqlOptions =>
         {
-            npgsqlOptions.EnableRetryOnFailure(
+            npgsqlOptions.ExecutionStrategy(dependencies => new LinguaReadNpgsqlRetryingExecutionStrategy(
+                dependencies,
                 maxRetryCount: 5,
                 maxRetryDelay: TimeSpan.FromSeconds(30),
-                errorCodesToAdd: null);
+                errorCodesToAdd: null));
             npgsqlOptions.CommandTimeout(60);
         });
 

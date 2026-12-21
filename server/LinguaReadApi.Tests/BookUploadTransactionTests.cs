@@ -350,6 +350,71 @@ public class BookUploadTransactionTests
         }
     }
 
+    [Fact]
+    public async Task Upload_WhenStaleArtworkCannotBeRemoved_RollsBackBeforeReusingBookId()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lingua-stale-assets-{Guid.NewGuid():N}");
+        try
+        {
+            await using var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+            await using var context = new AppDbContext(options);
+            await context.Database.EnsureCreatedAsync();
+            var user = Guid.NewGuid();
+            context.Users.Add(new User { Id = user, UserName = "stale-assets-test" });
+            context.Languages.Add(new Language { LanguageId = 1, Name = "English", Code = "en" });
+            await context.SaveChangesAsync();
+
+            // SQLite can reuse the first book ID after a rolled-back transaction.
+            var assetDirectory = Path.Combine(root, "epub_assets", user.ToString(), "1");
+            Directory.CreateDirectory(assetDirectory);
+            var staleAsset = Path.Combine(assetDirectory, "cover.png");
+            File.WriteAllText(staleAsset, "left over from a failed import");
+
+            string? attemptedDirectory = null;
+            var channel = new WordLinkingChannel();
+            var controller = new BooksController(context, NullLogger<BooksController>.Instance, new ChapterDetectionService(), wordLinkingChannel: channel)
+            {
+                WebRoot = root,
+                DeleteAssetDirectory = path =>
+                {
+                    attemptedDirectory = path;
+                    throw new IOException("Simulated locked asset directory");
+                },
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, user.ToString())], "test"))
+                    }
+                }
+            };
+
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes("First paragraph here.\n\nAnother paragraph here."));
+            var result = await controller.UploadBook(new UploadBookDto
+            {
+                File = new FormFile(stream, 0, stream.Length, "File", "book.txt"),
+                LanguageId = 1,
+                Tags = ["imported"],
+                SplitMethod = "paragraph",
+                MaxSegmentSize = 10
+            });
+
+            Assert.Equal(assetDirectory, attemptedDirectory);
+            Assert.Equal(StatusCodes.Status500InternalServerError, Assert.IsType<ObjectResult>(result.Result).StatusCode);
+            Assert.True(File.Exists(staleAsset));
+            Assert.Empty(await context.Books.AsNoTracking().ToListAsync());
+            Assert.Empty(await context.Texts.AsNoTracking().ToListAsync());
+            Assert.Empty(await context.Tags.AsNoTracking().ToListAsync());
+            Assert.Equal(0, channel.Reader.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("rollback", 507)]
     [InlineData("committed", 201)]

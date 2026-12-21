@@ -684,7 +684,8 @@ namespace LinguaReadApi.Controllers
 
             // 4. Get generated IDs inside the transaction.
             await _context.SaveChangesAsync();
-            CleanupBookAssets(userId, book.BookId);
+            // An ID reused after a rollback must start with an empty asset directory.
+            CleanupBookAssets(userId, book.BookId, bestEffort: false);
 
             // 5. Create BookTag Associations
             if (tagsToAssociate.Any())
@@ -2176,7 +2177,7 @@ namespace LinguaReadApi.Controllers
             return NormalizeArchivePath(WebUtility.UrlDecode(path) ?? path).TrimStart('/');
         }
 
-        private void CleanupBookAssets(Guid userId, int bookId)
+        private void CleanupBookAssets(Guid userId, int bookId, bool bestEffort = true)
         {
             var assetDirectory = Path.Combine(EffectiveWebRoot, "epub_assets", userId.ToString(), bookId.ToString());
             if (!Directory.Exists(assetDirectory))
@@ -2188,7 +2189,7 @@ namespace LinguaReadApi.Controllers
             {
                 (DeleteAssetDirectory ?? (path => Directory.Delete(path, recursive: true)))(assetDirectory);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (bestEffort)
             {
                 _logger.LogWarning(ex, "Failed to clean up book assets at {AssetDirectory}", assetDirectory);
             }

@@ -79,6 +79,7 @@ GET api/activity/reading Study
 GET api/activity/sentenceprogress/{textId} Study
 GET api/auth/profiles ProfilePicker
 GET api/bookmarks/{textId:int} Study
+GET api/legacy-backup-import/jobs/{jobId:guid} Study
 GET api/lesson-study/{textId} Study
 GET api/mpv/languages Blocked
 GET api/segmentation/jieba-v1/dictionary Study
@@ -182,6 +183,8 @@ POST api/auth/online/verify-email OnlineProof
 POST api/auth/profiles ProfilePicker
 POST api/auth/profiles/select ProfilePicker
 POST api/bookmarks/import Blocked
+POST api/legacy-backup-import/commit Study
+POST api/legacy-backup-import/preview Study
 POST api/lesson-study/{textId}/listen Blocked
 POST api/mpv/auto-translate Blocked
 POST api/mpv/lookup Blocked

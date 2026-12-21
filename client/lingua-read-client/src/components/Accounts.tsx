@@ -10,6 +10,7 @@ import { SettingsContext } from '../contexts/SettingsContext';
 import { SessionPortalContext } from '../contexts/SessionPortalContext';
 import { useAuthStore } from '../utils/store';
 import { OperatorPanel } from './OperatorPanel';
+import { LegacyBackupImportCard } from '../features/legacyBackupImport/LegacyBackupImportCard'; // LEGACY-BACKUP-IMPORT
 
 import { grantAction, grantToken, hasGrant } from '../utils/accountLinks';
 
@@ -438,6 +439,7 @@ export function AccountPreferences() {
       <label className="d-block mb-2">New email<Form.Control name="email" type="email" required /></label>
       <Button type="submit">Verify new email</Button>
     </Form>}
+    {can('legacy-backup-import') && <LegacyBackupImportCard onImported={refetchSettings} />}{/* LEGACY-BACKUP-IMPORT */}
     {can('manage-accounts') && <OperatorPanel />}
   </main>;
 }

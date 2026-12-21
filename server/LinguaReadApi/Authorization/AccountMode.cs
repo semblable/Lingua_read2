@@ -35,12 +35,20 @@ public sealed class AccountRuntime
     public bool UseTrustedProxy { get; private set; }
     internal IPNetwork[] LoopbackProxyClientNetworks { get; private set; } = [];
     public SymmetricSecurityKey? SigningKey { get; private set; }
+    // LEGACY-BACKUP-IMPORT
+    public bool LegacyBackupImportEnabled { get; internal set; }
 
     internal void Configure(string mode, IConfiguration configuration, Guid installationId, byte[]? persistedKey)
     {
         Mode = mode;
         InstallationId = installationId;
-        if (!IsNewMode) return;
+        if (!IsNewMode)
+        {
+            LegacyBackupImportEnabled = false;
+            return;
+        }
+        // LEGACY-BACKUP-IMPORT
+        LegacyBackupImportEnabled = configuration.GetValue<bool>("LegacyBackupImport:Enabled");
 
         if (configuration.GetValue<bool>("Auth:LocalMode") || configuration.GetValue<bool>("Auth:LocalProxy") ||
             configuration.GetValue<bool>("LINGUAREAD_LOCAL_MODE") ||

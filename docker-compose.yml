@@ -67,6 +67,8 @@ services:
       # record with the protected key ring, independent of the database volume.
       Auth__AccountMode: ${LINGUAREAD_ACCOUNT_MODE:-}
       Auth__DeploymentIntent: ${LINGUAREAD_DEPLOYMENT_INTENT:-start}
+      # LEGACY-BACKUP-IMPORT (temporary opt-in for migrating old single-owner .backup files)
+      LegacyBackupImport__Enabled: ${LINGUAREAD_ENABLE_LEGACY_IMPORT:-false}
       Auth__InstallationRecordPath: /app/keys/installation.json
       Auth__Exposure: loopback
       Auth__PublicOrigin: ${LINGUAREAD_PUBLIC_ORIGIN:-http://localhost:${HTTP_PORT:-80}}

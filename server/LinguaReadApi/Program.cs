@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Http.Features; // Needed for FormOptions
 using Microsoft.AspNetCore.Server.Kestrel.Core; // Needed for KestrelServerOptions
 using DotNetEnv; // <-- Add this using directive
 using LinguaReadApi.Authorization;
+using LinguaReadApi.LegacyBackupImport; // LEGACY-BACKUP-IMPORT
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity; // Keep one Identity using
 using Microsoft.AspNetCore.HttpOverrides;
@@ -41,6 +42,7 @@ builder.Services.AddScoped<OnlineAccounts>();
 builder.Services.AddSingleton<IAccountMail, SmtpAccountMail>();
 builder.Services.AddSingleton<RecoveryMailQueue>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RecoveryMailQueue>());
+builder.Services.AddLegacyBackupImport(builder.Configuration); // LEGACY-BACKUP-IMPORT
 
 // --- Add Kestrel Configuration ---
 builder.WebHost.ConfigureKestrel(serverOptions =>

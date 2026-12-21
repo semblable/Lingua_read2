@@ -43,7 +43,7 @@ public sealed class AccountLifecycle(
 
     internal async Task<AccountStatus> StatusAsync(HttpContext context)
     {
-        if (VerifiedAccountSession.Get(context) is { } verified) return verified.Status();
+        if (VerifiedAccountSession.Get(context) is { } verified) return verified.Status(runtime.LegacyBackupImportEnabled); // LEGACY-BACKUP-IMPORT
         var installation = await InstallationAsync(context.RequestAborted);
         var awaitingOperator = runtime.Mode == AccountMode.Online && !installation.BootstrapClosed;
         return new(runtime.Mode, awaitingOperator ? "operator-enrollment" : "ready", awaitingOperator, false);
@@ -85,7 +85,7 @@ public sealed class AccountLifecycle(
 
         var selected = await SignInAsync(context, request.ProfileId, null, request.Password, initiating);
         sessions.WriteCookie(context, selected);
-        return selected.Status();
+        return selected.Status(runtime.LegacyBackupImportEnabled); // LEGACY-BACKUP-IMPORT
     }
 
     internal async Task<AccountStatus> LoginAsync(HttpContext context, string? email, string? password)
@@ -96,7 +96,7 @@ public sealed class AccountLifecycle(
         Throttle(context, "sign-in", key, 25, 12);
         var selected = await SignInAsync(context, null, key, password, null);
         sessions.WriteCookie(context, selected);
-        return selected.Status();
+        return selected.Status(runtime.LegacyBackupImportEnabled); // LEGACY-BACKUP-IMPORT
     }
 
     private async Task<VerifiedAccountSession> SignInAsync(HttpContext context, Guid? profileId,

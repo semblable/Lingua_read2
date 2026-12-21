@@ -33,13 +33,15 @@ internal sealed record VerifiedAccountSession(AccountInstallation Installation, 
     public DateTimeOffset? IdleExpiresAt => Session.LastActivityAt + IdleLimit;
     public bool IsOperator => Access.Role == AccountAccess.Operator;
 
-    public AccountStatus Status()
+    public AccountStatus Status(bool legacyBackupImportEnabled = false)
     {
         var capabilities = new List<string> { "study" };
         if (Access.Mode == AccountMode.SharedLocal) capabilities.Add("manage-profile");
         if (User.PasswordHash != null) capabilities.Add("change-password");
         if (Access.Mode == AccountMode.Online) capabilities.Add("change-email");
         if (IsOperator) capabilities.AddRange(["manage-accounts", "manage-presets"]);
+        // LEGACY-BACKUP-IMPORT
+        if (legacyBackupImportEnabled) capabilities.Add("legacy-backup-import");
 
         return new(Access.Mode, "ready", false, true, User.Id, Access.DisplayName, capabilities,
             Session.Context, IdleExpiresAt, Session.ExpiresAt, Installation.Id, User.Email);

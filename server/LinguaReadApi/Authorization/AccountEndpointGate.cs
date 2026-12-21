@@ -86,6 +86,9 @@ internal static class AccountRouteInventory
         Add(study, "GET", "api/usersettings", "");
         Add(study, "PUT", "api/usersettings", "");
         Add(study, "POST", "api/internal/upload", "session");
+        // LEGACY-BACKUP-IMPORT
+        Add(study, "POST", "api/legacy-backup-import", "preview", "commit");
+        Add(study, "GET", "api/legacy-backup-import", "jobs/{jobid:guid}");
         return routes;
     }
 }
@@ -163,6 +166,12 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
                 request.Query.TryGetValue("format", out var format) && format != "simple")
             {
                 await Reject(context, StatusCodes.Status403Forbidden, "capability_unavailable");
+                return;
+            }
+            // LEGACY-BACKUP-IMPORT
+            if (request.Path.StartsWithSegments("/api/legacy-backup-import") && !runtime.LegacyBackupImportEnabled)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
             if (access is AccountEndpointAccess.Study or AccountEndpointAccess.Operator or AccountEndpointAccess.ProfileOwner &&

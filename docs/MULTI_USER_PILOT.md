@@ -44,10 +44,11 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
    [staging Drive restore](DEPLOYMENT_EVIDENCE.md#staging-drive-recovery)
    also passed. Before a real cutover, record the recovery operator, freeze
    writers and verify the release images and complete checkpoint together.
-3. Six readers passed the real next-day visit and the operator received a
-   link-free test from the verified sender. Before online release, verify
-   enrollment, reset, recovery and revocation with the controlled inbox on
-   the verified restricted HTTPS origin. The short staging EPUB run found high review latency. Keep bulk
+3. Six readers passed the real next-day visit. The [controlled inbox checks](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
+   covered enrollment, password reset, host recovery, learner invitation,
+   address change and session revocation on restricted HTTPS installations.
+   Physical phone study remains open. The short staging EPUB run found
+   high review latency. Keep bulk
    imports outside study sessions on that host. Set disk quotas and repeat
    under sustained load on the intended host.
    Follow the [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)

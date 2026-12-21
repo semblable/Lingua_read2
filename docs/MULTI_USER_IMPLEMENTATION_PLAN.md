@@ -544,15 +544,15 @@ existing legacy offline smoke tests passing.
 ## Phase 4 — Verify and roll out
 
 The [21 December matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
-tracks current results. Staging passed all 13 jobs at `73ac66b4`, including
+tracks current results. Staging passed all 13 jobs at `94ab48bc`, including
 the independent recovery job shared by PR and staging builds.
 All three image jobs depend on it. Keep the existing fresh-install defaults
 and production invitations closed until the corresponding gates pass.
 
-All six readers passed the real second-day return on 21 December. The
-operator confirmed delivery of the external sender check. Remaining checks
-include physical-phone study and actual enrollment and recovery links on
-the restricted publicly trusted HTTPS origin. The [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
+All six readers passed the real second-day return on 21 December. Controlled
+inbox tests passed enrollment, password reset, host recovery, learner
+invitation and address change on restricted HTTPS installations. Physical
+phone study remains open. The [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
 separates phone network checks from touch emulation and external delivery.
 Docker browser tests use private trust and Mailpit. The small staging host
 showed slow reviews during simultaneous imports. Recheck a sustained mix

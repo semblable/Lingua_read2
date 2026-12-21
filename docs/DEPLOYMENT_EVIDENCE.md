@@ -15,6 +15,13 @@ fixtures. Do not benchmark by importing private production data into this repo.
 
 ### Phase 4 release matrix
 
+On 21 December 2026 the [Staging run for `94ab48bc`](https://github.com/semblable/Lingua_read2/actions/runs/50874927220)
+passed **13/13 jobs**, including [deployment and the external smoke check](https://github.com/semblable/Lingua_read2/actions/runs/50874927220/job/157036693421).
+The [previous run](https://github.com/semblable/Lingua_read2/actions/runs/50815366315)
+stopped at client lint before deployment. The follow-up fixed the React
+context mutation in the touch lookup. The controlled mail tests below
+used the separate restricted `73ac66b4` installation throughout.
+
 On 21 December 2026 the evidence update at `0fc6b2c3` passed
 [all 13 Staging jobs](https://github.com/semblable/Lingua_read2/actions/runs/50760611931),
 including [deployment and smoke checks](https://github.com/semblable/Lingua_read2/actions/runs/50760611931/job/156642759041).
@@ -58,8 +65,8 @@ were unchanged. Keep both modes in restricted evaluation.
 | Recovery | Passed locally. Offline marked-archive and in-app recovery preserved audio, vocabulary, encrypted settings and SRS. The `1f2c416d` drill restored a full checkpoint, rejected stale authentication, retired the old worker and private cache, compared both copies of a queued edit, then reopened the same profile at the restored origin. Fresh login replayed exactly once. Reload and the full export confirmed the edit. |
 | Previous multi-user schema | Passed. Injected failures at EF migration history insert and online claim reinsertion rolled back the affected transaction. Two restarts preserved identities, book links, permissions and outstanding proofs. Fixed a false SQL tag collision between ASCII I and capital dotted İ. Genuine normalized collisions still block upgrade. No new migration ID. |
 | Shared-local network | Passed on the tested workstation LAN. The operator reported no response from a separate phone for the home, status, profile and media paths. Local checks before and after the phone attempts returned 200, 200, 200 and 401 respectively. Only nginx published a loopback port. Repeat on any change of host, network or binding. |
-| Online lifecycle | Passed internally. Chromium verified private-CA HTTPS, STARTTLS Mailpit, operator setup, invitations, learner isolation, reset, suspension, reinstatement, verified address change, old-address alert and session revocation. PostgreSQL covered concurrent redemption, operator recovery, idle and absolute expiry. The restricted origin now has publicly trusted HTTPS. External account links remain a separate check. |
-| External mail | Partial. On 20 December the sender subdomain passed DNS verification. A sending-only credential scoped to that subdomain authenticated via STARTTLS with certificate checks enabled. The operator confirmed receipt of one link-free test message in the controlled mailbox. A separate internal rehearsal with the published API and web digests rejected a bad password and a different recipient, then delivered one verification message after credential rotation. |
+| Online lifecycle | Passed internally. Chromium verified private-CA HTTPS, STARTTLS Mailpit, operator setup, invitations, learner isolation, reset, suspension, reinstatement, verified address change, old-address alert and session revocation. PostgreSQL covered concurrent redemption, operator recovery, idle and absolute expiry. |
+| External mail | Controlled account links passed on publicly trusted HTTPS. The operator completed enrollment, password reset and host recovery. Separate disposable installations verified learner invitation, enrollment and address change through the same inbox. See [scope and notification limits](#workstation-follow-up). |
 | Actual next-day study | Passed 6/6. Two shared-local and two online readers on Docker Desktop plus two isolated online readers on staging (`sha-79d673b`) graded distinct cards on 20 December. After a real UTC date change, the original containers and volumes restarted on 21 December. Fresh logins found the same card IDs and separate definitions. Each pair shared the term and event ID. Peer grading returned 404. All six grades persisted and cleared the due lists. The one-day cap scheduled every card for 22 December at 00:00 UTC. No clock or due-date edits. |
 | Capacity and failure recovery | Partial. The [workstation follow-up](#workstation-follow-up) covers a sustained mix and hard PostgreSQL tablespace limit. Deployment-host quotas and acceptable sustained latency on the small host remain open. |
 | Physical phone | Partial. The operator tested network denial on a phone. Desktop Chromium with touch input covers account study interactions. Actual on-device study and the mobile browser checks below remain open. |
@@ -76,6 +83,13 @@ and an isolated nginx rehearsal passed replacement, wrong hostname/key,
 untrusted chain, expiry ordering, rollback and recovery after interruption.
 No live renewal or scheduled task was enabled.
 
+On 20 December the sender subdomain passed DNS verification. A sending-only
+credential scoped to that subdomain authenticated via STARTTLS with certificate
+checks enabled. The operator confirmed receipt of a link-free test message.
+A separate internal rehearsal with the published API and web digests rejected
+a bad password and a different recipient, then delivered one verification
+message after credential rotation.
+
 The empty pilot requested one controlled operator email. HTTP 204 and one
 pending enrollment were observed. The operator reported receiving the
 message and reached the expired-link screen in the mapped browser
@@ -85,12 +99,27 @@ found one verified operator, one consumed proof, one live session and no
 open enrollments or grants. Issuance, redemption and learner access stayed
 closed. The operator reset request was accepted with one live grant.
 The operator confirmed the password change and rejection of a second
-use of the link. Host-assisted operator recovery and learner invitation
-are separate checks. Independent single-recipient rehearsals switched
-from synthetic operator setup to an internal learner inbox and verified
-invitation redemption, replay denial, address change and revocation.
-These rehearsals did not send any external mail.
-Do not open registration or use this result to approve invitations.
+use of the link. Receipt of a separate password-change notification was
+not independently confirmed.
+
+Host recovery disabled the operator and revoked the remaining live
+session. The operator used the new verification email and signed in again.
+Read-only checks confirmed one enabled operator, two activated enrollments
+for that operator, one live session, two revoked sessions and no outstanding
+enrollments or grants. Invitation issuance, redemption and learner access
+remained closed on that installation.
+
+Two disposable installations used separate databases and browser profiles.
+Each started with a synthetic operator and an internal mail sink before
+switching to the single approved inbox. In the first, the recipient accepted
+the invitation, verified the second message and signed in. Checks showed
+one consumed invitation, one verified learner and one learner session.
+In the second, the recipient confirmed the new address. The old session
+was revoked and login and logout with the new address succeeded. Neither
+fixture had outstanding grants. Both were removed. Replay denial for
+invitations and delivery of the old-address alert were tested internally.
+External delivery to the synthetic old address was blocked by design.
+Keep public registration and production invitations closed.
 
 The candidate fixes an inert word lookup sheet when the dialog and reader
 shared a session boundary. The reader alone becomes inert while the dialog

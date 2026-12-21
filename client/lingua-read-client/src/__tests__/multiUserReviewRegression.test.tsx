@@ -224,8 +224,7 @@ describe('multi-user security & isolation regressions', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
 
-    const contentWrapper = (screen.getByLabelText('draft') as HTMLElement).parentElement?.parentElement;
-    expect(contentWrapper?.getAttribute('hidden')).not.toBeNull();
+    expect(input.closest('[hidden]')).not.toBeNull();
 
     const keySpy = vi.fn();
     input.addEventListener('keydown', keySpy);
@@ -732,13 +731,13 @@ describe('multi-user security & isolation regressions', () => {
       capabilities: ['study'],
     });
     const { SessionGuard } = await import('../components/Accounts');
-    render(
+    const { container } = render(
       <SessionGuard>
         <div>reader-visible</div>
       </SessionGuard>
     );
 
-    const wrapper = screen.getByText('reader-visible').parentElement as HTMLElement;
+    const wrapper = container.firstElementChild as HTMLElement;
     await act(async () => {
       setDocumentHidden(true);
       document.dispatchEvent(new Event('visibilitychange'));

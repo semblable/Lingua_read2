@@ -15,6 +15,13 @@ fixtures. Do not benchmark by importing private production data into this repo.
 
 ### Phase 4 release matrix
 
+On 21 December 2026 the evidence update at `0fc6b2c3` passed
+[all 13 Staging jobs](https://github.com/semblable/Lingua_read2/actions/runs/50760611931),
+including [deployment and smoke checks](https://github.com/semblable/Lingua_read2/actions/runs/50760611931/job/156642759041).
+This deployed the legacy staging site. The private mail pilot uses the
+reviewed `73ac66b4` images below. The [follow-up checks](#workstation-follow-up)
+cover the additional candidate fixes and hardware evidence.
+
 On 20 December 2026, [Staging 50627157206](https://github.com/semblable/Lingua_read2/actions/runs/50627157206)
 passed **13/13 jobs** on `dev` at `73ac66b4d9512287ffe5849717c82c0fe5b2bef0`.
 The [recovery job](https://github.com/semblable/Lingua_read2/actions/runs/50627157206/job/156217605217)
@@ -50,12 +57,82 @@ were unchanged. Keep both modes in restricted evaluation.
 | Docker Chromium | Passed. Legacy 2/2, shared-local 2/2 and online 1/1. One initial shared-local run saw the server clock step backward on Docker Desktop. A 401 occurred with the response date one second before the cookie's validity start. The unchanged suite passed on rerun. Keep clocks synchronized and strict session checks enabled. |
 | Recovery | Passed locally. Offline marked-archive and in-app recovery preserved audio, vocabulary, encrypted settings and SRS. The `1f2c416d` drill restored a full checkpoint, rejected stale authentication, retired the old worker and private cache, compared both copies of a queued edit, then reopened the same profile at the restored origin. Fresh login replayed exactly once. Reload and the full export confirmed the edit. |
 | Previous multi-user schema | Passed. Injected failures at EF migration history insert and online claim reinsertion rolled back the affected transaction. Two restarts preserved identities, book links, permissions and outstanding proofs. Fixed a false SQL tag collision between ASCII I and capital dotted İ. Genuine normalized collisions still block upgrade. No new migration ID. |
-| Shared-local network | Partial. After restarting the workstation fixture, loopback status and the two-profile picker worked. TCP connections to that port failed on all four private non-loopback addresses tested from the same machine. The earlier remote denial was on Linux staging. A separate device on this workstation's LAN remains required. |
-| Online lifecycle | Passed internally. Chromium verified private-CA HTTPS, STARTTLS Mailpit, operator setup, invitations, learner isolation, reset, suspension, reinstatement, verified address change, old-address alert and session revocation. PostgreSQL covered concurrent redemption, operator recovery, idle and absolute expiry. Real account links still require a restricted origin with publicly trusted HTTPS. |
+| Shared-local network | Passed on the tested workstation LAN. The operator reported no response from a separate phone for the home, status, profile and media paths. Local checks before and after the phone attempts returned 200, 200, 200 and 401 respectively. Only nginx published a loopback port. Repeat on any change of host, network or binding. |
+| Online lifecycle | Passed internally. Chromium verified private-CA HTTPS, STARTTLS Mailpit, operator setup, invitations, learner isolation, reset, suspension, reinstatement, verified address change, old-address alert and session revocation. PostgreSQL covered concurrent redemption, operator recovery, idle and absolute expiry. The restricted origin now has publicly trusted HTTPS. External account links remain a separate check. |
 | External mail | Partial. On 20 December the sender subdomain passed DNS verification. A sending-only credential scoped to that subdomain authenticated via STARTTLS with certificate checks enabled. The operator confirmed receipt of one link-free test message in the controlled mailbox. A separate internal rehearsal with the published API and web digests rejected a bad password and a different recipient, then delivered one verification message after credential rotation. |
 | Actual next-day study | Passed 6/6. Two shared-local and two online readers on Docker Desktop plus two isolated online readers on staging (`sha-79d673b`) graded distinct cards on 20 December. After a real UTC date change, the original containers and volumes restarted on 21 December. Fresh logins found the same card IDs and separate definitions. Each pair shared the term and event ID. Peer grading returned 404. All six grades persisted and cleared the due lists. The one-day cap scheduled every card for 22 December at 00:00 UTC. No clock or due-date edits. |
-| Capacity and failure recovery | Partial. See the [bounded measurements](#concurrent-epub-and-study-measurements). Sustained load, host disk quotas and acceptable review latency at the intended concurrency remain open. |
-| Physical phone | Open. No available ADB device or identified connected phone. Desktop Chromium and same-host checks cannot establish real touch or LAN behavior. |
+| Capacity and failure recovery | Partial. The [workstation follow-up](#workstation-follow-up) covers a sustained mix and hard PostgreSQL tablespace limit. Deployment-host quotas and acceptable sustained latency on the small host remain open. |
+| Physical phone | Partial. The operator tested network denial on a phone. Desktop Chromium with touch input covers account study interactions. Actual on-device study and the mobile browser checks below remain open. |
+
+### Workstation follow-up
+
+On 21 December the restricted online pilot passed hostname and chain
+verification in Windows, an independent Mozilla CA check, key matching and
+served leaf comparison. Edge InPrivate showed **Set up the operator account**.
+Only the dedicated browser mapped the name to loopback. Home, readiness
+and online discovery returned 200. Missing protocol and wrong origin returned
+409 and 403. The one-time DNS challenge was removed. Five offline tests
+and an isolated nginx rehearsal passed replacement, wrong hostname/key,
+untrusted chain, expiry ordering, rollback and recovery after interruption.
+No live renewal or scheduled task was enabled.
+
+The empty pilot requested one controlled operator email. HTTP 204 and one
+pending enrollment were observed. The operator reported receiving the
+message and reached the expired-link screen in the mapped browser
+after the one-hour deadline. Verification, sign-in and rejected reuse
+require separate confirmation.
+Do not open registration or use this result to approve invitations.
+
+The candidate fixes an inert word lookup sheet when the dialog and reader
+shared a session boundary. The reader alone becomes inert while the dialog
+is open. The guard still blocks both on session recheck. Production-build
+shared-local Chromium passed **3/3**, including a touch-emulated protected
+profile at 390×844 and 844×390. TXT import, tapping a word, saving its
+translation, grading, locking, password unlock and reopening the translation
+passed. The focused client regressions passed 15/15 with default timeouts
+on the final run. Earlier cold runs exceeded a five-second timeout.
+
+On PostgreSQL 18.7 a dedicated 32 MiB Texts tablespace reached zero free
+blocks during an 18,906,179-byte illustrated EPUB import. The published
+API returned 500 on SQLSTATE 53100. The rebuilt candidate returned an
+actionable 507. Book, chapter, tag and link counts and the media path set
+were unchanged. The previous artwork and review remained readable, peer
+access was denied, and releasing the reserve allowed one 201 retry with
+all 24 chapters. A fresh session saw both books and the original grade.
+Seven upload transaction cases passed, including ambiguous commits.
+The host disk and WAL were left outside the capped tablespace.
+
+The sustained shared-local run on Docker Desktop 29.6.2 used the published
+`73ac66b4` images with the CPU and RAM caps below. Two importers and two
+readers completed **300/300 requests in 180 seconds**, with no missed
+requests, restarts or OOM kills. All six 30-second windows had overlapping
+imports and grades. There were 30 overlapping import pairs and 64 grades
+during imports. New sessions recovered the last grades and peer book checks
+passed.
+
+| Operation | Requests | p50 / p95 / max (ms) |
+| --- | ---: | ---: |
+| Illustrated EPUB, 9,453,612 bytes each | 60 | 796 / 2,563 / 4,141 |
+| Fetch due card | 120 | 46 / 484 / 1,078 |
+| Grade | 120 | 63 / 265 / 672 |
+
+| Container | Mean CPU (% of one guest core) | Sampled peak RAM / working set (MiB) | Memory limit hits |
+| --- | ---: | ---: | ---: |
+| API | 32.82 | 383.12 / 301.94 | 34,627 |
+| PostgreSQL | 14.03 | 156.18 / 96.38 | 118 |
+| nginx | 4.19 | 12.39 / 12.34 | 0 |
+
+There were 66 cgroup v1 samples per service. The first run failed a timing
+check comparing guest uptime to host time. An idle probe reproduced the
+clock difference. The rerun bracketed samples separately on the host
+(181.08–181.19 s) and guest (190.14–190.23 s). Request timing uses the
+host clock, which agreed with UTC within 0.01 s. CPU uses guest counter
+deltas and guest uptime. Direct block I/O counters were unavailable.
+Allocated media grew 569,434,112 bytes, logical database size 2,228,224
+bytes and allocated database storage 19,419,136 bytes. No sampled swap
+was used. The API and database both reached their memory caps. Keep the
+two-import maximum and avoid bulk imports during study on small hosts.
+This run does not establish a supported user count or small-host latency.
 
 ### Concurrent EPUB and study measurements
 

@@ -9,7 +9,10 @@ profile for testing. Keep production invitations closed.
 
 The [21 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
 supersedes earlier checklists. [Staging 50627157206](https://github.com/semblable/Lingua_read2/actions/runs/50627157206)
-passed all 13 jobs at `73ac66b4`, including both recovery drills.
+passed all 13 jobs at `73ac66b4`, including both recovery drills. The
+[evidence update at 0fc6b2c3](https://github.com/semblable/Lingua_read2/actions/runs/50760611931)
+also passed 13/13. See the [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
+for trusted pilot TLS, phone network checks, touch emulation and disk pressure.
 Staging deploys the existing legacy site. A green run
 does not open either new mode for general use.
 
@@ -35,7 +38,8 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
 2. The password-protected owner passed the synthetic upgrade. The local owner
    passed conversion and rollback on a [disconnected staging copy](DEPLOYMENT_EVIDENCE.md#private-staging-rehearsal).
    The [second-device check](DEPLOYMENT_EVIDENCE.md#second-device-check) passed
-   on Linux staging. Repeat on the intended workstation and LAN. Nightly
+   on Linux staging and on the workstation LAN. Repeat after any binding
+   or network change. Nightly
    refresh and rollback passed with local rclone storage. The separate
    [staging Drive restore](DEPLOYMENT_EVIDENCE.md#staging-drive-recovery)
    also passed. Before a real cutover, record the recovery operator, freeze
@@ -43,8 +47,7 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
 3. Six readers passed the real next-day visit and the operator received a
    link-free test from the verified sender. Before online release, verify
    enrollment, reset, recovery and revocation with the controlled inbox on
-   a restricted HTTPS origin. Check that the certificate covers the exact
-   pilot hostname. The short staging EPUB run found high review latency. Keep bulk
+   the verified restricted HTTPS origin. The short staging EPUB run found high review latency. Keep bulk
    imports outside study sessions on that host. Set disk quotas and repeat
    under sustained load on the intended host.
    Follow the [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)
@@ -192,6 +195,16 @@ One address cannot hold both roles. Test an email change from a synthetic
 address to the controlled address in a separate fixture. Mail to the old
 address will be blocked by design. Record delivery time and result only.
 SMTP acceptance and a provider dashboard entry alone do not prove receipt.
+
+For a loopback-only pilot on the same PC, open the exact hostname and port
+using a browser-specific loopback mapping. No SSH tunnel is needed there.
+Paste the direct link into a new tab in that browser, preserving its
+fragment. An expired verification link can request another verification
+while the original enrollment is still valid. Avoid issuing a second host
+grant. Separate installations on the same hostname need independent browser
+profiles because cookies can cross ports. Use the [optional renewal procedure](../ops/pilot_tls/README.md)
+only after approving the DNS scope. The private HTTPS pilot can operate
+with its existing certificate while renewal is disabled.
 
 Stop the pilot on any delivery to the wrong address, unexpected outbound
 traffic or account leakage. Pause issuance, redemption and learner access,
@@ -370,6 +383,9 @@ Rotate the legacy JWT key when rolling back or recovering a legacy installation.
   are 100 million text characters or 512 MiB of EPUB media per account,
   500,000 words for vocabulary imports and 10 GiB for the database. An import
   can exceed a threshold. Monitor actual disk usage and configure host quotas.
+  For a 507 upload response free space on the affected database or media
+  filesystem before retrying. If the commit outcome cannot be confirmed,
+  inspect the library first. See the [capped storage drill](../verification/README.md#concurrent-study-and-storage).
 - Before release, complete the [verification matrix](MULTI_USER_IMPLEMENTATION_PLAN.md#phase-4--verify-and-roll-out).
   In particular, test real HTTPS and email, concurrent recovery, Docker network
   isolation, service-worker upgrades, interrupted cutovers, next-day review,

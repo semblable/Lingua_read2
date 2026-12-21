@@ -85,13 +85,14 @@ public class BookUploadTransactionTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Upload_CommitsCompleteAggregate_OrRollsBackWithoutCompensation(bool fail)
+    [InlineData(201)]
+    [InlineData(500)]
+    [InlineData(507)]
+    public async Task Upload_CommitsCompleteAggregate_OrRollsBackWithoutCompensation(int expectedStatus)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
-        var outage = new ChapterOutage();
+        var outage = new ChapterOutage(diskFull: expectedStatus == 507);
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).AddInterceptors(outage).Options;
         await using var context = new AppDbContext(options);
         await context.Database.EnsureCreatedAsync();
@@ -99,7 +100,7 @@ public class BookUploadTransactionTests
         context.Users.Add(new User { Id = user, UserName = "upload-test" });
         context.Languages.Add(new Language { LanguageId = 1, Name = "English", Code = "en" });
         await context.SaveChangesAsync();
-        outage.Armed = fail;
+        outage.Armed = expectedStatus != 201;
         var channel = new WordLinkingChannel();
         var controller = new BooksController(context, NullLogger<BooksController>.Instance, new ChapterDetectionService(), wordLinkingChannel: channel)
         {
@@ -113,9 +114,16 @@ public class BookUploadTransactionTests
         });
         outage.Armed = false;
         await using var verify = new AppDbContext(options);
-        if (fail)
+        if (expectedStatus != 201)
         {
-            Assert.Equal(500, Assert.IsType<ObjectResult>(result.Result).StatusCode);
+            var failure = Assert.IsType<ObjectResult>(result.Result);
+            Assert.Equal(expectedStatus, failure.StatusCode);
+            if (expectedStatus == 507)
+            {
+                var response = System.Text.Json.JsonSerializer.Serialize(failure.Value);
+                Assert.Contains("free space", response);
+                Assert.DoesNotContain("pg_tblspc", response);
+            }
             Assert.Empty(await verify.Books.ToListAsync());
             Assert.Empty(await verify.Texts.ToListAsync());
             Assert.Empty(await verify.Tags.ToListAsync());
@@ -134,7 +142,7 @@ public class BookUploadTransactionTests
         }
     }
 
-    private sealed class ChapterOutage : SaveChangesInterceptor
+    private sealed class ChapterOutage(bool diskFull) : SaveChangesInterceptor
     {
         public bool Armed;
         private bool failed;
@@ -144,6 +152,9 @@ public class BookUploadTransactionTests
             if (Armed && (failed || eventData.Context!.ChangeTracker.Entries<Text>().Any(e => e.State == EntityState.Added)))
             {
                 failed = true;
+                if (diskFull)
+                    throw new DbUpdateException("Chapter write failed", new Npgsql.PostgresException(
+                        "Could not extend file pg_tblspc/fixture", "ERROR", "ERROR", Npgsql.PostgresErrorCodes.DiskFull));
                 throw new DbUpdateException("Database unavailable, including compensating writes.");
             }
             return base.SavingChangesAsync(eventData, result, cancellationToken);

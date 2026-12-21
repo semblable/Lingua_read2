@@ -463,6 +463,14 @@ namespace LinguaReadApi.Controllers
             async Task<bool> ImportWasCommitted() => pendingCommit != null &&
                 await _context.Books.AsNoTracking().AnyAsync(b => b.BookId == pendingCommit.BookId && b.UserId == userId);
 
+            ObjectResult RolledBack(Exception failure) =>
+                failure.GetBaseException() is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.DiskFull }
+                    ? StatusCode(StatusCodes.Status507InsufficientStorage, new
+                    {
+                        message = "The database is out of space. No partial book was saved. Ask the host to free space before retrying."
+                    })
+                    : StatusCode(StatusCodes.Status500InternalServerError, "Failed to import book. No partial book was saved.");
+
             try
             {
                 result = await _context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
@@ -490,14 +498,14 @@ namespace LinguaReadApi.Controllers
                 _logger.LogError(ex, "Error importing book");
                 _context.ChangeTracker.Clear();
                 if (pendingCommit == null)
-                    return StatusCode(StatusCodes.Status500InternalServerError, "Failed to import book. No partial book was saved.");
+                    return RolledBack(ex);
 
                 try
                 {
                     if (!await _context.Database.CreateExecutionStrategy().ExecuteAsync(ImportWasCommitted))
                     {
                         CleanupBookAssets(userId, pendingCommit.BookId);
-                        return StatusCode(StatusCodes.Status500InternalServerError, "Failed to import book. No partial book was saved.");
+                        return RolledBack(ex);
                     }
                 }
                 catch (Exception verificationError)

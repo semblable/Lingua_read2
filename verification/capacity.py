@@ -2,6 +2,7 @@
 
 Run with Python 3.10+ and local Docker images. Both stacks are disposable. The
 disk-full test mounts a private 4 MiB tmpfs in place of its EPUB media volume.
+Use --sustained-seconds for the mixed workload alone, with cgroup measurements.
 """
 
 import argparse
@@ -9,6 +10,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 import http.client
 import io
 import json
@@ -33,7 +35,49 @@ MEDIA = "/app/wwwroot/epub_assets"
 CAPS = {"api": (0.85, 384), "db": (0.65, 160), "web": (0.20, 64)}
 ROUNDS = 6
 REVIEWS = 18
+IMPORT_PERIOD = 6
+REVIEW_PERIOD = 3
+SAMPLE_PERIOD = 2
+WINDOW_SECONDS = 30
 SENTENCE = "El gato mira la luna mientras su amiga camina por la plaza."
+
+# Read counters from the container's own cgroups, bracketed by kernel uptime.
+# Use shell builtins to keep the sampling processes small.
+CGROUP_SAMPLE = r"""
+while IFS=: read -r hierarchy controllers group; do
+    [ "$group" = / ] || exit 1
+done </proc/self/cgroup
+capture() {
+    [ -r "$2" ] || exit 1
+    printf '[%s]\n' "$1"
+    while IFS= read -r line; do printf '%s\n' "$line"; done <"$2"
+}
+read -r uptime _ </proc/uptime
+printf '%s\n' "$uptime"
+root=/sys/fs/cgroup
+if [ "$1" = 2 ]; then
+    for file in cpu.max cpu.stat memory.max memory.current memory.peak memory.stat \
+        memory.swap.max memory.swap.current memory.events io.stat; do
+        capture "$file" "$root/$file"
+    done
+else
+    for file in cpu.cfs_quota_us cpu.cfs_period_us cpu.stat; do
+        capture "$file" "$root/cpu/$file"
+    done
+    capture cpuacct.usage "$root/cpuacct/cpuacct.usage"
+    for file in memory.limit_in_bytes memory.usage_in_bytes memory.max_usage_in_bytes \
+        memory.stat memory.memsw.limit_in_bytes memory.failcnt memory.oom_control; do
+        capture "$file" "$root/memory/$file"
+    done
+    for file in blkio.throttle.io_service_bytes blkio.throttle.io_serviced; do
+        if [ -r "$root/blkio/$file" ]; then
+            capture "$file" "$root/blkio/$file"
+        fi
+    done
+fi
+read -r uptime _ </proc/uptime
+printf '[end]\n%s\n' "$uptime"
+"""
 
 
 def require(condition, detail):
@@ -48,7 +92,7 @@ def docker(*args, env=None, timeout=30):
 
 class Stack:
     def __init__(self, path, args, fault):
-        name = f"linguaread-capacity-{uuid.uuid4().hex[:12]}"
+        self.name = f"linguaread-capacity-{uuid.uuid4().hex[:12]}"
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -59,14 +103,16 @@ class Stack:
                 "cpus": cpus, "mem_limit": f"{memory}m", "memswap_limit": f"{memory * 2}m",
                 "logging": {"driver": "local"},
             }
+            if getattr(args, "sustained_seconds", None):
+                services[service]["cgroup"] = "private"
         services["api"]["image"] = args.api_image
         services["web"]["image"] = args.web_image
         if fault:
             services["api"]["volumes"] = [{"type": "tmpfs", "target": MEDIA,
                                            "tmpfs": {"size": 4 * MIB, "mode": 0o1777}}]
-        override = path / f"{name}.json"
+        override = path / f"{self.name}.json"
         override.write_text(json.dumps({"services": services}), encoding="utf-8")
-        self.command = ["compose", "--env-file", str(path / "empty.env"), "-p", name,
+        self.command = ["compose", "--env-file", str(path / "empty.env"), "-p", self.name,
                         "-f", str(HERE / "compose.yml"), "-f", str(HERE / "compose.profiles.yml"),
                         "-f", str(override)]
 
@@ -98,12 +144,15 @@ class Stack:
         database = self.command_in("db", "psql", "-U", "fixture", "-d", "fixture", "-Atc",
                                    "SELECT pg_database_size(current_database())")
         disk = self.command_in("db", "df", "-Pk", "/var/lib/postgresql").splitlines()[-1].split()
+        database_allocated = self.command_in("db", "du", "-sk", "/var/lib/postgresql").split()[0]
         media = self.command_in("api", "du", "-sk", MEDIA).split()[0]
-        return {"database_bytes": int(database), "media_allocated_bytes": int(media) * 1024,
+        return {"database_bytes": int(database), "database_volume_allocated_bytes": int(database_allocated) * 1024,
+                "media_allocated_bytes": int(media) * 1024,
                 "docker_filesystem_free_bytes": int(disk[3]) * 1024}
 
     def state(self):
-        return {service: json.loads(docker("inspect", "--format", "{{json .State}}", container))
+        fields = '{"OOMKilled":{{.State.OOMKilled}},"Running":{{.State.Running}},"StartedAt":{{json .State.StartedAt}}}'
+        return {service: json.loads(docker("inspect", "--format", fields, container))
                 for service, container in self.ids.items()}
 
 
@@ -115,6 +164,10 @@ def isolated_stack(path, args, fault=False):
         yield stack
     finally:
         stack.compose("down", "--volumes", "--timeout", "10", timeout=75)
+        label = f"label=com.docker.compose.project={stack.name}"
+        for kind in ("container", "volume", "network"):
+            flags = ["--all", "-q"] if kind == "container" else ["-q"]
+            require(not docker(kind, "ls", *flags, "--filter", label), f"Cleanup left a {kind} in {stack.name}")
 
 
 class Client:
@@ -123,7 +176,7 @@ class Client:
         self.headers = {"Origin": f"http://localhost:{port}", "Host": f"localhost:{port}",
                         "X-LinguaRead-Protocol": "1", "X-Requested-With": "XMLHttpRequest"}
 
-    def request(self, path, body=None, content_type=None, timeout=90):
+    def request(self, path, body=None, content_type=None, timeout=90, method=None):
         if isinstance(body, dict):
             body, content_type = json.dumps(body).encode(), "application/json"
         headers = self.headers.copy()
@@ -131,7 +184,7 @@ class Client:
             headers["Content-Type"] = content_type
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         try:
-            connection.request("POST" if body is not None else "GET", path, body, headers)
+            connection.request(method or ("POST" if body is not None else "GET"), path, body, headers)
             response = connection.getresponse()
             return response.status, response.read(), response.headers
         finally:
@@ -157,14 +210,16 @@ class Client:
                                if item["name"] == "Spanish")
         return client
 
-    def upload(self, fixture, title, filename="fixture.epub"):
+    def upload(self, fixture, title, filename="fixture.epub", *, timeout=90, tag=None):
         boundary = "linguaread-synthetic-epub"
         fields = {"LanguageId": self.language, "TitleOverride": title, "SplitMethod": "chapter"}
+        if tag is not None:
+            fields["Tags"] = tag
         prefix = "".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
                          for key, value in fields.items())
         prefix += f'--{boundary}\r\nContent-Disposition: form-data; name="File"; filename="{filename}"\r\n\r\n'
         body = b"".join((prefix.encode(), fixture, f"\r\n--{boundary}--\r\n".encode()))
-        return self.request("/api/books/upload", body, f"multipart/form-data; boundary={boundary}")[:2]
+        return self.request("/api/books/upload", body, f"multipart/form-data; boundary={boundary}", timeout)[:2]
 
 
 def png(rng):
@@ -208,8 +263,13 @@ xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head>
     return buffer.getvalue()
 
 
-def load_cards(client):
-    terms = [f"gato{chr(ord('a') + index)}" for index in range(REVIEWS)]
+def load_cards(client, count=REVIEWS):
+    if count > REVIEWS:
+        path = f"/api/srs/decks/{client.language}/settings"
+        status, _, _ = client.request(path, {"maxNewCards": count}, method="PUT")
+        require(status == 200 and client.json(path)["maxNewCards"] == count,
+                "Could not set the synthetic deck's daily new-card limit")
+    terms = [f"gato{chr(ord('a') + index % 26)}" + "a" * (index // 26) for index in range(count)]
     status, body = client.upload(" ".join(terms).encode(), "Review seed", "fixture.txt")
     require(status == 201, f"Study fixture import returned {status}: {body[:300]!r}")
     book_id = json.loads(body)["bookId"]
@@ -227,7 +287,8 @@ def latency(records):
     result = {}
     for operation, values in grouped.items():
         times = sorted(duration for _, duration in values)
-        errors = sum(status not in (200, 201) for status, _ in values)
+        expected = 201 if operation == "epub_import" else 200
+        errors = sum(status != expected for status, _ in values)
         result[operation] = {"requests": len(times), "errors": errors, "error_rate": errors / len(times),
                              "statuses": dict(Counter(status for status, _ in values)),
                              "p50_ms": round(times[math.ceil(0.50 * len(times)) - 1], 1),
@@ -254,6 +315,126 @@ def sample_resources(services, done):
             for service, points in samples.items()}
 
 
+def read_cgroup(container, version):
+    host_begin = time.monotonic()
+    output = docker("exec", container, "sh", "-ec", CGROUP_SAMPLE, "cgroup-sample", version)
+    host_end = time.monotonic()
+    uptime, *sections = output.split("\n[")
+    contents = dict(section.split("]\n", 1) if "]\n" in section else (section.rstrip("]"), "")
+                    for section in sections)
+
+    def keyed(name):
+        return {key: int(value) for key, value in map(str.split, contents[name].splitlines())}
+
+    start, end = float(uptime), float(contents["end"])
+    cpu, memory = (keyed(name) for name in ("cpu.stat", "memory.stat"))
+    if version == "2":
+        quota, period = map(int, contents["cpu.max"].split())
+        memory_limit = int(contents["memory.max"])
+        swap_limit = int(contents["memory.swap.max"])
+        current = int(contents["memory.current"])
+        peak = int(contents["memory.peak"])
+        inactive = memory["inactive_file"]
+        swap = int(contents["memory.swap.current"])
+        events = keyed("memory.events")
+        io = Counter()
+        for row in contents["io.stat"].splitlines():
+            _, *fields = row.split()
+            counters = dict(field.split("=", 1) for field in fields)
+            io.update({key: int(counters[key]) for key in ("rbytes", "wbytes", "rios", "wios")})
+        io_available = bool(contents["io.stat"].strip())
+    else:
+        quota, period = (int(contents[name]) for name in ("cpu.cfs_quota_us", "cpu.cfs_period_us"))
+        cpu["usage_usec"] = int(contents["cpuacct.usage"]) // 1000
+        cpu["throttled_usec"] = cpu["throttled_time"] // 1000
+        memory_limit = int(contents["memory.limit_in_bytes"])
+        swap_limit = int(contents["memory.memsw.limit_in_bytes"]) - memory_limit
+        current = int(contents["memory.usage_in_bytes"])
+        peak = int(contents["memory.max_usage_in_bytes"])
+        inactive, swap = memory["total_inactive_file"], memory["total_swap"]
+        # v1 exposes limit hits and OOM kills, with no cumulative count of OOMs without a kill.
+        events = {"max": int(contents["memory.failcnt"]), "oom_kill": keyed("memory.oom_control")["oom_kill"]}
+        io = Counter()
+        io_available = False
+        for name, read, write in (("io_service_bytes", "rbytes", "wbytes"), ("io_serviced", "rios", "wios")):
+            for row in contents.get(f"blkio.throttle.{name}", "").splitlines():
+                fields = row.split()
+                if len(fields) == 3 and fields[1] in ("Read", "Write"):
+                    io[read if fields[1] == "Read" else write] += int(fields[2])
+                    io_available = True
+    return {
+        "uptime": (start + end) / 2, "read_seconds": end - start,
+        "host_read_interval": (host_begin, host_end),
+        "limits": (quota / period, memory_limit, swap_limit), "period_seconds": period / 1e6,
+        "memory_current": current, "memory_peak": peak, "working_set": max(0, current - inactive),
+        "swap": swap, "io_device_rows": io_available,
+        "counters": {**{key: cpu[key] for key in ("usage_usec", "nr_periods", "nr_throttled", "throttled_usec")},
+                     **{f"memory_{key}": events[key] for key in ("max", "oom", "oom_kill") if key in events},
+                     **{key: io[key] for key in ("rbytes", "wbytes", "rios", "wios")}},
+    }
+
+
+def cgroup_summary(points, cpus, ram_mib):
+    first, last = points[0], points[-1]
+    elapsed = last["uptime"] - first["uptime"]
+    # Guest uptime and the workload's host clock can advance at different rates.
+    # Use the guest clock for CPU counters and the host clock for test coverage.
+    host_elapsed = last["host_read_interval"][1] - first["host_read_interval"][0]
+    intervals = [(after["uptime"] - before["uptime"],
+                  after["counters"]["usage_usec"] - before["counters"]["usage_usec"])
+                 for before, after in zip(points, points[1:])]
+    require(elapsed > 0 and all(seconds > 0 for seconds, _ in intervals), "Cgroup sample clock did not advance")
+    delta = {key: value - first["counters"][key] for key, value in last["counters"].items()}
+    max_gap = max(seconds for seconds, _ in intervals)
+    max_read = max(point["read_seconds"] for point in points)
+    average_cpus = delta["usage_usec"] / 1e6 / elapsed
+    issues = []
+    if any(point["limits"] != (cpus, ram_mib * MIB, ram_mib * MIB) for point in points):
+        issues.append("Measured CPU, RAM or swap limit differs from the fixture configuration")
+    if any(after["counters"][key] < value for before, after in zip(points, points[1:])
+           for key, value in before["counters"].items()):
+        issues.append("A cumulative cgroup counter decreased")
+    if max_gap > 4 * SAMPLE_PERIOD or max_read > SAMPLE_PERIOD / 2:
+        issues.append("Cgroup sample gaps or read times exceeded the sampling budget")
+    # A finite span can cross partial quota periods at either edge. Include
+    # the counter-read bracket and uptime's centisecond resolution as well.
+    tolerance = 2 * first["period_seconds"] + max_read + 0.02
+    if average_cpus > cpus * (1 + tolerance / elapsed):
+        issues.append("Mean CPU exceeds the cgroup quota and timing tolerance")
+    return {
+        "samples": len(points), "cgroup_elapsed_seconds": round(elapsed, 2),
+        "host_sample_span_seconds": round(host_elapsed, 2),
+        "max_sample_gap_seconds": round(max_gap, 2), "max_read_span_seconds": round(max_read, 2),
+        "sample_issues": issues, "cpu_usage_seconds": round(delta["usage_usec"] / 1e6, 3),
+        "mean_cpu_percent_one_core": round(average_cpus * 100, 2),
+        "max_interval_cpu_percent_one_core": round(max(use / seconds / 1e4 for seconds, use in intervals), 2),
+        "cpu_periods": delta["nr_periods"], "cpu_throttled_periods": delta["nr_throttled"],
+        "cpu_throttled_seconds": round(delta["throttled_usec"] / 1e6, 3),
+        "max_sampled_memory_mib": round(max(point["memory_current"] for point in points) / MIB, 2),
+        "max_sampled_working_set_mib": round(max(point["working_set"] for point in points) / MIB, 2),
+        "cgroup_lifetime_peak_memory_mib": round(last["memory_peak"] / MIB, 2),
+        "max_sampled_swap_mib": round(max(point["swap"] for point in points) / MIB, 2),
+        "memory_events": {key: delta.get(f"memory_{key}") for key in ("max", "oom", "oom_kill")},
+        "block_io": {key: delta[key] for key in ("rbytes", "wbytes", "rios", "wios")}
+        if any(point["io_device_rows"] for point in points) else None,
+    }
+
+
+def sample_cgroups(sampler, baseline, done):
+    points = {service: [point] for service, point in baseline.items()}
+    while not done.wait(SAMPLE_PERIOD):
+        for service, point in sampler().items():
+            points[service].append(point)
+    for service, point in sampler().items():
+        # A final sample can share the previous sample's centisecond timestamp.
+        # Keep the newer counter values and the original baseline.
+        if len(points[service]) > 1 and point["uptime"] == points[service][-1]["uptime"]:
+            points[service][-1] = point
+        else:
+            points[service].append(point)
+    return {service: cgroup_summary(samples, *CAPS[service]) for service, samples in points.items()}
+
+
 def checked_book(client, peer, body):
     book = json.loads(body)
     book_path = f"/api/books/{book['bookId']}"
@@ -264,100 +445,156 @@ def checked_book(client, peer, body):
     require(peer.request(book_path)[0] == 404 and peer.request(cover)[0] == 404, "Peer obtained access to imported data")
 
 
-def workload(stack, big, small):
+def paced_slots(start, count, period, duration):
+    for index in range(count):
+        target = start + index * period
+        time.sleep(max(0, target - time.monotonic()))
+        if duration and time.monotonic() >= min(target + period, start + duration):
+            continue  # Skip expired slots instead of making up their requests.
+        yield index
+    if duration:
+        time.sleep(max(0, start + duration - time.monotonic()))
+
+
+def overlap(records):
+    imports = [(start, end) for operation, _, start, end in records if operation == "epub_import"]
+    return {
+        "import_pairs": sum(first_start < second_end and second_start < first_end
+                            for index, (first_start, first_end) in enumerate(imports)
+                            for second_start, second_end in imports[index + 1:]),
+        "grades_during_import": sum(any(start < import_end and import_start < end for import_start, import_end in imports)
+                                    for operation, _, start, end in records if operation == "srs_grade"),
+    }
+
+
+def workload(stack, big, small, duration=None, cgroup_version=None):
+    rounds = math.ceil(duration / IMPORT_PERIOD) if duration else ROUNDS
+    reviews = math.ceil(duration / REVIEW_PERIOD) if duration else REVIEWS
+    timeout = 30 if duration else 90
+    # Account for the planned extracted images and an extra allocation of that
+    # size for request buffering and filesystem overhead over a 1 GiB reserve.
+    required_free = 1024 * MIB + (2 * 2 * rounds * len(big) if duration else 0)
     baseline = stack.disk()
-    require(baseline["docker_filesystem_free_bytes"] >= 1024 * MIB, "Need 1 GiB free on the Docker filesystem")
+    require(baseline["docker_filesystem_free_bytes"] >= required_free,
+            f"Need {math.ceil(required_free / MIB)} MiB free on the Docker filesystem")
     importers = [Client.profile(stack.port, f"Importer {index}") for index in range(2)]
     readers = [Client.profile(stack.port, f"Reader {index}") for index in range(2)]
     for reader in readers:
-        load_cards(reader)
+        load_cards(reader, reviews)
     before = stack.disk()
+    require(before["docker_filesystem_free_bytes"] >= required_free, "Docker filesystem lost the workload reserve")
+    initial_state = stack.state()
     records, checks, failures = [], [], []
-    ready = Barrier(5)
+    started = None
+    utc_started = None
     done = Event()
 
-    def timed(operation, request):
+    def mark_start():
+        nonlocal started, utc_started
         started = time.monotonic()
+        utc_started = time.time()
+
+    ready = Barrier(5, action=mark_start)
+
+    def timed(operation, request):
+        begin = time.monotonic()
         try:
             status, body, *_ = request()
+        except TimeoutError:
+            status, body = "timeout", b""
         except (OSError, http.client.HTTPException):
-            records.append((operation, "transport_error", started, time.monotonic()))
-            return None, b""
-        records.append((operation, status, started, time.monotonic()))
+            status, body = "transport_error", b""
+        records.append((operation, status, begin, time.monotonic()))
         return status, body
 
     def imports(client, peer):
         created = []
         ready.wait(10)
-        start = time.monotonic()
-        for index in range(ROUNDS):
-            status, body = timed("epub_import", lambda: client.upload(big, f"Illustrated book {index + 1}"))
+        for index in paced_slots(started, rounds, IMPORT_PERIOD if duration else 3, duration):
+            status, body = timed("epub_import", lambda: client.upload(big, f"Illustrated book {index + 1}", timeout=timeout))
             if status == 201:
                 created.append(body)
-            elif len(failures) < 10:
-                failures.append(f"epub_import returned {status}: {body[:200]!r}")
-            if index < ROUNDS - 1:
-                time.sleep(max(0, start + (index + 1) * 3 - time.monotonic()))
         checks.extend((client, peer, body) for body in created)
 
     def study(client):
         last_review = None
+        due_path = f"/api/srs/due?languageId={client.language}&limit=1"
         ready.wait(10)
-        start = time.monotonic()
-        for index in range(REVIEWS):
-            status, body = timed("srs_due", lambda: client.request(f"/api/srs/due?languageId={client.language}&limit=1"))
+        for index in paced_slots(started, reviews, REVIEW_PERIOD if duration else 1, duration):
+            status, body = timed("srs_due", lambda: client.request(due_path, timeout=timeout))
             cards = json.loads(body) if status == 200 else []
             if cards:
                 event = {"srsCardReviewId": cards[0]["srsCardReviewId"], "grade": 3,
                          "clientEventId": str(uuid.uuid4())}
-                status, body = timed("srs_grade", lambda: client.request("/api/srs/review", event))
+                status, body = timed("srs_grade", lambda: client.request("/api/srs/review", event, timeout=timeout))
                 if status == 200:
                     review = json.loads(body)
                     require(review["stability"] > 0 and review["difficulty"] > 0, "FSRS did not grade the card")
                     last_review = review["srsReviewLogId"]
             else:
                 failures.append(f"No card available during review {index + 1} (due response {status})")
-            if index < REVIEWS - 1:
-                time.sleep(max(0, start + index + 1 - time.monotonic()))
-        fresh = Client(client.port)
-        fresh.select(client.owner)
-        require(last_review is not None and fresh.json("/api/srs/last-review")["srsReviewLogId"] == last_review,
-                "Last SRS grade did not persist across sessions")
+        return last_review
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        monitor = pool.submit(sample_resources, stack.ids, done)
+    with ThreadPoolExecutor(max_workers=5) as pool, ThreadPoolExecutor(max_workers=len(CAPS)) as cgroups:
+        if duration:
+            def sample():
+                read = partial(read_cgroup, version=cgroup_version)
+                return dict(zip(stack.ids, cgroups.map(read, stack.ids.values())))
+
+            initial_cgroups = sample()
+            monitor = pool.submit(sample_cgroups, sample, initial_cgroups, done)
+        else:
+            monitor = pool.submit(sample_resources, stack.ids, done)
         try:
             jobs = [pool.submit(imports, client, importers[1 - index]) for index, client in enumerate(importers)]
-            jobs += [pool.submit(study, reader) for reader in readers]
+            study_jobs = [pool.submit(study, reader) for reader in readers]
             ready.wait(10)
-            started = time.monotonic()
-            for job in jobs:
+            for job in jobs + study_jobs:
                 job.result()
         finally:
             done.set()
         elapsed = time.monotonic() - started
+        utc_elapsed = time.time() - utc_started
         resources = monitor.result()
 
     after = stack.disk()
+    state = stack.state()
+    for reader, job in zip(readers, study_jobs):
+        fresh = Client(reader.port)
+        fresh.select(reader.owner)
+        last_review = job.result()
+        if last_review is None or fresh.json("/api/srs/last-review")["srsReviewLogId"] != last_review:
+            failures.append("Last SRS grade did not persist across sessions")
     for client, peer, body in checks:
         checked_book(client, peer, body)
-    state = stack.state()
-    quota = quota_check(stack, small, *importers)
-    database_quota = database_quota_check(stack, small, importers[0], readers[0])
-    imports_in_flight = [(start, end) for operation, _, start, end in records if operation == "epub_import"]
-    overlapping_import_pairs = sum(first_start < second_end and second_start < first_end
-                                   for index, (first_start, first_end) in enumerate(imports_in_flight)
-                                   for second_start, second_end in imports_in_flight[index + 1:])
-    overlapping_grades = sum(any(start < import_end and import_start < end
-                                 for import_start, import_end in imports_in_flight)
-                             for operation, _, start, end in records if operation == "srs_grade")
-    result = {"duration_seconds": round(elapsed, 2), "http": latency(records), "resources": resources,
-              "overlap": {"import_pairs": overlapping_import_pairs, "grades_during_import": overlapping_grades},
+    result = {"duration_seconds": round(elapsed, 2), "utc_elapsed_seconds": round(utc_elapsed, 2),
+              "http": latency(records), "resources": resources,
+              "overlap": overlap(records),
               "storage": {"before_setup": baseline, "before_load": before, "after_load": after,
                           "load_delta_bytes": {key: after[key] - before[key] for key in after}},
-              "containers": {service: {"oom_killed": value["OOMKilled"], "running": value["Running"]}
-                             for service, value in state.items()}, "media_quota": quota,
-              "database_quota": database_quota, "failures": failures}
+              "containers": {service: {"oom_killed": value["OOMKilled"], "running": value["Running"],
+                                       "restarted": value["StartedAt"] != initial_state[service]["StartedAt"]}
+                             for service, value in state.items()}, "failures": failures}
+    if duration:
+        missed = {operation: planned - result["http"].get(operation, {}).get("requests", 0)
+                  for operation, planned in (("epub_import", rounds * len(importers)),
+                                             ("srs_due", reviews * len(readers)),
+                                             ("srs_grade", reviews * len(readers)))}
+        result["plan"] = {"duration_seconds": duration, "importers": len(importers), "readers": len(readers),
+                          "import_period_seconds": IMPORT_PERIOD, "review_period_seconds": REVIEW_PERIOD,
+                          "planned_epub_imports": rounds * len(importers), "planned_review_cycles": reviews * len(readers),
+                          "request_socket_timeout_seconds": timeout, "minimum_free_bytes_before_load": required_free,
+                          "resource_sample_period_seconds": SAMPLE_PERIOD, "missing_requests": missed}
+        result["windows"] = []
+        for begin in range(0, duration, WINDOW_SECONDS):
+            end = min(begin + WINDOW_SECONDS, duration)
+            window = [record for record in records if started + begin <= record[2] < started + end]
+            result["windows"].append({"start_second": begin, "end_second": end,
+                                      "http": latency(window),
+                                      "overlap": overlap(window)})
+    else:
+        result["media_quota"] = quota_check(stack, small, *importers)
+        result["database_quota"] = database_quota_check(stack, small, importers[0], readers[0])
     return result
 
 
@@ -432,13 +669,22 @@ def main():
     parser.add_argument("--web-image", required=True, help="locally available production web image")
     parser.add_argument("--expected-disk-full-status", type=int, choices=(500, 507), default=507,
                         help="use 500 only with a previously released image that predates the 507 fix")
+    parser.add_argument("--sustained-seconds", type=int, metavar="SECONDS",
+                        help="run only the mixed workload for 60 to 300 seconds, sampling container cgroups")
     args = parser.parse_args()
-    images = {service: docker("image", "inspect", "--format", "{{.Id}}", image)
-              for service, image in {"api": args.api_image, "web": args.web_image, "db": "postgres:18.7"}.items()}
-    host = json.loads(docker("info", "--format", "{{json .}}"))
+    duration = args.sustained_seconds
+    if duration is not None and not 60 <= duration <= 300:
+        parser.error("--sustained-seconds must be between 60 and 300")
+    refs = {"api": args.api_image, "web": args.web_image, "db": "postgres:18.7"}
+    images = {service: docker("image", "inspect", "--format", "{{.Id}}", image) for service, image in refs.items()}
+    host_fields = ("NCPU", "MemTotal", "Architecture", "ServerVersion", "CgroupVersion")
+    host = dict(zip(host_fields, map(json.loads, docker("info", "--format",
+                    "\n".join("{{json ." + key + "}}" for key in host_fields)).splitlines())))
+    if duration:
+        require(host["CgroupVersion"] in ("1", "2"), "Sustained resource sampling requires Linux container cgroups")
     big, small = epub(12), epub(1)
-    result = {"utc": datetime.now(timezone.utc).isoformat(), "image_ids": images,
-              "host": {key: host[key] for key in ("NCPU", "MemTotal", "Architecture", "ServerVersion", "CgroupVersion")},
+    result = {"utc": datetime.now(timezone.utc).isoformat(), "image_refs": refs, "image_ids": images,
+              "host": host,
               "container_limits": {service: {"cpus": cpus, "ram_mib": memory, "ram_and_swap_mib": memory * 2}
                                    for service, (cpus, memory) in CAPS.items()},
               "epub": {"bytes": len(big), "chapters": 12, "images": 12, "small_bytes": len(small)}}
@@ -446,16 +692,29 @@ def main():
         path = Path(directory)
         (path / "empty.env").touch()
         with isolated_stack(path, args) as stack:
-            result["mixed_workload"] = workload(stack, big, small)
-        with isolated_stack(path, args, fault=True) as stack:
-            result["disk_full"] = disk_full(stack, big, small, args.expected_disk_full_status)
+            result["mixed_workload"] = workload(stack, big, small, duration, host["CgroupVersion"])
+        if not duration:
+            with isolated_stack(path, args, fault=True) as stack:
+                result["disk_full"] = disk_full(stack, big, small, args.expected_disk_full_status)
     print(json.dumps(result, indent=2))
     measured = result["mixed_workload"]
-    require(not measured["failures"] and all(item["errors"] == 0 for item in measured["http"].values()),
+    require(not measured["failures"] and set(measured["http"]) == {"epub_import", "srs_due", "srs_grade"}
+            and all(item["errors"] == 0 for item in measured["http"].values()),
             "Unexpected errors under concurrent study/import workload")
     require(all(measured["overlap"].values()), "Study and import requests did not overlap")
-    require(all(item["running"] and not item["oom_killed"] for item in measured["containers"].values()),
-            "A container exited during the concurrent workload")
+    require(all(item["running"] and not item["oom_killed"] and not item["restarted"]
+                for item in measured["containers"].values()), "A container exited or restarted during the workload")
+    if duration:
+        require(not any(measured["plan"]["missing_requests"].values()), "The sustained workload missed planned requests")
+        require(all(not item["sample_issues"] and
+                    abs(item["host_sample_span_seconds"] - measured["duration_seconds"]) <= 4 * SAMPLE_PERIOD
+                    for item in measured["resources"].values()), "Invalid cgroup sampling window or counters")
+        require(all(not item["memory_events"]["oom"] and not item["memory_events"]["oom_kill"]
+                    for item in measured["resources"].values()),
+                "A service cgroup reached OOM during the concurrent workload")
+        require(all(all(window["overlap"].values()) for window in measured["windows"]
+                    if window["end_second"] - window["start_second"] == WINDOW_SECONDS),
+                "A full workload window did not contain both forms of overlap")
 
 
 if __name__ == "__main__":

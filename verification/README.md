@@ -150,6 +150,44 @@ media write failure. HTTP 507, no partial book or files, and a successful
 smaller retry are required. The explicit `--expected-disk-full-status 500`
 option is only for measuring older images that predate the fix.
 
+For the sustained workload, pass `--sustained-seconds 180` to the same
+command. This selects only the mixed workload. Two readers fetch and grade
+every three seconds while two accounts import illustrated EPUBs every six
+seconds. The runner accepts 60–300 seconds, checks free space, validates
+overlap in each full 30-second window and checks the final reviews and
+all imported books. Allow at least 3 GiB free on the underlying host as
+well as on the Docker filesystem. Run without other builds or drills.
+
+The JSON separates host request timing from guest CPU usage. CPU is the
+change in cgroup CPU time divided by the change in guest uptime. Check the
+host sample span, guest elapsed time, sample gaps, limits, throttle counters,
+memory pressure and OOM kills. An unavailable block I/O counter is null.
+Disk deltas come from PostgreSQL, the allocated database and media files,
+and Docker filesystem free space. Other workloads can affect free space.
+Run `python -B verification/test_capacity.py` for the counter and timing tests.
+
+For a real PostgreSQL data-file allocation failure run
+`python -B verification/db_quota.py --api-image "$API_IMAGE" --web-image "$WEB_IMAGE"`.
+This moves the synthetic Texts table to a checked, fixed-size 32 MiB tmpfs
+tablespace. A bounded reserve fills that mount only. The test requires
+SQLSTATE 53100, an actionable 507, unchanged row counts and media paths,
+readable previous study data, and one complete import after releasing the
+reserve. The WAL, the remaining database and the host disk stay outside
+the full mount. This does not configure deployment quotas.
+
+## Pilot certificate rehearsal
+
+Run `python -B verification/pilot_tls.py --web-image "$WEB_IMAGE"` with
+Python 3.12, requests, certifi and the cached PostgreSQL and nginx images.
+Without the image argument only the offline unit tests run. DNS and ACME
+requests are mocked. The Docker rehearsal creates a private test CA and
+short-lived server certificates in a disposable directory. A loopback-only
+nginx serves synthetic health responses. The probe checks trust, exact
+hostname, wrong key, expiry ordering, certificate reload, rollback and
+recovery after interruption between file replacements. No machine-wide
+trust changes, DNS updates or public orders are involved. Live operations
+require the [separate pilot procedure](../ops/pilot_tls/README.md).
+
 ## Config, backup and deploy-guard checks
 
 - `python verification/local_mode_config.py` validates Compose boundaries for

@@ -551,9 +551,10 @@ and production invitations closed until the corresponding gates pass.
 
 All six readers passed the real second-day return on 21 December. The
 operator confirmed delivery of the external sender check. Remaining checks
-include a second device on the intended workstation LAN, a real phone and
-actual enrollment and recovery links on a restricted publicly trusted HTTPS
-origin. Docker browser tests use private trust and Mailpit. The small staging host
+include physical-phone study and actual enrollment and recovery links on
+the restricted publicly trusted HTTPS origin. The [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
+separates phone network checks from touch emulation and external delivery.
+Docker browser tests use private trust and Mailpit. The small staging host
 showed slow reviews during simultaneous imports. Recheck a sustained mix
 on the intended host before expanding beyond controlled evaluation.
 

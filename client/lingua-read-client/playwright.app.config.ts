@@ -11,7 +11,8 @@ if (!baseURL || (online ? baseURL !== 'https://web:8443' : !/^http:\/\/(?:127\.0
 export default defineConfig({
   testDir: './app-smoke',
   ...(online ? { testMatch: '**/online.spec.ts' } : process.env.LINGUA_VERIFY_MODE === 'shared-local'
-    ? { testMatch: '**/profiles.spec.ts' } : { testIgnore: ['**/profiles.spec.ts', '**/online.spec.ts'] }),
+    ? { testMatch: ['**/profiles.spec.ts', '**/profiles-mobile.spec.ts'] }
+    : { testIgnore: ['**/profiles.spec.ts', '**/profiles-mobile.spec.ts', '**/online.spec.ts'] }),
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,

@@ -36,7 +36,12 @@ a solid-color illustration). It checks TXT and EPUB uploads, authenticated
 image loads, vocabulary preview and import, saved settings and sentences,
 independent reviews, stale tabs, reconnect and cross-profile denial. A second
 test warms the production worker and seeds legacy storage, verifies an offline
-read, then checks retirement and preserved work in a blocked browser. The
+read, then checks retirement and preserved work in a blocked browser.
+The touch-emulated test creates a protected profile, imports TXT, saves a
+translation from the lookup sheet, checks the landscape reader, grades a
+card and verifies the translation after locking and unlocking. It uses
+Chromium at 390×844 and 844×390. Real phone coverage is tracked separately.
+The
 [cutover rehearsal](../../../verification/README.md#previous-release-cutover)
 also creates the edit through a real previous-release UI. Unset the variable
 to return to the single-owner test.

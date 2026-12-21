@@ -44,9 +44,7 @@ class Challenge:
             if (not isinstance(name, str) or not isinstance(rtype, int) or isinstance(rtype, bool)
                     or not isinstance(data, str)):
                 continue
-            normalized = data.rstrip(".")
-            if rtype == 5:
-                normalized = normalized.lower()
+            normalized = data.rstrip(".").lower() if rtype == 5 else data
             result.add((name.lower().rstrip("."), rtype, normalized))
         return result
 
@@ -59,8 +57,10 @@ class Challenge:
                 return False
         return True
 
-    def _request_with_429_retry(self, method, url, **kwargs):
+    def _request_with_429_retry(self, method, url, *, before_request=None, **kwargs):
         for attempt in range(3):
+            if before_request is not None and not before_request():
+                return None
             response = getattr(self.http, method)(url, **kwargs)
             if response.status_code != 429 or attempt == 2:
                 return response
@@ -93,14 +93,19 @@ class Challenge:
         return payload["records"]
 
     def cleanup(self, proof):
-        current = self.records()
-        if current is None:
-            return
-        if current != ['"' + proof + '"']:
-            raise RuntimeError("Unknown DNS contents. Refusing deletion")
+        # A rate-limit delay invalidates the previous check. Keep the
+        # dedicated single-writer rule even with this per-attempt check.
+        def still_ours():
+            current = self.records()
+            if current is None:
+                return False
+            if current != ['"' + proof + '"']:
+                raise RuntimeError("Unknown DNS contents. Refusing deletion")
+            return True
+
         response = self._request_with_429_retry("delete", self.record, headers=self.auth, timeout=15,
-                                                allow_redirects=False)
-        if response.status_code != 204:
+                                                allow_redirects=False, before_request=still_ours)
+        if response is not None and response.status_code != 204:
             raise RuntimeError("Challenge cleanup failed")
 
     def publish(self, proof):

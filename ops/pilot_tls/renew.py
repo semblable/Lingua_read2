@@ -41,20 +41,26 @@ def docker(*args, timeout=60):
 def docker_run_named(name, *args, timeout=60):
     try:
         return docker("run", "--rm", "--pull", "never", "--name", name, *args, timeout=timeout)
-    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+    except (RuntimeError, OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        interrupted = isinstance(error, (subprocess.TimeoutExpired, KeyboardInterrupt))
         try:
-            stop = subprocess.run(["docker", "stop", "--time", "10", name], timeout=30, capture_output=True, check=False)
+            # A nonzero run can also mean a name conflict. Never stop that container.
+            stop_ok = True
+            if interrupted:
+                stop = subprocess.run(["docker", "stop", "--time", "10", name], timeout=30,
+                                      capture_output=True, check=False)
+                stop_ok = stop.returncode == 0 or b"no such container" in (stop.stderr or b"").lower()
             ps = subprocess.run(["docker", "ps", "-aq", "--filter", f"name=^{name}$"],
                                 timeout=15, capture_output=True, check=False)
-            stop_stderr = (stop.stderr or b"").lower()
-            stop_ok = stop.returncode == 0 or b"no such container" in stop_stderr
             confirmed = stop_ok and ps.returncode == 0 and not ps.stdout.strip()
         except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
             confirmed = False
         if confirmed:
+            if not interrupted:
+                raise
             raise RuntimeError(f"Docker step timed out or interrupted after stopping {name}") from None
         raise LockRetainedError(
-            f"Docker step timed out or interrupted; confirm {name} stopped before removing tls-operation.lock"
+            f"Docker step failed; confirm {name} stopped before removing tls-operation.lock"
         ) from None
 
 
@@ -278,8 +284,14 @@ def execute_cli(action, root):
     retain_lock = False
     try:
         run(root, action)
-    except LockRetainedError:
-        retain_lock = True
+    except BaseException as error:
+        # A Windows file sharing error while cleaning the candidate directory
+        # can mask the original failure of a still-running copy container.
+        while error is not None:
+            if isinstance(error, LockRetainedError):
+                retain_lock = True
+                raise error
+            error = error.__context__
         raise
     finally:
         if not retain_lock:

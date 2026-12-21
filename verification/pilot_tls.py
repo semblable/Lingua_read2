@@ -128,10 +128,25 @@ class Hooks(unittest.TestCase):
         for _ in range(4):
             self.assertEqual(self.api.dns("https://dns.google/resolve", "CNAME"), set())
 
+    def test_cleanup_rechecks_txt_after_rate_limit(self):
+        for replacement in (Mock(status_code=404), Mock(status_code=200, json=lambda: {"records": ['"other"']})):
+            self.api.http.reset_mock()
+            self.api.http.get.side_effect = [
+                Mock(status_code=200, json=lambda: {"records": ['"' + PROOF + '"']}), replacement]
+            self.api.http.delete.return_value = Mock(status_code=429, headers={})
+            with patch.object(dns_hook.time, "sleep"):
+                if replacement.status_code == 404:
+                    self.api.cleanup(PROOF)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Refusing deletion"):
+                        self.api.cleanup(PROOF)
+            self.api.http.delete.assert_called_once()
+
     def test_records_and_cleanup_retry_429_and_validate_json_shape(self):
         self.api.http.get.side_effect = [
             Mock(status_code=429, headers={"Retry-After": "0"}),
             Mock(status_code=429, headers={"Retry-After": "99"}),
+            Mock(status_code=200, json=lambda: {"records": ['"' + PROOF + '"']}),
             Mock(status_code=200, json=lambda: {"records": ['"' + PROOF + '"']}),
         ]
         self.api.http.delete.side_effect = [
@@ -236,6 +251,28 @@ class Hooks(unittest.TestCase):
 
 
 class RenewSafety(unittest.TestCase):
+    def test_failed_client_checks_state_without_stopping_a_possible_name_conflict(self):
+        for status, output, retain in [(0, b"", False), (0, b"abc123", True), (1, b"", True)]:
+            with patch.object(renew.subprocess, "run", side_effect=[
+                Mock(returncode=125, stderr=b"connection reset"),
+                Mock(returncode=status, stdout=output),
+            ]) as run, self.assertRaises(RuntimeError) as ctx:
+                renew.docker_run_named("fixture", "arg")
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ["run", "ps"])
+            self.assertEqual(isinstance(ctx.exception, renew.LockRetainedError), retain)
+
+    def test_lock_survives_candidate_cleanup_failure(self):
+        def failed_copy(*_):
+            try:
+                raise renew.LockRetainedError("uncertain copy")
+            finally:
+                raise PermissionError("locked file")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(renew, "run", side_effect=failed_copy):
+            with self.assertRaises(renew.LockRetainedError):
+                renew.execute_cli("renew", Path(tmp))
+            self.assertTrue((Path(tmp) / "tls-operation.lock").is_file())
+
     def test_docker_run_named_lock_retention(self):
         # Confirmed stop -> RuntimeError (lock may be released).
         with patch.object(renew, "docker", side_effect=subprocess.TimeoutExpired("docker", 60)), \
@@ -371,14 +408,14 @@ class RenewSafety(unittest.TestCase):
         no_uid = object()
         with patch(f"{__name__}.os", no_uid):
             self.assertEqual(docker_user_args(), [])
-        for directive in (
-            "client_body_temp_path /tmp/lr-tls-temp/client_temp;",
-            "proxy_temp_path /tmp/lr-tls-temp/proxy_temp;",
-            "fastcgi_temp_path /tmp/lr-tls-temp/fastcgi_temp;",
-            "uwsgi_temp_path /tmp/lr-tls-temp/uwsgi_temp;",
-            "scgi_temp_path /tmp/lr-tls-temp/scgi_temp;",
-        ):
-            self.assertIn(directive, NGINX)
+        # nginx creates the leaf only. The image must already contain its parent.
+        paths = {line.split()[0]: line.split()[1].rstrip(";") for line in NGINX.splitlines()
+                 if "_temp_path " in line}
+        self.assertEqual(set(paths), {f"{kind}_temp_path" for kind in
+                                      ("client_body", "proxy", "fastcgi", "uwsgi", "scgi")})
+        self.assertEqual(len(set(paths.values())), len(paths))
+        for path in paths.values():
+            self.assertRegex(path, r"^/tmp/[^/]+$")
 
 
 ISSUE = r"""
@@ -404,11 +441,11 @@ NGINX = """
 pid /tmp/nginx.pid;
 events {}
 http {
-    client_body_temp_path /tmp/lr-tls-temp/client_temp;
-    proxy_temp_path /tmp/lr-tls-temp/proxy_temp;
-    fastcgi_temp_path /tmp/lr-tls-temp/fastcgi_temp;
-    uwsgi_temp_path /tmp/lr-tls-temp/uwsgi_temp;
-    scgi_temp_path /tmp/lr-tls-temp/scgi_temp;
+    client_body_temp_path /tmp/lr-tls-client;
+    proxy_temp_path /tmp/lr-tls-proxy;
+    fastcgi_temp_path /tmp/lr-tls-fastcgi;
+    uwsgi_temp_path /tmp/lr-tls-uwsgi;
+    scgi_temp_path /tmp/lr-tls-scgi;
     server {
         listen 8443 ssl;
         ssl_certificate /etc/nginx/certs/fullchain.pem;

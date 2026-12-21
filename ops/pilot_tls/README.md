@@ -84,8 +84,12 @@ key, saves the previous pair outside the mount, replaces the two files
 under a recovery marker, tests nginx configuration, reloads just that
 container and rechecks the exact served certificate and both endpoints.
 A failed deployment restores the backup and reloads. If interrupted,
-preserve `previous-tls` and `tls-deploy-pending`. Confirm no renewal
-container or process is active before removing a stale `tls-operation.lock`.
+preserve `previous-tls` and `tls-deploy-pending`. A Docker client failure
+can leave a job active. Confirm the preflight, renewal and copy containers
+and their launching process have stopped before removing a stale
+`tls-operation.lock`. Check the pending DNS marker and the exact TXT
+contents first. The cleanup hook rechecks the record after rate limits,
+but checking and deleting are separate requests. Keep a single writer.
 The next approved live invocation repairs an interrupted swap first.
 If nginx cannot start, restore both known-good files offline and recheck
 the configuration before starting the pilot. Expired or untrusted current

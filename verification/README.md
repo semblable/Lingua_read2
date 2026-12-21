@@ -170,7 +170,8 @@ For a real PostgreSQL data-file allocation failure run
 `python -B verification/db_quota.py --api-image "$API_IMAGE" --web-image "$WEB_IMAGE"`.
 This moves the synthetic Texts table to a checked, fixed-size 32 MiB tmpfs
 tablespace. A bounded reserve fills that mount only. The test requires
-SQLSTATE 53100, an actionable 507, unchanged row counts and media paths,
+exactly one matching SQLSTATE 53100 log entry for the failed upload,
+an actionable 507 without filesystem paths, unchanged row counts and media paths,
 readable previous study data, and one complete import after releasing the
 reserve. The WAL, the remaining database and the host disk stay outside
 the full mount. This does not configure deployment quotas.

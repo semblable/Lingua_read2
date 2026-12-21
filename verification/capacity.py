@@ -482,15 +482,16 @@ def checked_book(client, peer, body, expected_parts=None):
     require(peer.request(book_path)[0] == 404 and peer.request(cover)[0] == 404, "Peer obtained access to imported data")
 
 
-def paced_slots(start, count, period, duration):
+def paced_slots(start, count, period, duration, done):
     for index in range(count):
         target = start + index * period
-        time.sleep(max(0, target - time.monotonic()))
+        if done.wait(max(0, target - time.monotonic())):
+            return
         if duration and time.monotonic() >= min(target + period, start + duration):
             continue  # Skip expired slots instead of making up their requests.
         yield index
     if duration:
-        time.sleep(max(0, start + duration - time.monotonic()))
+        done.wait(max(0, start + duration - time.monotonic()))
 
 
 def overlap(records):
@@ -506,7 +507,7 @@ def overlap(records):
 
 def window_summary(records, window_start, window_end):
     started_in_window = [record for record in records if window_start <= record[2] < window_end]
-    overlapping = [record for record in records if record[2] < window_end and record[3] >= window_start]
+    overlapping = [record for record in records if record[2] < window_end and record[3] > window_start]
     return {"http": latency(started_in_window), "overlap": overlap(overlapping)}
 
 
@@ -553,7 +554,7 @@ def workload(stack, big, small, duration=None, cgroup_version=None):
     def imports(client, peer):
         created = []
         ready.wait(10)
-        for index in paced_slots(started, rounds, IMPORT_PERIOD if duration else 3, duration):
+        for index in paced_slots(started, rounds, IMPORT_PERIOD if duration else 3, duration, done):
             status, body = timed("epub_import", lambda: client.upload(big, f"Illustrated book {index + 1}", timeout=timeout))
             if status == 201:
                 created.append(body)
@@ -563,9 +564,11 @@ def workload(stack, big, small, duration=None, cgroup_version=None):
         last_review = None
         due_path = f"/api/srs/due?languageId={client.language}&limit=1"
         ready.wait(10)
-        for index in paced_slots(started, reviews, REVIEW_PERIOD if duration else 1, duration):
+        for index in paced_slots(started, reviews, REVIEW_PERIOD if duration else 1, duration, done):
             status, body = timed("srs_due", lambda: client.request(due_path, timeout=timeout))
             cards = json.loads(body) if status == 200 else []
+            if done.is_set():
+                break
             if cards:
                 event = {"srsCardReviewId": cards[0]["srsCardReviewId"], "grade": 3,
                          "clientEventId": str(uuid.uuid4())}

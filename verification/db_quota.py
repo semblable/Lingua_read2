@@ -52,8 +52,8 @@ class QuotaStack(Stack):
         return set(self.command_in("api", "find", MEDIA, "-mindepth", "1").splitlines())
 
 
-def has_tablespace_enospc_log(log, tablespace_oid):
-    return any("53100" in line and f"pg_tblspc/{tablespace_oid}/" in line
+def tablespace_enospc_count(log, tablespace_oid):
+    return sum("53100" in line and f"pg_tblspc/{tablespace_oid}/" in line
                and "No space left on device" in line for line in log.splitlines())
 
 
@@ -82,7 +82,7 @@ def validate_quota_error(status, body):
         "valid_json_message": True,
         "reported_rollback": "No partial book was saved" in message,
         "offered_recovery": ("free space" in message and "pg_tblspc" not in message
-                             and QUOTA_MOUNT not in message),
+                             and "/" not in message and "\\" not in message),
     }
 
 
@@ -121,8 +121,8 @@ def rehearse(stack, small, pressure):
         require(stack.quota_free_kib() == 0, "The capped tablespace still has free blocks")
         failed_status, failed_body = owner.upload(pressure, TITLE, tag=TAG)
         log = stack.compose("logs", "--no-color", "db")
-        require(has_tablespace_enospc_log(log, tablespace_oid),
-                f"Expected PostgreSQL ENOSPC in the quota tablespace, got HTTP {failed_status}")
+        failures = tablespace_enospc_count(log, tablespace_oid)
+        require(failures == 1, f"Expected one tablespace ENOSPC, got {failures} with HTTP {failed_status}")
         require(stack.row_counts() == before, "Failed import left book, text, tag or link rows")
         require(stack.media_paths() == media_before, "Failed import left or removed EPUB media")
         require([book["bookId"] for book in owner.json("/api/books")] == [seed_id],
@@ -158,6 +158,7 @@ def rehearse(stack, small, pressure):
         "limit_bytes": QUOTA_MIB * MIB,
         "free_bytes_at_failure": 0,
         "postgres_sqlstate": "53100",
+        "tablespace_enospc_errors": failures,
         "failure_http_status": failed_status,
         "failure_valid_json_message": error_check["valid_json_message"],
         "failure_reported_rollback": error_check["reported_rollback"],

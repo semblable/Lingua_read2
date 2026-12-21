@@ -1,10 +1,11 @@
 import io
 import json
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 from capacity import cgroup_summary, checked_book, isolated_stack, latency, paced_slots, read_cgroup, window_summary
-from db_quota import QUOTA_MOUNT, has_tablespace_enospc_log, validate_quota_error
+from db_quota import QUOTA_MOUNT, tablespace_enospc_count, validate_quota_error
 
 
 def cgroup_output(start, usage, periods, throttled, throttle_usec, io=""):
@@ -144,15 +145,24 @@ class CapacityMeasurements(unittest.TestCase):
             nonlocal now
             now += seconds
 
-        with patch("capacity.time.monotonic", side_effect=lambda: now), patch("capacity.time.sleep", side_effect=sleep):
+        done = Event()
+        with patch("capacity.time.monotonic", side_effect=lambda: now), patch.object(done, "wait", side_effect=sleep):
             starts = []
-            for index in paced_slots(0, 4, 3, 12):
+            for index in paced_slots(0, 4, 3, 12, done):
                 starts.append((index, now))
                 if index == 0:
                     now += 7
 
         self.assertEqual(starts, [(0, 0), (2, 7), (3, 9)])
         self.assertEqual(now, 12)
+
+    def test_pacing_stops_when_the_fixture_is_interrupted(self):
+        done = Event()
+        slots = paced_slots(0, 4, 3, 12, done)
+        with patch("capacity.time.monotonic", return_value=0):
+            self.assertEqual(next(slots), 0)
+            done.set()
+            self.assertEqual(list(slots), [])
 
     def test_isolated_stack_sigterm_triggers_teardown_and_restores_handler(self):
         events = []
@@ -237,6 +247,12 @@ class CapacityMeasurements(unittest.TestCase):
         self.assertEqual(second["http"]["srs_grade"]["requests"], 1)
         self.assertEqual(second["overlap"]["grades_during_import"], 1)
 
+    def test_window_excludes_overlap_that_ended_at_its_start(self):
+        records = [("epub_import", 201, 28, 30), ("epub_import", 201, 29, 30),
+                   ("srs_grade", 200, 29, 30)]
+        self.assertEqual(window_summary(records, 30, 60)["overlap"],
+                         {"import_pairs": 0, "grades_during_import": 0})
+
     def test_checked_book_validates_expected_parts(self):
         class FakeClient:
             def __init__(self, part_count):
@@ -282,8 +298,10 @@ class CapacityMeasurements(unittest.TestCase):
                 self.assertFalse(result["reported_rollback"])
                 self.assertFalse(result["offered_recovery"])
         leak_cases = [
-            json.dumps({"message": "No partial book was saved. Free space near pg_tblspc/16384."}).encode(),
-            json.dumps({"message": f"No partial book was saved. Free space on {QUOTA_MOUNT}."}).encode(),
+            json.dumps({"message": "No partial book was saved. Please free space near pg_tblspc/16384."}).encode(),
+            json.dumps({"message": f"No partial book was saved. Please free space on {QUOTA_MOUNT}."}).encode(),
+            json.dumps({"message": "No partial book was saved. Please free space in /var/lib/postgresql."}).encode(),
+            json.dumps({"message": r"No partial book was saved. Please free space in C:\data."}).encode(),
         ]
         for payload in leak_cases:
             with self.subTest(leak=payload):
@@ -292,15 +310,16 @@ class CapacityMeasurements(unittest.TestCase):
                 self.assertTrue(result["reported_rollback"])
                 self.assertFalse(result["offered_recovery"])
 
-    def test_has_tablespace_enospc_log(self):
+    def test_counts_only_matching_tablespace_enospc_errors(self):
         log = "\n".join([
             "2026-12-21 ERROR:  53100: could not extend file \"pg_tblspc/16384/PG_18/16385/16390\": No space left on device",
             "2026-12-21 INFO:  checkpoint complete",
         ])
-        self.assertTrue(has_tablespace_enospc_log(log, "16384"))
-        self.assertFalse(has_tablespace_enospc_log(log, "99999"))
-        self.assertFalse(has_tablespace_enospc_log("ERROR: pg_tblspc/16384/: No space left on device", "16384"))
-        self.assertFalse(has_tablespace_enospc_log("ERROR: 53100: pg_tblspc/16384/: permission denied", "16384"))
+        self.assertEqual(tablespace_enospc_count(log, "16384"), 1)
+        self.assertEqual(tablespace_enospc_count(log + "\n" + log, "16384"), 2)
+        self.assertEqual(tablespace_enospc_count(log, "99999"), 0)
+        self.assertEqual(tablespace_enospc_count("ERROR: pg_tblspc/16384/: No space left on device", "16384"), 0)
+        self.assertEqual(tablespace_enospc_count("ERROR: 53100: pg_tblspc/16384/: permission denied", "16384"), 0)
 
 
 if __name__ == "__main__":

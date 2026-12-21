@@ -201,7 +201,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [offlineCheck, setOfflineCheck] = useState(false);
   const [retryingOffline, setRetryingOffline] = useState(false);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
-  const backgroundRef = useRef<HTMLDivElement>(null);
+  const backgroundId = React.useId();
   const [retryPanelEl, setRetryPanelEl] = useState<HTMLDivElement | null>(null);
   const retryPanel = useRef<HTMLDivElement | null>(null);
   const blocked = checking || offlineCheck;
@@ -373,8 +373,8 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       }}>{retryingOffline ? 'Checking…' : 'Retry'}</Button>
     </>)}</div>}
     <div ref={setContent} hidden={blocked} inert={blocked}>
-      {content && <SessionPortalContext.Provider value={{ container: content, backgroundRef, blocked }}>
-        <div ref={backgroundRef}>{children}</div>
+      {content && <SessionPortalContext.Provider value={{ container: content, backgroundId, blocked }}>
+        <div id={backgroundId}>{children}</div>
       </SessionPortalContext.Provider>}
     </div>
   </>;

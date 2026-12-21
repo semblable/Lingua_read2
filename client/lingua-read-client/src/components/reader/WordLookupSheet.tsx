@@ -14,17 +14,17 @@ export default function WordLookupSheet({ show, onClose, onRestoreFocus, childre
   const titleId = useId();
   const restorePending = useRef(false);
   const reducedMotion = useReducedMotion();
-  const backgroundRef = useContext(SessionPortalContext)?.backgroundRef;
+  const backgroundId = useContext(SessionPortalContext)?.backgroundId ?? 'root';
   useEffect(() => {
     if (!show) return;
     restorePending.current = true;
     // The session guard owns a separate background so its dialog stays interactive.
-    const background = backgroundRef ? backgroundRef.current : document.getElementById('root');
+    const background = document.getElementById(backgroundId);
     if (!background) return;
     const wasInert = background.inert;
     background.inert = true;
     return () => { background.inert = wasInert; };
-  }, [backgroundRef, show]);
+  }, [backgroundId, show]);
   return (
     <Modal show={show} onHide={onClose} onExited={() => {
       // NoopTransition also calls onExited on the initial closed mount.

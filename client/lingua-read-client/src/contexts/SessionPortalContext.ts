@@ -1,7 +1,7 @@
-import { createContext, type RefObject } from 'react';
+import { createContext } from 'react';
 
 export const SessionPortalContext = createContext<{
   container: HTMLElement;
-  backgroundRef: RefObject<HTMLElement | null>;
+  backgroundId: string;
   blocked: boolean;
 } | null>(null);

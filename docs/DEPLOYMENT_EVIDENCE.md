@@ -79,8 +79,17 @@ No live renewal or scheduled task was enabled.
 The empty pilot requested one controlled operator email. HTTP 204 and one
 pending enrollment were observed. The operator reported receiving the
 message and reached the expired-link screen in the mapped browser
-after the one-hour deadline. Verification, sign-in and rejected reuse
-require separate confirmation.
+after the one-hour deadline. Resending within the same pending enrollment
+produced one fresh grant. The operator confirmed sign-in. Read-only checks
+found one verified operator, one consumed proof, one live session and no
+open enrollments or grants. Issuance, redemption and learner access stayed
+closed. The operator reset request was accepted with one live grant.
+The operator confirmed the password change and rejection of a second
+use of the link. Host-assisted operator recovery and learner invitation
+are separate checks. Independent single-recipient rehearsals switched
+from synthetic operator setup to an internal learner inbox and verified
+invitation redemption, replay denial, address change and revocation.
+These rehearsals did not send any external mail.
 Do not open registration or use this result to approve invitations.
 
 The candidate fixes an inert word lookup sheet when the dialog and reader
@@ -133,6 +142,13 @@ bytes and allocated database storage 19,419,136 bytes. No sampled swap
 was used. The API and database both reached their memory caps. Keep the
 two-import maximum and avoid bulk imports during study on small hosts.
 This run does not establish a supported user count or small-host latency.
+
+[Staging 50815366315](https://github.com/semblable/Lingua_read2/actions/runs/50815366315)
+at `a7193de4` stopped before image builds because React lint rejected
+mutating the background through a context ref. Server, both browser shards,
+production persistence and recovery passed. The follow-up uses an element
+ID scoped to the guard. Local full lint passed with 38 existing warnings
+and the rebuilt mobile touch regression passed.
 
 ### Concurrent EPUB and study measurements
 

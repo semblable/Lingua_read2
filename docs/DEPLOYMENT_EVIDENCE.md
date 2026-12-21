@@ -15,6 +15,19 @@ fixtures. Do not benchmark by importing private production data into this repo.
 
 ### Phase 4 release matrix
 
+On 20 December 2026, [Staging 50627157206](https://github.com/semblable/Lingua_read2/actions/runs/50627157206)
+passed **13/13 jobs** on `dev` at `73ac66b4d9512287ffe5849717c82c0fe5b2bef0`.
+The [recovery job](https://github.com/semblable/Lingua_read2/actions/runs/50627157206/job/156217605217)
+passed in 5 minutes 13 seconds. The image builds, staging deployment and
+external smoke check succeeded. The staging API returned readiness HTTP 200.
+The host reported these registry digests for `sha-73ac66b`.
+
+| Image | SHA-256 digest |
+| --- | --- |
+| API | `b336cdd077dbe13e819390fb1947f70597eaad15dfb0a17a9dd0ab0128a83ce5` |
+| nginx | `f37b966750517447ccb942c2b0e6757ffcf9b832d3d17ee1fd96f9b33991fd45` |
+| Backup | `7d406cbb9211dbfef3733af4cf682ff5245aabc2cdb04ea5872b0cb1a7821ad3` |
+
 On 20 December 2026, GitHub reported **12 successful jobs** in
 [Staging 50554981512](https://github.com/semblable/Lingua_read2/actions/runs/50554981512)
 at `79d673b53666a2547db1f97e72909f5b7850fa13` on `dev`, including Deploy /
@@ -27,8 +40,8 @@ host reported these registry digests for `sha-79d673b`.
 | nginx | `425993f1d450b32a1e1b38904c1d079b8158f12e98cd38f33226d37e02b85e5f` |
 | Backup | `7d406cbb9211dbfef3733af4cf682ff5245aabc2cdb04ea5872b0cb1a7821ad3` |
 
-The following checks used the Phase 4 working tree based on that revision
-unless a deployed tag is given. Production, defaults and invitation policy
+The following checks used the Phase 4 candidate committed as `73ac66b4`
+unless another tag is given. Production, defaults and invitation policy
 were unchanged. Keep both modes in restricted evaluation.
 
 | Gate | State and evidence |
@@ -38,8 +51,9 @@ were unchanged. Keep both modes in restricted evaluation.
 | Recovery | Passed locally. Offline marked-archive and in-app recovery preserved audio, vocabulary, encrypted settings and SRS. The `1f2c416d` drill restored a full checkpoint, rejected stale authentication, retired the old worker and private cache, compared both copies of a queued edit, then reopened the same profile at the restored origin. Fresh login replayed exactly once. Reload and the full export confirmed the edit. |
 | Previous multi-user schema | Passed. Injected failures at EF migration history insert and online claim reinsertion rolled back the affected transaction. Two restarts preserved identities, book links, permissions and outstanding proofs. Fixed a false SQL tag collision between ASCII I and capital dotted İ. Genuine normalized collisions still block upgrade. No new migration ID. |
 | Shared-local network | Partial. After restarting the workstation fixture, loopback status and the two-profile picker worked. TCP connections to that port failed on all four private non-loopback addresses tested from the same machine. The earlier remote denial was on Linux staging. A separate device on this workstation's LAN remains required. |
-| Online lifecycle | Passed internally. Chromium verified private-CA HTTPS, STARTTLS Mailpit, operator setup, invitations, learner isolation, reset, suspension, reinstatement, verified address change, old-address alert and session revocation. PostgreSQL covered concurrent redemption, operator recovery, idle and absolute expiry. External SMTP and a publicly trusted restricted origin remain open. |
-| Actual next-day study | In progress. Two readers per mode on Docker Desktop and two online readers on the isolated staging host (`sha-79d673b`) graded separate cards on 20 December. Each pair used the same term and event ID, distinct definitions, and denied peer grading. All six cards became due at 00:00 UTC on 21 December with the one-day interval cap. Services stopped between visits. Require the return visit with the original volumes and fresh logins. |
+| Online lifecycle | Passed internally. Chromium verified private-CA HTTPS, STARTTLS Mailpit, operator setup, invitations, learner isolation, reset, suspension, reinstatement, verified address change, old-address alert and session revocation. PostgreSQL covered concurrent redemption, operator recovery, idle and absolute expiry. Real account links still require a restricted origin with publicly trusted HTTPS. |
+| External mail | Partial. On 20 December the sender subdomain passed DNS verification. A sending-only credential scoped to that subdomain authenticated via STARTTLS with certificate checks enabled. The operator confirmed receipt of one link-free test message in the controlled mailbox. A separate internal rehearsal with the published API and web digests rejected a bad password and a different recipient, then delivered one verification message after credential rotation. |
+| Actual next-day study | Passed 6/6. Two shared-local and two online readers on Docker Desktop plus two isolated online readers on staging (`sha-79d673b`) graded distinct cards on 20 December. After a real UTC date change, the original containers and volumes restarted on 21 December. Fresh logins found the same card IDs and separate definitions. Each pair shared the term and event ID. Peer grading returned 404. All six grades persisted and cleared the due lists. The one-day cap scheduled every card for 22 December at 00:00 UTC. No clock or due-date edits. |
 | Capacity and failure recovery | Partial. See the [bounded measurements](#concurrent-epub-and-study-measurements). Sustained load, host disk quotas and acceptable review latency at the intended concurrency remain open. |
 | Physical phone | Open. No available ADB device or identified connected phone. Desktop Chromium and same-host checks cannot establish real touch or LAN behavior. |
 

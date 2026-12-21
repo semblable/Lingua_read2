@@ -7,10 +7,10 @@ profile for testing. Keep production invitations closed.
 
 ## Release evidence and remaining work
 
-The [20 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
-supersedes earlier checklists. [Staging 50554981512](https://github.com/semblable/Lingua_read2/actions/runs/50554981512)
-passed at `79d673b5`. PR and staging builds now also require the two
-recovery drills. Staging deploys the existing legacy site. A green run
+The [21 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
+supersedes earlier checklists. [Staging 50627157206](https://github.com/semblable/Lingua_read2/actions/runs/50627157206)
+passed all 13 jobs at `73ac66b4`, including both recovery drills.
+Staging deploys the existing legacy site. A green run
 does not open either new mode for general use.
 
 [Staging run 49041812114](https://github.com/semblable/Lingua_read2/actions/runs/49041812114)
@@ -40,10 +40,11 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
    [staging Drive restore](DEPLOYMENT_EVIDENCE.md#staging-drive-recovery)
    also passed. Before a real cutover, record the recovery operator, freeze
    writers and verify the release images and complete checkpoint together.
-3. Before an online release, provision a restricted hostname with trusted HTTPS
-   and a verified sender. Internal STARTTLS mail passed. Verify enrollment,
-   reset and revocation with a controlled inbox and return the next day to
-   study. The short staging EPUB run found high review latency. Keep bulk
+3. Six readers passed the real next-day visit and the operator received a
+   link-free test from the verified sender. Before online release, verify
+   enrollment, reset, recovery and revocation with the controlled inbox on
+   a restricted HTTPS origin. Check that the certificate covers the exact
+   pilot hostname. The short staging EPUB run found high review latency. Keep bulk
    imports outside study sessions on that host. Set disk quotas and repeat
    under sustained load on the intended host.
    Follow the [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)

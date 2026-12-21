@@ -31,6 +31,32 @@ test('closed reduced-motion mount never steals focus; an opened sheet restores o
   expect(restore).toHaveBeenCalledTimes(1);
 });
 
+test('enabling animations while closing releases the Bootstrap scroll lock and restores focus', async () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  vi.stubGlobal('matchMedia', () => media);
+  const root = document.createElement('div');
+  root.id = 'root';
+  document.body.append(root);
+  const originalOverflow = document.body.style.overflow;
+  const restore = vi.fn();
+  const props = { onClose: vi.fn(), onRestoreFocus: restore, children: <p>Motion preference lookup</p> };
+  const view = render(<WordLookupSheet {...props} show />, { container: root });
+  await screen.findByRole('dialog', { name: 'Word information' });
+  expect(root.inert).toBe(true);
+  expect(document.body.style.overflow).toBe('hidden');
+
+  act(() => {
+    media.matches = false;
+    media.dispatchEvent(new Event('change'));
+    view.rerender(<WordLookupSheet {...props} show={false} />);
+  });
+
+  expect(screen.queryByRole('dialog', { name: 'Word information' })).not.toBeInTheDocument();
+  expect(root.inert).toBe(false);
+  expect(document.body.style.overflow).toBe(originalOverflow);
+  expect(restore).toHaveBeenCalledTimes(1);
+});
+
 test('animated exit keeps background inert until transition completes, restores focus once, and skips restore when focus moved elsewhere', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
   const root = document.createElement('div');
@@ -104,14 +130,16 @@ test('SessionGuard keeps WordLookupSheet dialog interactive and renders offlineC
     sessionContext: 'ctx-sheet',
     capabilities: ['study'],
   });
-  render(
+  const restore = vi.fn();
+  const guardedLookup = (show: boolean) => (
     <SessionGuard>
       <div>Reader background content</div>
-      <WordLookupSheet show onClose={vi.fn()} onRestoreFocus={vi.fn()}>
+      <WordLookupSheet show={show} onClose={vi.fn()} onRestoreFocus={restore}>
         <p>Guarded lookup</p>
       </WordLookupSheet>
-    </SessionGuard>,
+    </SessionGuard>
   );
+  const view = render(guardedLookup(true));
 
   const reader = await screen.findByText('Reader background content');
   const dialog = await screen.findByRole('dialog', { name: 'Word information' });
@@ -128,4 +156,9 @@ test('SessionGuard keeps WordLookupSheet dialog interactive and renders offlineC
   expect(overlay).not.toBeNull();
   expect(overlay).toHaveClass('position-fixed', 'overflow-auto');
   expect((overlay as HTMLElement).style.zIndex).toBe('1060');
+
+  retryButton.focus();
+  view.rerender(guardedLookup(false));
+  expect(restore).not.toHaveBeenCalled();
+  expect(retryButton).toHaveFocus();
 });

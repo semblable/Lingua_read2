@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Modal } from '../SessionPortals';
 import { SessionPortalContext } from '../../contexts/SessionPortalContext';
 import { useReducedMotion } from '../../hooks/useReducedMotion';
@@ -16,8 +16,12 @@ export default function WordLookupSheet({ show, onClose, onRestoreFocus, childre
   const inertTargetRef = useRef<{ element: HTMLElement; wasInert: boolean } | null>(null);
   const dialogNodeRef = useRef<HTMLElement | null>(null);
   const modalEnteredRef = useRef(false);
-  const enteredReducedMotionRef = useRef(false);
   const reducedMotion = useReducedMotion();
+  const [transition, setTransition] = useState(() => ({ show, animated: !reducedMotion }));
+  if (transition.show !== show) {
+    // Keep the same transition mounted through exit so Bootstrap can finish cleanup.
+    setTransition({ show, animated: show ? !reducedMotion : transition.animated });
+  }
   const session = useContext(SessionPortalContext);
   const backgroundId = session?.backgroundId ?? 'root';
   const sessionBlocked = Boolean(session?.blocked);
@@ -29,10 +33,8 @@ export default function WordLookupSheet({ show, onClose, onRestoreFocus, childre
   }, []);
   useEffect(() => {
     if (!show) {
-      // Release immediately if Modal never entered (e.g. unresolved container) or if
-      // reducedMotion toggled from true -> false on the same render as closing.
-      if (!modalEnteredRef.current || enteredReducedMotionRef.current) {
-        modalEnteredRef.current = false;
+      // The exit callback may be absent if the modal never mounted.
+      if (!modalEnteredRef.current) {
         dialogNodeRef.current = null;
         releaseInert();
       }
@@ -50,14 +52,13 @@ export default function WordLookupSheet({ show, onClose, onRestoreFocus, childre
       inertTargetRef.current = { element: background, wasInert: background.inert };
       background.inert = true;
     }
-  }, [backgroundId, reducedMotion, releaseInert, show]);
+  }, [backgroundId, releaseInert, show]);
   useEffect(() => () => releaseInert(), [releaseInert]);
   return (
     <Modal show={show} onHide={onClose}
       onEnter={(node?: HTMLElement) => {
         dialogNodeRef.current = node ?? null;
         modalEnteredRef.current = true;
-        enteredReducedMotionRef.current = reducedMotion;
       }}
       onExiting={(node?: HTMLElement) => {
         if (node) dialogNodeRef.current = node;
@@ -79,7 +80,7 @@ export default function WordLookupSheet({ show, onClose, onRestoreFocus, childre
         if (focusMovedElsewhere) return;
         onRestoreFocus();
       }} restoreFocus={false}
-      animation={!reducedMotion} aria-labelledby={titleId} dialogClassName="word-info-sheet-dialog"
+      animation={transition.animated} aria-labelledby={titleId} dialogClassName="word-info-sheet-dialog"
       contentClassName="word-info-sheet" scrollable onKeyDown={containModalTabKey}>
       <Modal.Header closeButton closeLabel="Close word information">
         <Modal.Title id={titleId} as="h2" className="h5">Word information</Modal.Title>

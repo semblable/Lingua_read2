@@ -15,6 +15,14 @@ fixtures. Do not benchmark by importing private production data into this repo.
 
 ### Phase 4 release matrix
 
+On 21 December 2026 [Staging 50888046972](https://github.com/semblable/Lingua_read2/actions/runs/50888046972)
+passed **13/13 jobs** at `e3c22506`. The new offline capacity and TLS checks,
+both Chromium shards, Docker account tests, restore and upgrade drills,
+[deployment and external smoke](https://github.com/semblable/Lingua_read2/actions/runs/50888046972/job/157082540891)
+passed. The earlier [mail evidence run](https://github.com/semblable/Lingua_read2/actions/runs/50880664328)
+at `c75ed2ce` also passed 13/13. See the [review follow-up](#review-follow-up-on-21-december)
+for the published digests, local measurements and additional corrections.
+
 On 21 December 2026 the [Staging run for `94ab48bc`](https://github.com/semblable/Lingua_read2/actions/runs/50874927220)
 passed **13/13 jobs**, including [deployment and the external smoke check](https://github.com/semblable/Lingua_read2/actions/runs/50874927220/job/157036693421).
 The [previous run](https://github.com/semblable/Lingua_read2/actions/runs/50815366315)
@@ -69,7 +77,60 @@ were unchanged. Keep both modes in restricted evaluation.
 | External mail | Controlled account links passed on publicly trusted HTTPS. The operator completed enrollment, password reset and host recovery. Separate disposable installations verified learner invitation, enrollment and address change through the same inbox. See [scope and notification limits](#workstation-follow-up). |
 | Actual next-day study | Passed 6/6. Two shared-local and two online readers on Docker Desktop plus two isolated online readers on staging (`sha-79d673b`) graded distinct cards on 20 December. After a real UTC date change, the original containers and volumes restarted on 21 December. Fresh logins found the same card IDs and separate definitions. Each pair shared the term and event ID. Peer grading returned 404. All six grades persisted and cleared the due lists. The one-day cap scheduled every card for 22 December at 00:00 UTC. No clock or due-date edits. |
 | Capacity and failure recovery | Partial. The [workstation follow-up](#workstation-follow-up) covers a sustained mix and hard PostgreSQL tablespace limit. Deployment-host quotas and acceptable sustained latency on the small host remain open. |
-| Physical phone | Partial. The operator tested network denial on a phone. Desktop Chromium with touch input covers account study interactions. Actual on-device study and the mobile browser checks below remain open. |
+| Physical phone | Partial. The operator tested network denial and reported success with the public demo. Desktop Chromium with touch input covers account study interactions. The [full-app phone workflow](#physical-phone-check) remains open. |
+
+### Review follow-up on 21 December
+
+The following GHCR registry digests correspond to `sha-e3c2250`. The
+workstation used the API and nginx images by digest with PostgreSQL 18.7.
+The mail pilot stayed on its original images.
+
+| Image | SHA-256 digest |
+| --- | --- |
+| API | `11f0a604c6224a596799d4a55ee6c261e21894f8afa5d7f5321736abd6acf0e3` |
+| nginx | `6edbf45439b28ddba3f732b646290b2b9a54fd1f80035785071282db3ec00900` |
+| Backup | `7d406cbb9211dbfef3733af4cf682ff5245aabc2cdb04ea5872b0cb1a7821ad3` |
+
+The 32 MiB Texts tablespace produced **one** matching 53100 error for an
+18,906,179-byte upload. The response was an actionable 507. No partial
+rows or files remained. Prior artwork and study history stayed readable.
+Releasing the reserve allowed one 201 retry with all 24 chapters. The
+short shared-local workload passed 84/84 requests. Both logical quota
+checks returned 409 and recovered after cleanup. The 4 MiB media tmpfs
+returned 507 with no partial import and a successful smaller retry.
+
+On Docker Desktop 29.10.2, two importers and two readers completed all
+300 requests in 180.01 seconds with zero errors, missed slots, restarts or
+OOM kills. Each of six 30-second windows had five overlapping import pairs
+and ten grades during imports. The same per-service limits and EPUB size
+as the earlier workstation run applied.
+
+| Operation | Requests | p50 / p95 / max (ms) |
+| --- | ---: | ---: |
+| EPUB import | 60 | 469 / 1,156 / 1,437 |
+| Fetch due card | 120 | 32 / 187 / 1,156 |
+| Grade | 120 | 32 / 203 / 531 |
+
+Across 76 cgroup v1 samples per service, mean CPU as a percentage of one
+guest core was 22.46 for API, 10.51 for PostgreSQL and 3.53 for nginx.
+Sampled peak working sets were 310.79, 97.48 and 12.23 MiB respectively.
+Both API and database reached their memory caps. The longest sample gap
+was 7.61 seconds. Direct block I/O counters were unavailable. Allocated
+media grew 569,434,112 bytes and database storage grew 19,337,216 bytes.
+Deployment-host disk quotas and sustained latency remain unverified.
+
+The nginx rehearsal initially failed because the temporary paths required
+a missing parent directory. With the corrected test configuration the
+published nginx image passed rotation, rejection of older and invalid
+certificates, rollback and recovery after an interrupted swap. Live DNS
+and ACME were not exercised. Offline tests cover rate-limited cleanup
+with changed DNS data and lock retention after uncertain Docker failures.
+
+Follow-up regressions covered a motion preference change during lookup
+dismissal, focus on the offline retry button and locked stale artwork at
+the start of an import. The local focused suites passed 26 server tests,
+29 client tests, 14 capacity tests and 18 offline TLS tests. The
+workstation image results above predate the client and server follow-ups.
 
 ### Workstation follow-up
 
@@ -484,6 +545,9 @@ A narrow desktop viewport does not complete this gate.
 - [ ] Full app: sign in, reopen a lesson, verify progress, review a card.
 - [ ] Record any unsupported gestures or browser behavior explicitly.
 
-Date, device, results, and limitations: **Pending physical-device testing**.
-The browser portion above is complete; only device-dependent/full-app coverage
-should be repeated on the actual phone.
+On 21 December 2026 the operator reported that the [public demo](https://semblable.github.io/Lingua_read2/)
+worked on a Motorola Edge 50 Fusion. The report did not include per-step
+results, OS and browser versions, network or the deployed demo revision.
+Keep individual checks open until recorded, especially full-app sign-in,
+progress persistence and review. The loopback-only LAN denial test remains
+separate.

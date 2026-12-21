@@ -8,7 +8,10 @@ profile for testing. Keep production invitations closed.
 ## Release evidence and remaining work
 
 The [21 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
-supersedes earlier checklists. [Staging 50874927220](https://github.com/semblable/Lingua_read2/actions/runs/50874927220)
+supersedes earlier checklists. [Staging 50888046972](https://github.com/semblable/Lingua_read2/actions/runs/50888046972)
+passed 13/13 jobs at `e3c22506`. The [review follow-up](DEPLOYMENT_EVIDENCE.md#review-follow-up-on-21-december)
+records the tested image digests and workstation results.
+[Staging 50874927220](https://github.com/semblable/Lingua_read2/actions/runs/50874927220)
 passed 13/13 jobs at `94ab48bc`, following [50627157206](https://github.com/semblable/Lingua_read2/actions/runs/50627157206)
 at `73ac66b4` (including both recovery drills) and [50760611931](https://github.com/semblable/Lingua_read2/actions/runs/50760611931)
 at `0fc6b2c3`, both also 13/13. See the [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
@@ -50,8 +53,9 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
    installations (separate password-change notification receipt remains
    unconfirmed; old-address alert delivery and invitation replay denial were
    tested internally).
-   Physical phone study remains open. The short staging EPUB run found
-   high review latency. Keep bulk
+   The operator reported success with the public phone demo. Full-app
+   phone study remains open. The short staging EPUB run found high review
+   latency. Keep bulk
    imports outside study sessions on that host. Set disk quotas and repeat
    under sustained load on the intended host.
    Follow the [release gates](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)

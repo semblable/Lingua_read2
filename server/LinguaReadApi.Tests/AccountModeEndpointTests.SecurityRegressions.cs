@@ -253,10 +253,10 @@ public partial class AccountModeEndpointTests
             Assert.Equal(HttpStatusCode.Conflict, noProtocolMedia.StatusCode);
             Assert.Equal("obsolete_client", (await noProtocolMedia.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
 
-            // Legacy setup and MPV endpoints are blocked at the route gate (403) and return 404 in AuthController defense-in-depth.
+            // The legacy setup endpoint stays closed. MPV management requires a verified browser context.
             Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/api/auth/setup", new { password = Password })).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/api/auth/mpv-token", new { }, session)).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await Send(browser, HttpMethod.Post, "/api/auth/mpv-token/revoke", new { }, session)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Post, "/api/auth/mpv-token", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Post, "/api/auth/mpv-token/revoke", new { })).StatusCode);
 
             using (var scope = fixture.Services.CreateScope())
             {

@@ -340,7 +340,12 @@ namespace LinguaReadApi.Controllers
         [HttpPost("mpv-token")]
         public async Task<IActionResult> CreateMpvToken()
         {
-            if (RequestAccounts() != null) return NotFound();
+            if (RequestAccounts() is { } accounts)
+            {
+                if (VerifiedAccountSession.Get(HttpContext) is not { } verified) return NotFound();
+                return Ok(await HttpContext.RequestServices.GetRequiredService<AccountSessions>()
+                    .ManageMpvAsync(HttpContext, accounts, verified, revoke: false));
+            }
             if (User.HasClaim("scope", "mpv"))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Scoped mpv tokens cannot mint new tokens." });
@@ -379,7 +384,12 @@ namespace LinguaReadApi.Controllers
         [HttpPost("mpv-token/revoke")]
         public async Task<IActionResult> RevokeMpvTokens()
         {
-            if (RequestAccounts() != null) return NotFound();
+            if (RequestAccounts() is { } accounts)
+            {
+                if (VerifiedAccountSession.Get(HttpContext) is not { } verified) return NotFound();
+                return Ok(await HttpContext.RequestServices.GetRequiredService<AccountSessions>()
+                    .ManageMpvAsync(HttpContext, accounts, verified, revoke: true));
+            }
             if (User.HasClaim("scope", "mpv"))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Scoped mpv tokens cannot revoke tokens." });

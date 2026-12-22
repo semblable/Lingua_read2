@@ -5,7 +5,7 @@ namespace LinguaReadApi.Authorization;
 
 internal enum AccountEndpointAccess
 {
-    Health, Discovery, ProfilePicker, OnlineProof, SessionChange, ProfileOwner, Study, Operator, AudioMedia
+    Health, Discovery, ProfilePicker, OnlineProof, SessionChange, ProfileOwner, Study, Operator, AudioMedia, Mpv
 }
 
 internal static class AccountRouteInventory
@@ -113,6 +113,9 @@ internal static class AccountRouteInventory
             "audiobooks/{bookid:int}/{trackid:int}");
         Add(AccountEndpointAccess.AudioMedia, "HEAD", "api/media", "audio-lessons/{textid:int}",
             "audiobooks/{bookid:int}/{trackid:int}");
+        Add(study, "POST", "api/auth", "mpv-token", "mpv-token/revoke");
+        Add(AccountEndpointAccess.Mpv, "GET", "api/mpv", "languages");
+        Add(AccountEndpointAccess.Mpv, "POST", "api/mpv", "auto-translate", "lookup", "session");
         // LEGACY-BACKUP-IMPORT
         Add(study, "POST", "api/legacy-backup-import", "preview", "commit");
         Add(study, "GET", "api/legacy-backup-import", "jobs/{jobid:guid}");
@@ -159,6 +162,16 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
             return;
         }
 
+        // The companion sends an installation-bound token instead of browser state.
+        // Match the exact routed action before allowing the legacy script protocol.
+        if (request.Headers.ContainsKey("Authorization") || access == AccountEndpointAccess.Mpv)
+        {
+            if (!AccountMpv.Allows(request.Method, endpoint) || !context.User.HasClaim("scope", "mpv"))
+                await Reject(context, StatusCodes.Status401Unauthorized, "mpv_token_required");
+            else
+                await next(context);
+            return;
+        }
         // Native media requests cannot send custom headers. The context binds the
         // URL to one live session. It cannot authenticate a request by itself.
         if (access == AccountEndpointAccess.AudioMedia)

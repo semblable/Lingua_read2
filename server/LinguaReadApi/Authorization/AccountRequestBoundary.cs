@@ -20,7 +20,9 @@ internal sealed class AccountRequestBoundary(RequestDelegate next, AccountRuntim
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             return Task.CompletedTask;
         });
-        if (request.Headers.ContainsKey("Authorization"))
+        if (request.Headers.ContainsKey("Authorization") &&
+            (request.Headers.ContainsKey("Cookie") || request.Headers.Authorization.Count != 1 ||
+             !request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)))
         {
             await AccountEndpointGate.Reject(context, StatusCodes.Status401Unauthorized, "bearer_unavailable");
             return;

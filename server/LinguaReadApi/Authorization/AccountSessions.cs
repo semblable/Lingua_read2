@@ -35,7 +35,7 @@ internal sealed record VerifiedAccountSession(AccountInstallation Installation, 
 
     public AccountStatus Status(bool legacyBackupImportEnabled = false) // LEGACY-BACKUP-IMPORT
     {
-        var capabilities = new List<string> { "study", "audio", "decks" };
+        var capabilities = new List<string> { "study", "mpv", "audio", "decks" };
         if (Access.Mode == AccountMode.SharedLocal) capabilities.Add("manage-profile");
         if (User.PasswordHash != null) capabilities.Add("change-password");
         if (Access.Mode == AccountMode.Online) capabilities.Add("change-email");
@@ -50,7 +50,7 @@ internal sealed record VerifiedAccountSession(AccountInstallation Installation, 
     public static VerifiedAccountSession? Get(HttpContext context) => context.Features.Get<VerifiedAccountSession>();
 }
 
-public sealed class AccountSessions(AppDbContext db, AccountRuntime runtime, TimeProvider clock)
+public sealed partial class AccountSessions(AppDbContext db, AccountRuntime runtime, TimeProvider clock)
 {
     public const string Scheme = "AccountSession";
     public const string Cookie = "__Host-LinguaRead.Session";
@@ -65,25 +65,8 @@ public sealed class AccountSessions(AppDbContext db, AccountRuntime runtime, Tim
     internal async Task<VerifiedAccountSession?> ValidateAsync(string token, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow();
-        ClaimsPrincipal principal;
-        try
-        {
-            principal = Jwt.ValidateToken(token, new TokenValidationParameters
-            {
-                ValidIssuer = Issuer,
-                ValidAudience = Audience,
-                ValidateIssuerSigningKey = true,
-                IssuerSigningKey = runtime.SigningKey,
-                ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
-                LifetimeValidator = (notBefore, expires, _, _) =>
-                    (notBefore == null || notBefore <= now.UtcDateTime) && expires > now.UtcDateTime,
-                ClockSkew = TimeSpan.Zero
-            }, out _);
-        }
-        catch (Exception ex) when (ex is SecurityTokenException or ArgumentException)
-        {
-            return null;
-        }
+        var principal = ValidatePrincipal(token, Audience, now);
+        if (principal == null) return null;
         if (!Guid.TryParse(principal.FindFirstValue("sid"), out var sessionId) ||
             !Guid.TryParse(principal.FindFirstValue("sub"), out var userId) ||
             !Guid.TryParse(principal.FindFirstValue("generation"), out var generation) ||
@@ -104,6 +87,28 @@ public sealed class AccountSessions(AppDbContext db, AccountRuntime runtime, Tim
             select new VerifiedAccountSession(installation, access, user, session)
         ).SingleOrDefaultAsync(cancellationToken);
         return verified != null && verified.IdleExpiresAt <= now ? null : verified;
+    }
+
+    private ClaimsPrincipal? ValidatePrincipal(string token, string audience, DateTimeOffset now)
+    {
+        try
+        {
+            return Jwt.ValidateToken(token, new TokenValidationParameters
+            {
+                ValidIssuer = Issuer,
+                ValidAudience = audience,
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = runtime.SigningKey,
+                ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+                LifetimeValidator = (notBefore, expires, _, _) =>
+                    (notBefore == null || notBefore <= now.UtcDateTime) && expires > now.UtcDateTime,
+                ClockSkew = TimeSpan.Zero
+            }, out _);
+        }
+        catch (Exception ex) when (ex is SecurityTokenException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     internal VerifiedAccountSession Create(AccountInstallation installation, AccountAccess access, User user)
@@ -198,8 +203,17 @@ public sealed class AccountSessionAuthenticationHandler(IOptionsMonitor<Authenti
 {
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        if (!runtime.IsNewMode || Request.Headers.ContainsKey("Authorization") ||
-            !Request.Cookies.TryGetValue(AccountSessions.Cookie, out var token))
+        if (!runtime.IsNewMode) return AuthenticateResult.NoResult();
+        if (Request.Headers.ContainsKey("Authorization"))
+        {
+            if (!Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
+                !AccountMpv.Allows(Request.Method, Context.GetEndpoint() as RouteEndpoint))
+                return AuthenticateResult.Fail("Bearer authentication is unavailable.");
+            var principal = await sessions.ValidateMpvAsync(Request.Headers.Authorization.ToString()[7..], Context.RequestAborted);
+            if (principal == null) return AuthenticateResult.Fail("The mpv token is unavailable.");
+            return AuthenticateResult.Success(new AuthenticationTicket(principal, AccountSessions.Scheme));
+        }
+        if (!Request.Cookies.TryGetValue(AccountSessions.Cookie, out var token))
             return AuthenticateResult.NoResult();
 
         var verified = await sessions.ValidateAsync(token, Context.RequestAborted);

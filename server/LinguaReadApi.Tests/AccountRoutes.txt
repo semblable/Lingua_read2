@@ -83,7 +83,7 @@ GET api/legacy-backup-import/jobs/{jobId:guid} Study
 GET api/lesson-study/{textId} Study
 GET api/media/audio-lessons/{textId:int} AudioMedia
 GET api/media/audiobooks/{bookId:int}/{trackId:int} AudioMedia
-GET api/mpv/languages Blocked
+GET api/mpv/languages Mpv
 GET api/segmentation/jieba-v1/dictionary Study
 GET api/segmentation/thai-dict-v1/dictionary Study
 HEAD api/Health Health
@@ -102,8 +102,8 @@ POST api/AiProviders/{provider}/test Blocked
 POST api/Auth/change-password SessionChange
 POST api/Auth/login OnlineProof
 POST api/Auth/logout SessionChange
-POST api/Auth/mpv-token Blocked
-POST api/Auth/mpv-token/revoke Blocked
+POST api/Auth/mpv-token Study
+POST api/Auth/mpv-token/revoke Study
 POST api/Auth/setup Blocked
 POST api/Books Study
 POST api/Books/preview-split Study
@@ -190,9 +190,9 @@ POST api/bookmarks/import Blocked
 POST api/legacy-backup-import/commit Study
 POST api/legacy-backup-import/preview Study
 POST api/lesson-study/{textId}/listen Study
-POST api/mpv/auto-translate Blocked
-POST api/mpv/lookup Blocked
-POST api/mpv/session Blocked
+POST api/mpv/auto-translate Mpv
+POST api/mpv/lookup Mpv
+POST api/mpv/session Mpv
 PUT api/Books/{id} Study
 PUT api/Books/{id}/complete-lesson Study
 PUT api/Books/{id}/finish Study

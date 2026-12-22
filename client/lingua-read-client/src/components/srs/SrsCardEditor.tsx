@@ -3,6 +3,7 @@ import { Alert, Button, Form, Spinner } from 'react-bootstrap';
 import { Modal } from '../SessionPortals';
 import { type Blocker } from 'react-router-dom';
 import { ApiError } from '../../utils/api/client';
+import { can, isMultiUser } from '../../utils/accountSession';
 import {
   generateSrsCardExamples, getSrsCardExamples, previewSrsCard, saveSrsCardContent,
   type SrsCardContent, type SrsCardContentUpdate, type SrsCardExampleOptions,
@@ -74,6 +75,7 @@ export default function SrsCardEditor({
   onClose,
   onSaved,
 }: Props) {
+  const providerActionsAvailable = !isMultiUser() || can('providers');
   const titleId = useId();
   const formId = useId();
   const [options, setOptions] = useState<SrsCardExampleOptions | null>(null);
@@ -592,7 +594,7 @@ export default function SrsCardEditor({
               <Form.Group controlId={`${formId}-translation`} className="mb-4">
                 <div className="d-flex align-items-center justify-content-between gap-2 mb-1">
                   <Form.Label className="mb-0">Translation</Form.Label>
-                  {Boolean(sourceLanguageCode?.trim() && term.trim()) && (
+                  {providerActionsAvailable && Boolean(sourceLanguageCode?.trim() && term.trim()) && (
                     <Button
                       ref={retranslateTriggerRef}
                       type="button"
@@ -689,11 +691,11 @@ export default function SrsCardEditor({
                     {lookingUp === 'texts' ? 'Searching texts…' : 'Find in my texts'}
                   </Button>
                 )}
-                <Button type="button" variant="outline-secondary" size="sm"
+                {providerActionsAvailable && <Button type="button" variant="outline-secondary" size="sm"
                   className="srs-card-editor-action-btn"
                   onClick={generateExamples} disabled={lookingUp != null}>
                   {lookingUp === 'ai' ? 'Generating examples…' : 'Generate with AI'}
-                </Button>
+                </Button>}
                 {mode === 'card' && (
                   <Button
                     type="button"

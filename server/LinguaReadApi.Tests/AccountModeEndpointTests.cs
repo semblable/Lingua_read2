@@ -69,8 +69,10 @@ public partial class AccountModeEndpointTests
         Assert.Equal(HttpStatusCode.OK, firstSettings.StatusCode);
         var saved = await firstSettings.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("dark", saved.GetProperty("theme").GetString());
-        Assert.False(saved.GetProperty("autoTranslateWords").GetBoolean());
-        Assert.False(saved.TryGetProperty("hasDiscordWebhookUrl", out _));
+        Assert.True(saved.GetProperty("autoTranslateWords").GetBoolean());
+        Assert.True(saved.GetProperty("hasDiscordWebhookUrl").GetBoolean());
+        Assert.False(saved.TryGetProperty("discordWebhookUrl", out _));
+        Assert.DoesNotContain("example.test/hidden", saved.GetRawText());
         Assert.True(firstSettings.Headers.CacheControl?.NoStore == true);
 
         var wrong = await Send(browser, HttpMethod.Post, "/api/auth/profiles/select",
@@ -84,8 +86,10 @@ public partial class AccountModeEndpointTests
         var stale = await Send(browser, HttpMethod.Put, "/api/usersettings", new { theme = "wrong" }, second with { Context = first.Context });
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
         Assert.Equal("stale_context", (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
-        Assert.Equal("light", (await (await Send(browser, HttpMethod.Get, "/api/usersettings", session: second))
-            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("theme").GetString());
+        var otherSettings = await (await Send(browser, HttpMethod.Get, "/api/usersettings", session: second))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("light", otherSettings.GetProperty("theme").GetString());
+        Assert.False(otherSettings.GetProperty("hasDiscordWebhookUrl").GetBoolean());
         Assert.Equal(HttpStatusCode.OK, (await Send(otherBrowser, HttpMethod.Get, "/api/usersettings", session: independent)).StatusCode);
 
         foreach (var path in new[] { "/api/words/export/?FORMAT=anki", "/api/words/export?format=context", "/api/srs/stories" })

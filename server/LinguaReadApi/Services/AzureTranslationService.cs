@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using LinguaReadApi.Authorization;
 
 namespace LinguaReadApi.Services
 {
@@ -50,13 +51,17 @@ namespace LinguaReadApi.Services
         public AzureTranslationService(
             HttpClient httpClient,
             IConfiguration configuration,
-            ILogger<AzureTranslationService> logger)
+            ILogger<AzureTranslationService> logger,
+            AccountRuntime? runtime = null,
+            IHttpClientFactory? clientFactory = null)
         {
-            _httpClient = httpClient;
+            var accountScoped = runtime?.IsNewMode == true;
+            _httpClient = accountScoped ? AccountTranslationTransport.CreateClient(clientFactory) : httpClient;
             _logger = logger;
-            _endpoint = (configuration["Azure:Translator:Endpoint"] ?? "https://api.cognitive.microsofttranslator.com").TrimEnd('/');
-            _configKey = NormalizeSecret(configuration["Azure:Translator:Key"]);
-            _configRegion = NormalizeSecret(configuration["Azure:Translator:Region"]);
+            const string endpoint = "https://api.cognitive.microsofttranslator.com";
+            _endpoint = accountScoped ? endpoint : (configuration["Azure:Translator:Endpoint"] ?? endpoint).TrimEnd('/');
+            _configKey = accountScoped ? null : NormalizeSecret(configuration["Azure:Translator:Key"]);
+            _configRegion = accountScoped ? null : NormalizeSecret(configuration["Azure:Translator:Region"]);
             _key = _configKey;
             _region = _configRegion;
         }
@@ -134,8 +139,7 @@ namespace LinguaReadApi.Services
                     using var response = await _httpClient.SendAsync(request);
                     if (!response.IsSuccessStatusCode)
                     {
-                        var errorContent = await response.Content.ReadAsStringAsync();
-                        _logger.LogError("Azure Translator request failed with status {Status}: {Error}", response.StatusCode, errorContent);
+                        _logger.LogError("Azure Translator request failed with status {Status}.", response.StatusCode);
                         continue;
                     }
 

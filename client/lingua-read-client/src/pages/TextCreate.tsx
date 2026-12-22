@@ -2,6 +2,7 @@ import React, { useState, useEffect, useContext } from 'react'; // Added useCont
 import { Container, Form, Button, Card, Alert, Spinner, Tab, Tabs, Row, Col } from 'react-bootstrap';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { createText, getAllLanguages, generateStory } from '../utils/api';
+import { can, isMultiUser } from '../utils/accountSession';
 import { parseFolderIdParam } from '../utils/helpers';
 import { SettingsContext } from '../contexts/SettingsContext'; // Import SettingsContext
 import type { Language } from '../utils/api/languages';
@@ -264,7 +265,7 @@ const TextCreate = () => {
               </Form>
             </Tab>
             
-            <Tab eventKey="generate" title="Generate Story">
+            {(!isMultiUser() || can('providers')) && <Tab eventKey="generate" title="Generate Story">
               <Form onSubmit={handleGenerateStory}>
                 <Form.Group className="mb-3" controlId="storyPrompt">
                   <Form.Label>Story Prompt</Form.Label>
@@ -377,7 +378,7 @@ const TextCreate = () => {
                   </>
                 )}
               </Form>
-            </Tab>
+            </Tab>}
           </Tabs>
         </Card.Body>
       </Card>

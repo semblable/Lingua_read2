@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Services.Ai;
 
@@ -24,18 +25,21 @@ namespace LinguaReadApi.Services
     {
         private readonly OpenAiCompatibleTranslationService _providerService;
         private readonly AppDbContext _context;
+        private readonly bool _accountScoped;
 
         public TranslationServiceFactory(
             OpenAiCompatibleTranslationService providerService,
-            AppDbContext context)
+            AppDbContext context,
+            AccountRuntime? runtime = null)
         {
             _providerService = providerService;
             _context = context;
+            _accountScoped = runtime?.IsNewMode == true;
         }
 
         public async Task<ISentenceTranslationService> GetServiceForUserAsync(Guid userId)
         {
-            var connection = await AiProviderResolver.ResolveActiveAsync(_context, userId);
+            var connection = await AiProviderResolver.ResolveActiveAsync(_context, userId, accountScoped: _accountScoped);
             return new ProviderTranslationServiceAdapter(_providerService, connection);
         }
     }
@@ -103,19 +107,22 @@ namespace LinguaReadApi.Services
         private readonly AzureTranslationService _azureService;
         private readonly GoogleTranslationService _googleService;
         private readonly AppDbContext _context;
+        private readonly bool _accountScoped;
 
         public WordTranslationServiceFactory(
             DeepLTranslationService deepLService,
             WiktionaryTranslationService wiktionaryService,
             AzureTranslationService azureService,
             GoogleTranslationService googleService,
-            AppDbContext context)
+            AppDbContext context,
+            AccountRuntime? runtime = null)
         {
             _deepLService = deepLService;
             _wiktionaryService = wiktionaryService;
             _azureService = azureService;
             _googleService = googleService;
             _context = context;
+            _accountScoped = runtime?.IsNewMode == true;
         }
 
         public async Task<ITranslationService> GetServiceForUserAsync(Guid userId)
@@ -126,7 +133,7 @@ namespace LinguaReadApi.Services
             switch (provider)
             {
                 case "wiktionary":
-                    _wiktionaryService.UseAccessToken(userSettings!.WiktionaryAccessToken);
+                    _wiktionaryService.UseAccessToken(userSettings?.WiktionaryAccessToken);
                     return _wiktionaryService;
                 case "azure":
                     _azureService.UseCredentials(userSettings!.AzureTranslatorKey, userSettings.AzureTranslatorRegion);
@@ -135,6 +142,7 @@ namespace LinguaReadApi.Services
                     _googleService.UseApiKey(userSettings!.GoogleTranslateApiKey);
                     return _googleService;
                 default:
+                    if (_accountScoped) _deepLService.UseAccountKey(userSettings?.DeepLApiKey);
                     return _deepLService;
             }
         }
@@ -162,18 +170,21 @@ namespace LinguaReadApi.Services
     {
         private readonly OpenAiCompatibleStoryGenerationService _providerService;
         private readonly AppDbContext _context;
+        private readonly bool _accountScoped;
 
         public StoryGenerationServiceFactory(
             OpenAiCompatibleStoryGenerationService providerService,
-            AppDbContext context)
+            AppDbContext context,
+            AccountRuntime? runtime = null)
         {
             _providerService = providerService;
             _context = context;
+            _accountScoped = runtime?.IsNewMode == true;
         }
 
         public async Task<IStoryGenerationService> GetServiceForUserAsync(Guid userId)
         {
-            var connection = await AiProviderResolver.ResolveActiveAsync(_context, userId);
+            var connection = await AiProviderResolver.ResolveActiveAsync(_context, userId, accountScoped: _accountScoped);
             return new ProviderStoryServiceAdapter(_providerService, connection);
         }
     }
@@ -213,18 +224,21 @@ namespace LinguaReadApi.Services
     {
         private readonly OpenAiCompatibleSummarizationService _providerService;
         private readonly AppDbContext _context;
+        private readonly bool _accountScoped;
 
         public SummarizationServiceFactory(
             OpenAiCompatibleSummarizationService providerService,
-            AppDbContext context)
+            AppDbContext context,
+            AccountRuntime? runtime = null)
         {
             _providerService = providerService;
             _context = context;
+            _accountScoped = runtime?.IsNewMode == true;
         }
 
         public async Task<ISummarizationService> GetServiceForUserAsync(Guid userId)
         {
-            var connection = await AiProviderResolver.ResolveActiveAsync(_context, userId);
+            var connection = await AiProviderResolver.ResolveActiveAsync(_context, userId, accountScoped: _accountScoped);
             return new ProviderSummarizationServiceAdapter(_providerService, connection);
         }
     }

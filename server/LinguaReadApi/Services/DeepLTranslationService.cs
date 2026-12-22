@@ -11,6 +11,7 @@ using LinguaReadApi.Models; // Assuming a model for DeepL response exists or wil
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Linq; // Added for Where/Select
+using LinguaReadApi.Authorization;
 
 namespace LinguaReadApi.Services
 {
@@ -25,11 +26,11 @@ namespace LinguaReadApi.Services
     public class DeepLTranslationService : ITranslationService
     {
         private readonly HttpClient _httpClient;
-        private readonly IConfiguration _configuration;
         private readonly ILogger<DeepLTranslationService> _logger;
         private readonly ILanguageService _languageService; // Added LanguageService dependency
-        private readonly string _apiKey;
-        private readonly string _apiUrl;
+        private readonly bool _accountScoped;
+        private string _apiKey;
+        private string _apiUrl;
 
         private const int MaxTextsPerRequest = 50;
         private const int MaxContextChars = 2000;
@@ -40,29 +41,24 @@ namespace LinguaReadApi.Services
         internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(15);
         internal TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1);
 
-        public DeepLTranslationService(HttpClient httpClient, IConfiguration configuration, ILogger<DeepLTranslationService> logger, ILanguageService languageService) // Added languageService parameter
+        public DeepLTranslationService(HttpClient httpClient, IConfiguration configuration, ILogger<DeepLTranslationService> logger,
+            ILanguageService languageService, AccountRuntime? runtime = null, IHttpClientFactory? clientFactory = null)
         {
-            _httpClient = httpClient;
-            _configuration = configuration;
+            _accountScoped = runtime?.IsNewMode == true;
+            _httpClient = _accountScoped ? AccountTranslationTransport.CreateClient(clientFactory) : httpClient;
             _logger = logger;
-            _languageService = languageService; // Store injected service
+            _languageService = languageService;
+            _apiKey = _accountScoped ? string.Empty : configuration["DeepL:ApiKey"] ?? string.Empty;
+            const string freeEndpoint = "https://api-free.deepl.com/v2/translate";
+            _apiUrl = _accountScoped ? freeEndpoint : configuration["DeepL:TranslateUrl"] ?? freeEndpoint;
+        }
 
-            // Read API key and throw if missing
-            _apiKey = _configuration["DeepL:ApiKey"] ?? string.Empty;
-            // Use a specific config key for the translate endpoint to avoid conflicts. Default to free API translate endpoint.
-            _apiUrl = _configuration["DeepL:TranslateUrl"] ?? "https://api-free.deepl.com/v2/translate";
-
-            // The check below is now redundant because of the null-coalescing throw above,
-            // but it doesn't hurt to leave it commented for future reference.
-            // if (string.IsNullOrEmpty(_apiKey))
-            // {
-            //     _logger.LogError("DeepL API Key is not configured.");
-            //     throw new InvalidOperationException("DeepL API Key is missing in configuration.");
-            // }
-
-            // The Authorization header is attached per-request in TranslateBatchAsync
-            // (see SendAsync below) rather than on DefaultRequestHeaders, so this service
-            // stays correct under any HttpClient lifetime (transient, typed, or singleton).
+        internal void UseAccountKey(string? apiKey)
+        {
+            _apiKey = apiKey?.Trim() ?? string.Empty;
+            _apiUrl = _apiKey.EndsWith(":fx", StringComparison.Ordinal)
+                ? "https://api-free.deepl.com/v2/translate"
+                : "https://api.deepl.com/v2/translate";
         }
 
         public Task<Dictionary<string, string>> TranslateBatchAsync(List<string> words, string targetLang, string? sourceLang = null) =>
@@ -80,7 +76,9 @@ namespace LinguaReadApi.Services
             }
 
             if (string.IsNullOrWhiteSpace(_apiKey) || _apiKey == "SET_IN_DOTENV")
-                throw new TranslationProviderNotConfiguredException("DeepL", "DeepL is not configured. The server operator can set DEEPL_API_KEY, or you can choose Wiktionary in Settings for key-free word lookup. Reading and manual vocabulary saving remain available.");
+                throw new TranslationProviderNotConfiguredException("DeepL", _accountScoped
+                    ? "Add your DeepL API key in Settings or choose Wiktionary for key-free word lookup."
+                    : "DeepL is not configured. The server operator can set DEEPL_API_KEY, or you can choose Wiktionary in Settings for key-free word lookup. Reading and manual vocabulary saving remain available.");
 
             try
             {
@@ -158,13 +156,12 @@ namespace LinguaReadApi.Services
                     }
                     else
                     {
-                        _logger.LogWarning("DeepL response format mismatch or missing translations. Response: {Response}", await response.Content.ReadAsStringAsync());
+                        _logger.LogWarning("DeepL response format mismatch or missing translations.");
                     }
                 }
                 else
                 {
-                    var errorContent = await response.Content.ReadAsStringAsync();
-                    _logger.LogError("DeepL API request failed with status {Status}: {Error}", response.StatusCode, errorContent);
+                    _logger.LogError("DeepL API request failed with status {Status}.", response.StatusCode);
                     return !FailsEveryRequest(response.StatusCode);
                 }
             }

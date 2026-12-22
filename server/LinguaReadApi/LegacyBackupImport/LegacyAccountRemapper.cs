@@ -121,6 +121,7 @@ internal static class LegacyAccountRemapper
             .AnyAsync(p => p.UserId == sourceOwner, ct);
         var droppedEncryptedSecrets = hasAiProviders || (sourceSettings != null && (
             !string.IsNullOrEmpty(sourceSettings.AzureTranslatorKey) ||
+            !string.IsNullOrEmpty(sourceSettings.DeepLApiKey) ||
             !string.IsNullOrEmpty(sourceSettings.GoogleTranslateApiKey) ||
             !string.IsNullOrEmpty(sourceSettings.WiktionaryAccessToken) ||
             !string.IsNullOrEmpty(sourceSettings.HardcoverApiToken) ||
@@ -305,6 +306,7 @@ internal static class LegacyAccountRemapper
         var droppedImageBlocks = 0;
         var droppedEncryptedSecrets = hasAiProviders || (sourceSettings != null && (
             !string.IsNullOrEmpty(sourceSettings.AzureTranslatorKey) ||
+            !string.IsNullOrEmpty(sourceSettings.DeepLApiKey) ||
             !string.IsNullOrEmpty(sourceSettings.GoogleTranslateApiKey) ||
             !string.IsNullOrEmpty(sourceSettings.WiktionaryAccessToken) ||
             !string.IsNullOrEmpty(sourceSettings.HardcoverApiToken) ||

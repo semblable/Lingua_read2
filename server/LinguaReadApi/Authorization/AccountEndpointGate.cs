@@ -116,6 +116,15 @@ internal static class AccountRouteInventory
         Add(study, "POST", "api/auth", "mpv-token", "mpv-token/revoke");
         Add(AccountEndpointAccess.Mpv, "GET", "api/mpv", "languages");
         Add(AccountEndpointAccess.Mpv, "POST", "api/mpv", "auto-translate", "lookup", "session");
+        Add(study, "GET", "api/aiproviders", "", "prompt-defaults", "{provider}/models");
+        Add(study, "GET", "api/translation", "define", "languages");
+        Add(study, "POST", "api/aiproviders", "{provider}/test");
+        Add(study, "POST", "api/sentencetranslation", "", "explain", "full-text", "selection");
+        Add(study, "POST", "api/srs", "cards/{cardid}/examples/generate", "cards/{cardid}/translations/generate",
+            "story-generate");
+        Add(study, "POST", "api/storygeneration", "");
+        Add(study, "POST", "api/summarization", "");
+        Add(study, "POST", "api/translation", "", "batch");
         // LEGACY-BACKUP-IMPORT
         Add(study, "POST", "api/legacy-backup-import", "preview", "commit");
         Add(study, "GET", "api/legacy-backup-import", "jobs/{jobid:guid}");

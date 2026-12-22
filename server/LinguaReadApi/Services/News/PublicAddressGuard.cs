@@ -19,6 +19,9 @@ namespace LinguaReadApi.Services.News
     {
         public static SocketsHttpHandler CreateHandler() => new()
         {
+            // Factory handlers are pooled across accounts. Never carry provider
+            // or feed cookies from one user's request to another user's request.
+            UseCookies = false,
             AllowAutoRedirect = true,
             MaxAutomaticRedirections = 5,
             AutomaticDecompression = DecompressionMethods.All,

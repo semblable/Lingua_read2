@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { buildTermDictionaryLinks, type ReaderDictionary } from '../../utils/dictionaries';
+import { can, isMultiUser } from '../../utils/accountSession';
 
 export type { ReaderDictionary };
 
@@ -8,7 +9,7 @@ function DictionaryLookup({ dictionaries, term }: { dictionaries: readonly Reade
   const trigger = useRef<HTMLButtonElement | null>(null);
   const links = buildTermDictionaryLinks(dictionaries, term);
   const active = links.find(link => link.embedded && link.key === activeKey);
-  if (!links.length) return null;
+  if (!links.length || (isMultiUser() && !can('providers'))) return null;
 
   return (
     <div className="word-info-dictionaries">

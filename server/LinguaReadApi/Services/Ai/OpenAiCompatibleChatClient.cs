@@ -55,7 +55,7 @@ namespace LinguaReadApi.Services.Ai
         }
 
         private HttpClient ClientFor(AiProviderConnection connection) =>
-            connection.Definition.RequiresBaseUrl && _privateBaseUrls.Contains(connection.BaseUrl)
+            !connection.AccountScoped && connection.Definition.RequiresBaseUrl && _privateBaseUrls.Contains(connection.BaseUrl)
                 ? _privateHttpClient : _httpClient;
 
         /// <summary>Waits between retries. Replaced in tests.</summary>
@@ -95,7 +95,7 @@ namespace LinguaReadApi.Services.Ai
                     if (!response.IsSuccessStatusCode)
                     {
                         var status = response.StatusCode;
-                        var providerMessage = TryReadErrorMessage(body);
+                        var providerMessage = connection.AccountScoped ? null : TryReadErrorMessage(body);
                         lastFailure = new ChatCompletionResult(null, FormatError(status, providerMessage), status, ProviderMessage: providerMessage);
 
                         // Some compatible servers reject the token limit or reasoning options.
@@ -103,7 +103,7 @@ namespace LinguaReadApi.Services.Ai
                         if (status == HttpStatusCode.BadRequest && !strippedOptionalParameters && HasOptionalParameters(payload))
                         {
                             _logger.LogWarning("{Provider} rejected the {Operation} request (model {Model}): {Message}. Retrying without optional parameters.",
-                                provider, operation, payload.Model, providerMessage ?? Truncate(body, 500));
+                                provider, operation, payload.Model, providerMessage ?? "HTTP 400");
                             payload = payload.WithoutOptionalParameters();
                             strippedOptionalParameters = true;
                             attempt--; // doesn't count as a retry
@@ -114,8 +114,8 @@ namespace LinguaReadApi.Services.Ai
                         var retryable = is429 || status == HttpStatusCode.ServiceUnavailable;
                         var budget = is429 ? MaxAttemptsOn429 : MaxAttempts;
 
-                        _logger.LogWarning("{Provider} {Operation} error (attempt={Attempt}/{Max}, model {Model}): {StatusCode}. Retryable={Retryable}. Response={Response}",
-                            provider, operation, attempt, budget, payload.Model, status, retryable, Truncate(body, 1000));
+                        _logger.LogWarning("{Provider} {Operation} error (attempt={Attempt}/{Max}, model {Model}): {StatusCode}. Retryable={Retryable}.",
+                            provider, operation, attempt, budget, payload.Model, status, retryable);
 
                         if (retryable && attempt < budget)
                         {
@@ -126,7 +126,7 @@ namespace LinguaReadApi.Services.Ai
                         return lastFailure;
                     }
 
-                    return ParseSuccess(body, provider, operation, payload.Model);
+                    return ParseSuccess(body, provider, operation, payload.Model, connection.AccountScoped);
                 }
             }
 
@@ -172,7 +172,8 @@ namespace LinguaReadApi.Services.Ai
                 var body = await response.Content.ReadAsStringAsync(timeoutCts.Token);
                 if (!response.IsSuccessStatusCode)
                 {
-                    return (Array.Empty<string>(), FormatError(response.StatusCode, TryReadErrorMessage(body)));
+                    return (Array.Empty<string>(), FormatError(response.StatusCode,
+                        connection.AccountScoped ? null : TryReadErrorMessage(body)));
                 }
 
                 using var doc = JsonDocument.Parse(body);
@@ -206,8 +207,8 @@ namespace LinguaReadApi.Services.Ai
             }
             catch (Exception ex) when (ex is HttpRequestException or JsonException)
             {
-                _logger.LogWarning(ex, "Listing {Provider} models failed", connection.Definition.DisplayName);
-                return (Array.Empty<string>(), ex.Message);
+                _logger.LogWarning("Listing {Provider} models failed ({ErrorType})", connection.Definition.DisplayName, ex.GetType().Name);
+                return (Array.Empty<string>(), connection.AccountScoped ? "Unable to list provider models." : ex.Message);
             }
         }
 
@@ -225,7 +226,7 @@ namespace LinguaReadApi.Services.Ai
             }
         }
 
-        private ChatCompletionResult ParseSuccess(string body, string provider, string operation, string model)
+        private ChatCompletionResult ParseSuccess(string body, string provider, string operation, string model, bool accountScoped)
         {
             JsonDocument doc;
             try
@@ -234,7 +235,7 @@ namespace LinguaReadApi.Services.Ai
             }
             catch (JsonException)
             {
-                _logger.LogWarning("{Provider} {Operation} response is not JSON (model {Model}): {Response}", provider, operation, model, Truncate(body, 1000));
+                _logger.LogWarning("{Provider} {Operation} response is not JSON (model {Model})", provider, operation, model);
                 return new ChatCompletionResult(null, ChatCompletionResult.CouldNotExtract);
             }
 
@@ -249,14 +250,14 @@ namespace LinguaReadApi.Services.Ai
                 // OpenRouter reports some upstream failures as an error object with a 200.
                 if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
                 {
-                    var errorMessage = ReadString(error, "message") ?? "Unknown error";
+                    var errorMessage = accountScoped ? "The AI provider returned an error." : ReadString(error, "message") ?? "Unknown error";
                     _logger.LogWarning("{Provider} {Operation} returned an error (model {Model}): {Error}", provider, operation, model, errorMessage);
                     return new ChatCompletionResult(null, errorMessage, HttpStatusCode.OK, ProviderMessage: errorMessage);
                 }
 
                 if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
                 {
-                    _logger.LogWarning("{Provider} {Operation} response has no choices (model {Model}): {Response}", provider, operation, model, Truncate(body, 1000));
+                    _logger.LogWarning("{Provider} {Operation} response has no choices (model {Model})", provider, operation, model);
                     return new ChatCompletionResult(null, ChatCompletionResult.CouldNotExtract);
                 }
 
@@ -271,8 +272,8 @@ namespace LinguaReadApi.Services.Ai
 
                 if (content == null)
                 {
-                    _logger.LogWarning("{Provider} {Operation} response has no content (model {Model}). FinishReason={FinishReason}, Response={Response}",
-                        provider, operation, model, finishReason, Truncate(body, 1000));
+                    _logger.LogWarning("{Provider} {Operation} response has no content (model {Model}).",
+                        provider, operation, model);
                     return new ChatCompletionResult(null, ChatCompletionResult.CouldNotExtract, HttpStatusCode.OK, finishReason);
                 }
 

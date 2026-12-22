@@ -266,6 +266,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/media/audio-lessons/{textId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    textId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    textId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/audiobooks/{bookId}/{trackId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    bookId: number;
+                    trackId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    bookId: number;
+                    trackId: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        patch?: never;
+        trace?: never;
+    };
     "/api/Auth/login": {
         parameters: {
             query?: never;
@@ -2895,6 +3005,113 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/legacy-backup-import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/legacy-backup-import/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["LegacyBackupCommitRequest"];
+                    "text/json": components["schemas"]["LegacyBackupCommitRequest"];
+                    "application/*+json": components["schemas"]["LegacyBackupCommitRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/legacy-backup-import/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    jobId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -9280,6 +9497,11 @@ export interface components {
             difficulty?: number | null;
             isSuspended?: boolean;
         };
+        LegacyBackupCommitRequest: {
+            /** Format: uuid */
+            previewId?: string;
+            sha256?: string | null;
+        };
         LessonListeningCredit: {
             /** Format: int32 */
             textId?: number;
@@ -11426,6 +11648,7 @@ export interface components {
             azureTranslatorKey?: string | null;
             azureTranslatorRegion?: string | null;
             googleTranslateApiKey?: string | null;
+            deepLApiKey?: string | null;
             autoAdvanceToNextLesson?: boolean | null;
             autoAdvanceAudiobookTracks?: boolean | null;
             autoMoveFinishedLessons?: boolean | null;
@@ -11583,6 +11806,7 @@ export interface components {
             azureTranslatorKey?: string | null;
             azureTranslatorRegion?: string | null;
             googleTranslateApiKey?: string | null;
+            deepLApiKey?: string | null;
             autoAdvanceToNextLesson?: boolean;
             showProgressStats?: boolean;
             autoMoveFinishedLessons?: boolean;
@@ -11710,6 +11934,7 @@ export interface components {
             hasAzureTranslatorKey?: boolean;
             azureTranslatorRegion?: string | null;
             hasGoogleTranslateApiKey?: boolean;
+            hasDeepLApiKey?: boolean;
             autoAdvanceToNextLesson?: boolean;
             autoAdvanceAudiobookTracks?: boolean;
             autoMoveFinishedLessons?: boolean;

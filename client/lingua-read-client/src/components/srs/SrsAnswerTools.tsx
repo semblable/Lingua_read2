@@ -4,6 +4,7 @@ import { ApiError } from '../../utils/api/client';
 import { getSrsCardExamples, saveSrsCardContent, type SrsCardContent } from '../../utils/api/srsCardContent';
 import { buildTermDictionaryLinks, type ReaderDictionary } from '../../utils/dictionaries';
 import { hasModalKeyboardOwner } from '../../utils/keyboard';
+import { can, isMultiUser } from '../../utils/accountSession';
 import SrsRetranslateTray from './SrsRetranslateTray';
 
 export type SrsAnswerToolsProps = {
@@ -108,8 +109,9 @@ export default function SrsAnswerTools({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [trayOpen, saving]);
 
-  const links = buildTermDictionaryLinks(dictionaries, term);
-  const canRetranslate = Boolean(sourceLanguageCode?.trim() && term.trim());
+  const providerActionsAvailable = !isMultiUser() || can('providers');
+  const links = providerActionsAvailable ? buildTermDictionaryLinks(dictionaries, term) : [];
+  const canRetranslate = providerActionsAvailable && Boolean(sourceLanguageCode?.trim() && term.trim());
   if (!canRetranslate && links.length === 0) return null;
 
   const handleApply = async (nextTranslation: string) => {

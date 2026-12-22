@@ -2,6 +2,7 @@ import React from 'react';
 import { Button, Dropdown, Spinner } from 'react-bootstrap';
 import type { Settings } from '../../contexts/SettingsContext';
 import { WORD_STATUS_LABELS, type WordStatus } from '../../types/wordStatus';
+import { can, isMultiUser } from '../../utils/accountSession';
 import ReaderAppearance from './ReaderAppearance';
 import './ReaderToolbar.css';
 
@@ -42,7 +43,7 @@ const SecondaryControls = React.memo((props: SecondaryControlsProps) => {
       {!isMobile && <Button variant="outline-secondary" size="sm"
         aria-pressed={globalSettings.showWordInfoPanel} onClick={() => setShowWordInfoPanel(!globalSettings.showWordInfoPanel)}
         title="Toggle word info panel">Panel</Button>}
-      {text && !loading && <>
+      {text && !loading && (!isMultiUser() || can('providers')) && <>
         <Button variant="outline-secondary" size="sm" onClick={handleFullTextTranslation}>Translate</Button>
         <Button variant="outline-secondary" size="sm" onClick={handleOpenSummaryPopup} disabled={isSummarizing}>
           {isSummarizing ? <Spinner size="sm" /> : 'Summarize'}

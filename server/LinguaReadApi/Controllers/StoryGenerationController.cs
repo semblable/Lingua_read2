@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Services;
 using LinguaReadApi.Services.Ai;
@@ -46,8 +47,6 @@ namespace LinguaReadApi.Controllers
                 return BadRequest(ModelState);
             }
 
-            _logger.LogInformation($"Story generation request received: {request.Prompt}, Language: {request.Language}");
-
             var userId = GetUserId();
 
             var userSettings = await _context.UserSettings.FirstOrDefaultAsync(s => s.UserId == userId);
@@ -74,6 +73,15 @@ namespace LinguaReadApi.Controllers
             {
                 var storyGenerationService = await _storyGenerationServiceFactory.GetServiceForUserAsync(userId);
                 var generatedStory = await storyGenerationService.GenerateStoryAsync(fullPrompt, maxOutputTokens: 20000);
+                if (User.Identity?.AuthenticationType == AccountSessions.Scheme &&
+                    (string.IsNullOrWhiteSpace(generatedStory) ||
+                    generatedStory.StartsWith("Story generation error:", StringComparison.Ordinal) ||
+                    generatedStory.StartsWith("Story generation failed:", StringComparison.Ordinal)))
+                {
+                    if (generatedStory?.Contains("TooManyRequests", StringComparison.Ordinal) == true)
+                        return StatusCode(429, new { message = "The AI provider reached its rate limit. Try again in a few seconds." });
+                    return StatusCode(502, new { message = "The AI provider could not generate a story." });
+                }
                 return Ok(new StoryGenerationResponse { GeneratedStory = generatedStory });
             }
             catch (TranslationProviderNotConfiguredException ex)
@@ -111,4 +119,4 @@ namespace LinguaReadApi.Controllers
     {
         public string GeneratedStory { get; set; } = string.Empty;
     }
-} 
+}

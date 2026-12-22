@@ -29,8 +29,8 @@ interface SentenceModeViewProps {
   isAudioLesson: boolean;
   sentenceAudioRepeats: number;
   setSentenceAudioRepeats: (value: number | ((prev: number) => number)) => void;
-  onShowTranslation: () => void;
-  onShowExplanation: () => void;
+  onShowTranslation?: () => void;
+  onShowExplanation?: () => void;
   isTranslatingSegment: boolean;
   isExplainingSegment: boolean;
   isTranslationVisible: boolean;
@@ -192,12 +192,12 @@ const SentenceModeView = React.memo(({
               </>
             )
           )}
-          <Button variant="outline-info" size="sm" onClick={onShowTranslation} disabled={isTranslatingSegment}>
+          {onShowTranslation && <Button variant="outline-info" size="sm" onClick={onShowTranslation} disabled={isTranslatingSegment}>
             {isTranslatingSegment ? 'Translating...' : (isTranslationVisible ? 'Hide Translation' : 'Show Translation')}
-          </Button>
-          <Button variant="outline-secondary" size="sm" onClick={onShowExplanation} disabled={isExplainingSegment}>
+          </Button>}
+          {onShowExplanation && <Button variant="outline-secondary" size="sm" onClick={onShowExplanation} disabled={isExplainingSegment}>
             {isExplainingSegment ? 'Explaining...' : (isExplanationVisible ? 'Hide Explanation' : 'Explain Sentence')}
-          </Button>
+          </Button>}
         </div>
       </div>
       <Card className="sentence-mode-card shadow-sm border-0">

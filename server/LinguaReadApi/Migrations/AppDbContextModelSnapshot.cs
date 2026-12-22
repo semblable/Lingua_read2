@@ -2012,6 +2012,9 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<int>("DefaultLanguageId")
                         .HasColumnType("integer");
 
+                    b.Property<string>("DeepLApiKey")
+                        .HasColumnType("text");
+
                     b.Property<int>("DiscordTimezoneOffsetMinutes")
                         .HasColumnType("integer");
 

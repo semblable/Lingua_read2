@@ -155,7 +155,7 @@ builder.Services.AddIdentity<LinguaReadApi.Models.User, IdentityRole<Guid>>(opti
 // --- Remove the two duplicate AddIdentity blocks ---
 // Register HttpClient
 builder.Services.AddHttpClient();
-builder.Services.AddHttpClient("AiProvider").ConfigurePrimaryHttpMessageHandler(() =>
+builder.Services.AddHttpClient("AiProvider").RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() =>
 {
     var handler = LinguaReadApi.Services.News.PublicAddressGuard.CreateHandler();
     handler.AllowAutoRedirect = false;

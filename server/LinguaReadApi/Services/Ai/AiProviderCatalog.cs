@@ -77,6 +77,9 @@ namespace LinguaReadApi.Services.Ai
         public static AiProviderDefinition? Find(string? id) =>
             id != null && ById.TryGetValue(id.Trim(), out var definition) ? definition : null;
 
+        public static bool IsAccountProvider(AiProviderDefinition definition) =>
+            !definition.RequiresBaseUrl && !definition.ApiKeyOptional;
+
         /// <summary>Returns the provider selection. The former shared Gemini setup requires a new selection.</summary>
         public static string? NormalizeSelection(string? id)
         {

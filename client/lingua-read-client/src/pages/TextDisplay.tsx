@@ -1,4 +1,4 @@
-import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } from '../utils/accountSession';
+import { accountHeaders, can, checkSessionResponse, isMultiUser, isOfflineAccountSession, withAccountAbort } from '../utils/accountSession';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useContext, useId } from 'react';
 import { Container, Card, Spinner, Alert, Button, Row, Col, Badge, ProgressBar, Tooltip } from 'react-bootstrap';
 import { Modal, OverlayTrigger } from '../components/SessionPortals';
@@ -16,6 +16,7 @@ import TranslationPopup from '../components/TranslationPopup';
 import SummaryPopup from '../components/SummaryPopup';
 import AudiobookPlayer from '../components/AudiobookPlayer';
 import DownloadForOfflineButton from '../components/offline/DownloadForOfflineButton';
+import { fetchAccountStudyResponse } from '../utils/offline/accountReads';
 import LessonStudyPanel from '../components/reader/LessonStudyPanel';
 import './TextDisplay.css';
 import { SettingsContext } from '../contexts/SettingsContext';
@@ -95,6 +96,7 @@ function sentenceRead(segment: SentenceSegment, includeSource: boolean): Sentenc
 }
 
 const TextDisplay = () => {
+  const providerActionsAvailable = !isMultiUser() || can('providers');
   const { textId } = useParams();
   const navigate = useNavigate();
   const textContentRef = useRef<HTMLDivElement | null>(null);
@@ -780,11 +782,12 @@ const TextDisplay = () => {
       shouldApply() && offlineSessionRevision() === session && !requestSignal.aborted;
     const readOwner = wordStatusReconciliationRef.current;
     const readVersion = readOwner.version();
-    const request = (path: string, extraHeaders?: Record<string, string>) => fetch(API_URL + path, {
+    const request = (path: string, extraHeaders?: Record<string, string>) => fetchAccountStudyResponse(path, noStore => fetch(API_URL + path, {
       credentials: 'include',
       headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...extraHeaders, ...accountHeaders() },
+      ...(noStore ? { cache: 'no-store' as const } : {}),
       signal: requestSignal
-    });
+    }));
     let unauthorized = false;
     let loadedSuccessfully = false;
     try {
@@ -2207,7 +2210,7 @@ const TextDisplay = () => {
   useEffect(() => {
     let cancelled = false;
     if (
-      globalSettings.autoTranslateOnOpen &&
+      providerActionsAvailable && globalSettings.autoTranslateOnOpen &&
       bulkWordsReady &&
       text?.content &&
       text?.languageId &&
@@ -2225,7 +2228,7 @@ const TextDisplay = () => {
       });
     }
     return () => { cancelled = true; };
-  }, [bulkWordsReady, text, globalSettings.autoTranslateOnOpen]);
+  }, [bulkWordsReady, text, providerActionsAvailable, globalSettings.autoTranslateOnOpen]);
 
   const handleSetWordStatusFromKeyboard = useCallback(
     (term: string, status: WordStatus) => {
@@ -2889,9 +2892,9 @@ const TextDisplay = () => {
       onSelectLemma: (lemma: string) => handleWordClick(displayedWord?.surface || selectedWord, { candidateLemma: lemma, selectionContext: selectedWordAiContext }),
       processingWord,
       onReadingCredit: globalSettings.srsAutoCreateCards === 'never' ? undefined : handleReadingCredit,
-      onRetranslateWithContext: handleRetranslateWithContext,
+      onRetranslateWithContext: providerActionsAvailable ? handleRetranslateWithContext : undefined,
       canRetranslate: !!displayedWord?.term && !!wordInfoRetranslateContext,
-      onAddTranslationWithContext: handleAddTranslationWithContext,
+      onAddTranslationWithContext: providerActionsAvailable ? handleAddTranslationWithContext : undefined,
       canAddTranslation: !!displayedWord?.term && !!wordInfoRetranslateContext,
       onDeleteWord: handleDeleteWord,
     },
@@ -2904,7 +2907,7 @@ const TextDisplay = () => {
     },
     definition: {
       enabled:
-        globalSettings.wordTranslationProvider === 'wiktionary' &&
+        providerActionsAvailable && globalSettings.wordTranslationProvider === 'wiktionary' &&
         !!globalSettings.wiktionaryRichDisplay,
       sourceLanguageCode: text?.languageCode ?? '',
     },
@@ -2918,7 +2921,8 @@ const TextDisplay = () => {
           }
         : undefined,
   };
-  const offlineDownload = !isMultiUser() && isAudioLesson && audioSrc && text?.textId ? (
+  const canPlayAudio = !isMultiUser() || (can('audio') && !isOfflineAccountSession());
+  const offlineDownload = (!isMultiUser() || can('offline-study')) && isAudioLesson && audioSrc && text?.textId ? (
     <DownloadForOfflineButton
       key={text.textId}
       audioSrc={audioSrc}
@@ -2934,7 +2938,7 @@ const TextDisplay = () => {
   ) : null;
   const studyControls = text?.textId ? (
     <LessonStudyPanel textId={text.textId} bookId={text.bookId} sourceRevision={text.studyRevision}
-      rereadStartedAt={book?.rereadStartedAt} hasAudio={!isMultiUser() && (!!text.isAudioLesson || !!audioSrc || (book?.audiobookTracks?.length ?? 0) > 0)} />
+      rereadStartedAt={book?.rereadStartedAt} hasAudio={canPlayAudio && (!!text.isAudioLesson || !!audioSrc || (book?.audiobookTracks?.length ?? 0) > 0)} />
   ) : null;
   const pendingWordCount = wordStatusStates.filter(state => state.pending).length;
   const queuedWordCount = wordStatusStates.filter(state => state.queuedOffline && !state.pending).length;
@@ -2977,7 +2981,7 @@ const TextDisplay = () => {
         secondaryControls={secondaryControls}
         readerLessonActions={readerLessonActions}
         studyControls={studyControls}
-        hasAudio={!isMultiUser() && (isAudioLesson || (book?.audiobookTracks?.length ?? 0) > 0)}
+        hasAudio={canPlayAudio && (isAudioLesson || (book?.audiobookTracks?.length ?? 0) > 0)}
         isAudioPlaying={isAudioPlaying}
         toggleAudioPlayback={() => togglePlaybackRef.current?.()}
       />
@@ -2986,13 +2990,13 @@ const TextDisplay = () => {
         text={text}
         navigationControls={navigationControls}
         words={words}
-        isAudioLesson={!isMultiUser() && isAudioLesson}
-        book={isMultiUser() ? null : book}
+        isAudioLesson={canPlayAudio && isAudioLesson}
+        book={canPlayAudio ? book : null}
         primaryControls={primaryControls}
         secondaryControls={secondaryControls}
         readerLessonActions={readerLessonActions}
         translateUnknownError={translateUnknownError}
-        audioSrc={isMultiUser() ? null : audioSrc}
+        audioSrc={canPlayAudio ? audioSrc : null}
         textId={textId}
         audioRef={audioRef}
         onTimeUpdate={handleAudioTimeUpdate}
@@ -3006,7 +3010,7 @@ const TextDisplay = () => {
       />
 
       {/* Mobile Audio Player - Show for audio lessons on mobile only */}
-      {!isMultiUser() && isMobile && isAudioLesson && audioSrc && (
+      {canPlayAudio && isMobile && isAudioLesson && audioSrc && (
         <div className="audio-player-container p-2 border-bottom theme-aware-audio-player-container lesson-audio-bar">
           <AudiobookPlayer
             key="lesson-audio-player-mobile"
@@ -3028,7 +3032,7 @@ const TextDisplay = () => {
 
       {/* Mobile Audiobook Player - book-mode playback for audiobooks on mobile.
           The floating Play/Pause button uses the same player controls as audio lessons. */}
-      {!isMultiUser() && isMobile && !isAudioLesson && (book?.audiobookTracks?.length ?? 0) > 0 && (
+      {canPlayAudio && isMobile && !isAudioLesson && (book?.audiobookTracks?.length ?? 0) > 0 && (
         <div className="audio-player-container p-2 border-bottom theme-aware-audio-player-container lesson-audio-bar">
           <AudiobookPlayer
             key="book-audio-player-mobile"
@@ -3093,8 +3097,8 @@ const TextDisplay = () => {
                     isAudioLesson={hasAudioTranscript}
                     sentenceAudioRepeats={sentenceAudioRepeats}
                     setSentenceAudioRepeats={setSentenceAudioRepeats}
-                    onShowTranslation={handleSegmentTranslationToggle}
-                    onShowExplanation={handleSegmentExplanationToggle}
+                    onShowTranslation={providerActionsAvailable ? handleSegmentTranslationToggle : undefined}
+                    onShowExplanation={providerActionsAvailable ? handleSegmentExplanationToggle : undefined}
                     isTranslatingSegment={isTranslatingSegment}
                     isExplainingSegment={isExplainingSegment}
                     isTranslationVisible={visibleTranslationIndex === currentSentenceSegment?.index}

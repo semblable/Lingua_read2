@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using LinguaReadApi.Authorization;
 
 namespace LinguaReadApi.Services
 {
@@ -45,12 +46,16 @@ namespace LinguaReadApi.Services
         public GoogleTranslationService(
             HttpClient httpClient,
             IConfiguration configuration,
-            ILogger<GoogleTranslationService> logger)
+            ILogger<GoogleTranslationService> logger,
+            AccountRuntime? runtime = null,
+            IHttpClientFactory? clientFactory = null)
         {
-            _httpClient = httpClient;
+            var accountScoped = runtime?.IsNewMode == true;
+            _httpClient = accountScoped ? AccountTranslationTransport.CreateClient(clientFactory) : httpClient;
             _logger = logger;
-            _endpoint = (configuration["Google:Translate:Endpoint"] ?? "https://translation.googleapis.com").TrimEnd('/');
-            _configApiKey = NormalizeSecret(configuration["Google:Translate:ApiKey"]);
+            const string endpoint = "https://translation.googleapis.com";
+            _endpoint = accountScoped ? endpoint : (configuration["Google:Translate:Endpoint"] ?? endpoint).TrimEnd('/');
+            _configApiKey = accountScoped ? null : NormalizeSecret(configuration["Google:Translate:ApiKey"]);
             _apiKey = _configApiKey;
         }
 
@@ -126,8 +131,7 @@ namespace LinguaReadApi.Services
                     using var response = await _httpClient.SendAsync(request);
                     if (!response.IsSuccessStatusCode)
                     {
-                        var errorContent = await response.Content.ReadAsStringAsync();
-                        _logger.LogError("Google Translate request failed with status {Status}: {Error}", response.StatusCode, errorContent);
+                        _logger.LogError("Google Translate request failed with status {Status}.", response.StatusCode);
                         continue;
                     }
 

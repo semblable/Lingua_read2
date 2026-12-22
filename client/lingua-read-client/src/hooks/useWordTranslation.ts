@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { translateText, translateSelectionWithContext } from '../utils/api';
 import type { Settings } from '../contexts/SettingsContext';
 import type { Text as TextDto } from '../utils/api/texts';
+import { can, isMultiUser } from '../utils/accountSession';
 
 // Reader pages augment TextDto with locally-attached fields; consumers must
 // narrow extras before reading them.
@@ -71,7 +72,7 @@ export const useWordTranslation = ({
       options: { sentenceContext?: string; force?: boolean; mode?: 'word' | 'ai' } = {}
     ) => {
       const { sentenceContext = '', force = false, mode = 'word' } = options;
-      if (!termToTranslate || !text?.languageCode) return;
+      if (!termToTranslate || !text?.languageCode || (isMultiUser() && !can('providers'))) return;
       if (!force && !globalSettings.autoTranslateWords) return;
 
       const trimmedContext = sentenceContext.trim();
@@ -151,7 +152,7 @@ export const useWordTranslation = ({
       options: { sentenceContext?: string } = {}
     ): Promise<string | null> => {
       const { sentenceContext = '' } = options;
-      if (!termToTranslate || !text?.languageCode || !sentenceContext) return null;
+      if (!termToTranslate || !text?.languageCode || !sentenceContext || (isMultiUser() && !can('providers'))) return null;
 
       translationAbortRef.current?.abort();
       const controller = new AbortController();

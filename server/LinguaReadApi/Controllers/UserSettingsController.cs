@@ -16,6 +16,7 @@ using LinguaReadApi.Services.Ai;
 using LinguaReadApi.Services.Srs;
 using LinguaReadApi.Utilities;
 using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -30,18 +31,21 @@ namespace LinguaReadApi.Controllers
         private readonly DiscordReportService _discordReportService;
         private readonly HardcoverRateLimiter? _hardcoverRateLimiter;
         private readonly bool _discordReportsEnabled;
+        private readonly IWebHostEnvironment? _environment;
         private bool IsProfileSession => ControllerContext.HttpContext?.User.Identity?.AuthenticationType == AccountSessions.Scheme;
 
         public UserSettingsController(
             AppDbContext context,
             DiscordReportService discordReportService,
             HardcoverRateLimiter? hardcoverRateLimiter = null,
-            IOptions<DiscordReportOptions>? discordReportOptions = null)
+            IOptions<DiscordReportOptions>? discordReportOptions = null,
+            IWebHostEnvironment? environment = null)
         {
             _context = context;
             _discordReportService = discordReportService;
             _hardcoverRateLimiter = hardcoverRateLimiter;
             _discordReportsEnabled = discordReportOptions?.Value.Enabled ?? false;
+            _environment = environment;
         }
 
         // GET: api/usersettings
@@ -112,7 +116,7 @@ namespace LinguaReadApi.Controllers
                 await _context.SaveChangesAsync();
             }
 
-            var aiProviders = IsProfileSession ? [] : await _context.UserAiProviders.Where(p => p.UserId == userId).ToListAsync();
+            var aiProviders = await GetAiProvidersAsync(userId);
 
             var response = new UserSettingsDto
             {
@@ -147,6 +151,7 @@ namespace LinguaReadApi.Controllers
                 HasAzureTranslatorKey = !string.IsNullOrWhiteSpace(settings.AzureTranslatorKey),
                 AzureTranslatorRegion = settings.AzureTranslatorRegion,
                 HasGoogleTranslateApiKey = !string.IsNullOrWhiteSpace(settings.GoogleTranslateApiKey),
+                HasDeepLApiKey = IsProfileSession && !string.IsNullOrWhiteSpace(settings.DeepLApiKey),
                 AutoAdvanceToNextLesson = settings.AutoAdvanceToNextLesson,
                 AutoAdvanceAudiobookTracks = settings.AutoAdvanceAudiobookTracks,
                 AutoMoveFinishedLessons = settings.AutoMoveFinishedLessons, // Added
@@ -167,8 +172,8 @@ namespace LinguaReadApi.Controllers
                 NewsImportEnabled = settings.NewsImportEnabled,
                 NewsArticlesPerFeedPerDay = settings.NewsArticlesPerFeedPerDay,
                 NewsDeleteUnreadAfterDays = settings.NewsDeleteUnreadAfterDays,
-                AiProvider = AiProviderCatalog.NormalizeSelection(settings.AiProvider) ?? settings.AiProvider,
-                AiProviders = aiProviders.ToDictionary(p => p.Provider, AiProviderConfigDto.From),
+                AiProvider = ViewAiProviderSelection(settings.AiProvider),
+                AiProviders = aiProviders.ToDictionary(p => p.Provider, ViewProviderConfig),
                 AiProvidersWithApiKey = aiProviders.Where(p => !string.IsNullOrWhiteSpace(p.ApiKey)).Select(p => p.Provider).Order().ToList(),
                 OpenRouterReasoningEnabled = settings.OpenRouterReasoningEnabled,
                 OpenRouterReasoningEffort = settings.OpenRouterReasoningEffort,
@@ -225,9 +230,9 @@ namespace LinguaReadApi.Controllers
             if (IsProfileSession)
             {
                 updateDto = StudySettingsFields.Update(updateDto);
-                if (updateDto.DefaultLanguageId is { } languageId && languageId != 0)
+                return await LessonStudyActivity.AtomicAsync<ActionResult<UserSettingsDto>>(_context, userId, async () =>
                 {
-                    return await LessonStudyActivity.AtomicAsync<ActionResult<UserSettingsDto>>(_context, userId, async () =>
+                    if (updateDto.DefaultLanguageId is { } languageId && languageId != 0)
                     {
                         var exists = _context.Database.IsNpgsql()
                             ? (await _context.Languages.FromSqlInterpolated(
@@ -235,9 +240,9 @@ namespace LinguaReadApi.Controllers
                             : await _context.Languages.AnyAsync(x => x.LanguageId == languageId);
                         if (!exists)
                             return BadRequest(new { code = "preset_missing" });
-                        return await SaveUserSettingsAsync(userId, updateDto, timezoneOffsetMinutes);
-                    });
-                }
+                    }
+                    return await SaveUserSettingsAsync(userId, updateDto, timezoneOffsetMinutes);
+                });
             }
 
             return await SaveUserSettingsAsync(userId, updateDto, timezoneOffsetMinutes);
@@ -248,7 +253,13 @@ namespace LinguaReadApi.Controllers
             UpdateUserSettingsDto updateDto,
             int timezoneOffsetMinutes)
         {
-            
+            if (IsProfileSession &&
+                new[] { updateDto.DeepLApiKey, updateDto.AzureTranslatorKey, updateDto.GoogleTranslateApiKey,
+                    updateDto.WiktionaryAccessToken, updateDto.AzureTranslatorRegion }.Any(ContainsInvalidCredentialCharacters))
+            {
+                return BadRequest(new { message = "Provider keys, tokens and regions must use printable characters without spaces." });
+            }
+
             var settings = await _context.UserSettings
                 .FirstOrDefaultAsync(s => s.UserId == userId);
                 
@@ -351,6 +362,12 @@ namespace LinguaReadApi.Controllers
                     ? null
                     : updateDto.GoogleTranslateApiKey.Trim();
             }
+            if (IsProfileSession && updateDto.DeepLApiKey != null)
+            {
+                settings.DeepLApiKey = string.IsNullOrWhiteSpace(updateDto.DeepLApiKey)
+                    ? null
+                    : updateDto.DeepLApiKey.Trim();
+            }
             settings.AutoAdvanceToNextLesson = updateDto.AutoAdvanceToNextLesson ?? settings.AutoAdvanceToNextLesson;
             settings.AutoAdvanceAudiobookTracks = updateDto.AutoAdvanceAudiobookTracks ?? settings.AutoAdvanceAudiobookTracks;
             settings.AutoMoveFinishedLessons = updateDto.AutoMoveFinishedLessons ?? settings.AutoMoveFinishedLessons; // Update property
@@ -422,14 +439,15 @@ namespace LinguaReadApi.Controllers
             if (updateDto.AiProvider != null)
             {
                 var selection = AiProviderCatalog.NormalizeSelection(updateDto.AiProvider);
-                if (selection == null)
+                if (selection == null || (selection != AiProviderCatalog.Disabled && FindAllowedAiProvider(selection) == null))
                 {
-                    var options = AiProviderCatalog.Providers.Select(p => p.Id).Prepend(AiProviderCatalog.Disabled);
-                    return BadRequest(new { message = $"aiProvider must be one of: {string.Join(", ", options)} (got '{updateDto.AiProvider}')." });
+                    var options = AiProviderCatalog.Providers.Where(p => !IsProfileSession || AiProviderCatalog.IsAccountProvider(p))
+                        .Select(p => p.Id).Prepend(AiProviderCatalog.Disabled);
+                    return BadRequest(new { message = $"aiProvider must be one of: {string.Join(", ", options)}." });
                 }
                 settings.AiProvider = selection;
             }
-            var aiProviders = IsProfileSession ? [] : await _context.UserAiProviders.Where(p => p.UserId == userId).ToListAsync();
+            var aiProviders = await GetAiProvidersAsync(userId);
             if (ApplyAiProviderChanges(updateDto, userId, aiProviders) is { } aiProviderError)
             {
                 return BadRequest(new { message = aiProviderError });
@@ -653,11 +671,14 @@ namespace LinguaReadApi.Controllers
                 HasAzureTranslatorKey = !string.IsNullOrWhiteSpace(settings.AzureTranslatorKey),
                 AzureTranslatorRegion = settings.AzureTranslatorRegion,
                 HasGoogleTranslateApiKey = !string.IsNullOrWhiteSpace(settings.GoogleTranslateApiKey),
+                HasDeepLApiKey = IsProfileSession && !string.IsNullOrWhiteSpace(settings.DeepLApiKey),
                 AutoAdvanceToNextLesson = settings.AutoAdvanceToNextLesson,
                 AutoAdvanceAudiobookTracks = settings.AutoAdvanceAudiobookTracks,
                 AutoMoveFinishedLessons = settings.AutoMoveFinishedLessons, // Update property
                 ShowProgressStats = settings.ShowProgressStats,
                 ShowDesktopLessonControls = settings.ShowDesktopLessonControls,
+                CurrentAudiobookTrackId = settings.CurrentAudiobookTrackId,
+                CurrentAudiobookPosition = settings.CurrentAudiobookPosition,
                 LeftPanelWidth = settings.LeftPanelWidth, // Map panel width to DTO
                 DiscordReportsAvailable = _discordReportsEnabled,
                 DiscordWeeklyReportEnabled = settings.DiscordWeeklyReportEnabled,
@@ -671,8 +692,8 @@ namespace LinguaReadApi.Controllers
                 NewsImportEnabled = settings.NewsImportEnabled,
                 NewsArticlesPerFeedPerDay = settings.NewsArticlesPerFeedPerDay,
                 NewsDeleteUnreadAfterDays = settings.NewsDeleteUnreadAfterDays,
-                AiProvider = AiProviderCatalog.NormalizeSelection(settings.AiProvider) ?? settings.AiProvider,
-                AiProviders = aiProviders.ToDictionary(p => p.Provider, AiProviderConfigDto.From),
+                AiProvider = ViewAiProviderSelection(settings.AiProvider),
+                AiProviders = aiProviders.ToDictionary(p => p.Provider, ViewProviderConfig),
                 AiProvidersWithApiKey = aiProviders.Where(p => !string.IsNullOrWhiteSpace(p.ApiKey)).Select(p => p.Provider).Order().ToList(),
                 OpenRouterReasoningEnabled = settings.OpenRouterReasoningEnabled,
                 OpenRouterReasoningEffort = settings.OpenRouterReasoningEffort,
@@ -724,6 +745,35 @@ namespace LinguaReadApi.Controllers
         /// adding rows as needed. Returns an error message for an unknown provider or invalid value,
         /// before changing anything.
         /// </summary>
+        private AiProviderDefinition? FindAllowedAiProvider(string? providerId)
+        {
+            var definition = AiProviderCatalog.Find(providerId);
+            return definition != null && (!IsProfileSession || AiProviderCatalog.IsAccountProvider(definition))
+                ? definition : null;
+        }
+
+        private async Task<List<UserAiProvider>> GetAiProvidersAsync(Guid userId)
+        {
+            var rows = await _context.UserAiProviders.Where(p => p.UserId == userId).ToListAsync();
+            return IsProfileSession ? rows.Where(p => FindAllowedAiProvider(p.Provider) != null).ToList() : rows;
+        }
+
+        private string ViewAiProviderSelection(string selection)
+        {
+            var normalized = AiProviderCatalog.NormalizeSelection(selection);
+            return IsProfileSession ? FindAllowedAiProvider(normalized)?.Id ?? AiProviderCatalog.Disabled : normalized ?? selection;
+        }
+
+        private AiProviderConfigDto ViewProviderConfig(UserAiProvider row)
+        {
+            var config = AiProviderConfigDto.From(row);
+            if (IsProfileSession) config.BaseUrl = null;
+            return config;
+        }
+
+        private static bool ContainsInvalidCredentialCharacters(string? value) =>
+            value != null && value.Trim().Any(c => c < '!' || c > '~');
+
         private string? ApplyAiProviderChanges(UpdateUserSettingsDto updateDto, Guid userId, List<UserAiProvider> rows)
         {
             var configs = updateDto.AiProviders ?? new Dictionary<string, AiProviderConfigDto>();
@@ -733,9 +783,11 @@ namespace LinguaReadApi.Controllers
             var normalizedBaseUrls = new Dictionary<string, string?>();
             foreach (var (providerId, config) in configs)
             {
-                var definition = AiProviderCatalog.Find(providerId);
-                if (definition == null) return $"Unknown AI provider '{providerId}'.";
+                var definition = FindAllowedAiProvider(providerId);
+                if (definition == null) return "Unsupported AI provider.";
                 if (config == null) continue;
+                if (IsProfileSession && !string.IsNullOrWhiteSpace(config.BaseUrl))
+                    return "AI provider base URLs are fixed.";
                 foreach (var model in new[] { config.Model, config.TranslationModel, config.ExplanationModel, config.StoryModel, config.SummarizationModel })
                 {
                     if (model != null && model.Trim().Length > AiProviderConfigDto.MaxModelLength)
@@ -752,10 +804,12 @@ namespace LinguaReadApi.Controllers
             }
             foreach (var (providerId, key) in keys)
             {
-                var definition = AiProviderCatalog.Find(providerId);
-                if (definition == null) return $"Unknown AI provider '{providerId}'.";
+                var definition = FindAllowedAiProvider(providerId);
+                if (definition == null) return "Unsupported AI provider.";
                 if (key != null && key.Trim().Length > MaxAiApiKeyLength)
                     return $"{definition.DisplayName}: the API key is limited to {MaxAiApiKeyLength} characters.";
+                if (IsProfileSession && ContainsInvalidCredentialCharacters(key))
+                    return $"{definition.DisplayName}: the API key must use printable characters without spaces.";
             }
 
             UserAiProvider RowFor(AiProviderDefinition definition)
@@ -909,7 +963,9 @@ namespace LinguaReadApi.Controllers
             try
             {
                 // Get the wwwroot path
-                var wwwrootPath = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+                var wwwrootPath = BookAssetStorage.ResolveWebRoot(environment: _environment);
+                if (IsProfileSession)
+                    return await GetAccountAudioStorageSize(userId, wwwrootPath);
                 
                 // Calculate audiobooks size
                 var audiobooksPath = Path.Combine(wwwrootPath, "audiobooks");
@@ -967,8 +1023,35 @@ namespace LinguaReadApi.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(new { message = $"Failed to calculate storage size: {ex.Message}" });
+                return BadRequest(new { message = IsProfileSession ? "Failed to calculate storage size." : $"Failed to calculate storage size: {ex.Message}" });
             }
+        }
+
+        private async Task<AudioStorageSizeDto> GetAccountAudioStorageSize(Guid userId, string webRoot)
+        {
+            var tracks = await _context.AudiobookTracks
+                .Where(track => track.Book.UserId == userId)
+                .Select(track => new { track.FilePath, track.BookId })
+                .Distinct()
+                .ToListAsync();
+            var lessons = await _context.Texts
+                .Where(text => text.UserId == userId && text.IsAudioLesson && text.AudioFilePath != null)
+                .Select(text => text.AudioFilePath!)
+                .Distinct()
+                .ToListAsync();
+            var files = tracks.Select(track => AudioAssetStorage.FindOwnedFile(webRoot, track.FilePath, "audiobooks",
+                    track.BookId.ToString(CultureInfo.InvariantCulture)))
+                .Concat(lessons.Select(path => AudioAssetStorage.FindOwnedFile(webRoot, path, "audio_lessons", userId.ToString("D"))))
+                .OfType<FileInfo>()
+                .ToList();
+            var totalSize = files.Sum(file => file.Length);
+            return new AudioStorageSizeDto
+            {
+                TotalSizeBytes = totalSize,
+                TotalSizeMB = Math.Round(totalSize / (1024.0 * 1024.0), 2),
+                TotalSizeGB = Math.Round(totalSize / (1024.0 * 1024.0 * 1024.0), 2),
+                TotalFiles = files.Count
+            };
         }
 
         private static ReportRange ResolveReportRange(DateTime nowUtc, string period, int? days)
@@ -1059,6 +1142,7 @@ namespace LinguaReadApi.Controllers
         public bool HasAzureTranslatorKey { get; set; }
         public string? AzureTranslatorRegion { get; set; }
         public bool HasGoogleTranslateApiKey { get; set; }
+        public bool HasDeepLApiKey { get; set; }
         public bool AutoAdvanceToNextLesson { get; set; } = false;
         public bool AutoAdvanceAudiobookTracks { get; set; } = true;
         public bool AutoMoveFinishedLessons { get; set; } = false; // Added property
@@ -1175,6 +1259,9 @@ namespace LinguaReadApi.Controllers
         public string? AzureTranslatorRegion { get; set; }
         [StringLength(512)]
         public string? GoogleTranslateApiKey { get; set; }
+
+        [MaxLength(1024)]
+        public string? DeepLApiKey { get; set; }
         public bool? AutoAdvanceToNextLesson { get; set; }
         public bool? AutoAdvanceAudiobookTracks { get; set; }
         public bool? AutoMoveFinishedLessons { get; set; } // Added property

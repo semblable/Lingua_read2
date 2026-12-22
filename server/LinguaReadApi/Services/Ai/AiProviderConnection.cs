@@ -15,18 +15,20 @@ namespace LinguaReadApi.Services.Ai
     /// </summary>
     public sealed class AiProviderConnection
     {
-        private AiProviderConnection(AiProviderDefinition definition, UserAiProvider config, UserSettings settings, string baseUrl)
+        private AiProviderConnection(AiProviderDefinition definition, UserAiProvider config, UserSettings settings, string baseUrl, bool accountScoped)
         {
             Definition = definition;
             Config = config;
             Settings = settings;
             BaseUrl = baseUrl;
+            AccountScoped = accountScoped;
         }
 
         public AiProviderDefinition Definition { get; }
         public UserAiProvider Config { get; }
         public UserSettings Settings { get; }
         public string BaseUrl { get; }
+        public bool AccountScoped { get; }
 
         public string? ApiKey => string.IsNullOrWhiteSpace(Config.ApiKey) ? null : Config.ApiKey.Trim();
         public string ChatCompletionsUrl => BaseUrl + "/chat/completions";
@@ -44,8 +46,15 @@ namespace LinguaReadApi.Services.Ai
             UserAiProvider? config,
             UserSettings settings,
             out string? problem,
-            bool requireModel = true)
+            bool requireModel = true,
+            bool accountScoped = false)
         {
+            if (accountScoped && !AiProviderCatalog.IsAccountProvider(definition))
+            {
+                problem = "Choose a supported AI provider in Settings";
+                return null;
+            }
+
             config ??= new UserAiProvider { UserId = settings.UserId, Provider = definition.Id };
 
             if (!definition.ApiKeyOptional && string.IsNullOrWhiteSpace(config.ApiKey))
@@ -68,7 +77,7 @@ namespace LinguaReadApi.Services.Ai
             }
 
             problem = null;
-            return new AiProviderConnection(definition, config, settings, baseUrl.TrimEnd('/'));
+            return new AiProviderConnection(definition, config, settings, baseUrl.TrimEnd('/'), accountScoped);
         }
     }
 
@@ -77,7 +86,7 @@ namespace LinguaReadApi.Services.Ai
         /// <summary>
         /// Resolves the user's selected AI provider from their saved settings.
         /// </summary>
-        public static async Task<AiProviderConnection> ResolveActiveAsync(AppDbContext context, Guid userId, CancellationToken ct = default)
+        public static async Task<AiProviderConnection> ResolveActiveAsync(AppDbContext context, Guid userId, CancellationToken ct = default, bool accountScoped = false)
         {
             var settings = await context.UserSettings.FirstOrDefaultAsync(s => s.UserId == userId, ct)
                 ?? new UserSettings { UserId = userId };
@@ -85,7 +94,7 @@ namespace LinguaReadApi.Services.Ai
                 ?? throw new TranslationProviderNotConfiguredException("AI", "Choose an AI provider in Settings → AI Provider.");
 
             var config = await FindConfigAsync(context, userId, definition.Id, ct);
-            return AiProviderConnection.TryCreate(definition, config, settings, out var problem)
+            return AiProviderConnection.TryCreate(definition, config, settings, out var problem, accountScoped: accountScoped)
                 ?? throw new TranslationProviderNotConfiguredException(definition.DisplayName,
                     $"{problem}. Update your settings under Settings → AI Provider.");
         }

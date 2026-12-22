@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
@@ -102,6 +103,24 @@ public class AiProviderSelectionTests
             new UserAiProvider { Provider = "custom", BaseUrl = "http://localhost:11434/v1", Model = "llama3" });
 
         Assert.IsType<ProviderTranslationServiceAdapter>(await TranslationFactory(context).GetServiceForUserAsync(userId));
+    }
+
+    [Fact]
+    public async Task AccountMode_RejectsAnExistingCustomProviderBeforeCallingIt()
+    {
+        await using var context = CreateContext();
+        var userId = await SeedUserAsync(context, "custom",
+            new UserAiProvider { Provider = "custom", BaseUrl = "http://host.invalid/v1", Model = "local-model" });
+        var runtime = new AccountRuntime { Mode = AccountMode.SharedLocal };
+        var handler = new ScriptedHandler();
+        var controller = CreateController(context, userId, handler, runtime);
+
+        Assert.DoesNotContain(controller.GetProviders().Value!, p => p.Id == "custom");
+        Assert.IsType<NotFoundObjectResult>((await controller.TestConnection("custom")).Result);
+        Assert.IsType<NotFoundObjectResult>((await controller.GetModels("custom")).Result);
+        await Assert.ThrowsAsync<TranslationProviderNotConfiguredException>(
+            () => AiProviderResolver.ResolveActiveAsync(context, userId, accountScoped: true));
+        Assert.Empty(handler.Requests);
     }
 
     [Fact]
@@ -285,8 +304,8 @@ public class AiProviderSelectionTests
         new OpenAiCompatibleSummarizationService(client ?? UnusedClient(), NullLogger<OpenAiCompatibleSummarizationService>.Instance),
         context);
 
-    private static AiProvidersController CreateController(AppDbContext context, Guid userId, ScriptedHandler handler) =>
-        new(context, CreateClient(handler), NullLogger<AiProvidersController>.Instance)
+    private static AiProvidersController CreateController(AppDbContext context, Guid userId, ScriptedHandler handler, AccountRuntime? runtime = null) =>
+        new(context, CreateClient(handler), NullLogger<AiProvidersController>.Instance, runtime)
         {
             ControllerContext = new ControllerContext
             {

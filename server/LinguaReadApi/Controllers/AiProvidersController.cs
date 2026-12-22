@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Services.Ai;
 using Microsoft.AspNetCore.Authorization;
@@ -26,19 +27,22 @@ namespace LinguaReadApi.Controllers
         private readonly AppDbContext _context;
         private readonly OpenAiCompatibleChatClient _chatClient;
         private readonly ILogger<AiProvidersController> _logger;
+        private readonly bool _accountScoped;
 
-        public AiProvidersController(AppDbContext context, OpenAiCompatibleChatClient chatClient, ILogger<AiProvidersController> logger)
+        public AiProvidersController(AppDbContext context, OpenAiCompatibleChatClient chatClient, ILogger<AiProvidersController> logger,
+            AccountRuntime? runtime = null)
         {
             _context = context;
             _chatClient = chatClient;
             _logger = logger;
+            _accountScoped = runtime?.IsNewMode == true;
         }
 
         // GET: api/aiproviders
         [HttpGet]
         public ActionResult<List<AiProviderInfoDto>> GetProviders()
         {
-            return AiProviderCatalog.Providers.Select(p => new AiProviderInfoDto
+            return AiProviderCatalog.Providers.Where(p => !_accountScoped || AiProviderCatalog.IsAccountProvider(p)).Select(p => new AiProviderInfoDto
             {
                 Id = p.Id,
                 DisplayName = p.DisplayName,
@@ -99,13 +103,13 @@ namespace LinguaReadApi.Controllers
                 {
                     Success = true,
                     Message = $"Connection successful! Model '{model}' responded.",
-                    Details = result.Content
+                    Details = _accountScoped ? null : result.Content
                 };
             }
             catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or InvalidOperationException)
             {
-                _logger.LogWarning(ex, "{Provider} connection test failed", connection.Definition.DisplayName);
-                return new AiProviderTestResultDto { Success = false, Message = $"Error: {ex.Message}" };
+                _logger.LogWarning("{Provider} connection test failed ({ErrorType})", connection.Definition.DisplayName, ex.GetType().Name);
+                return new AiProviderTestResultDto { Success = false, Message = _accountScoped ? "The provider could not be reached." : $"Error: {ex.Message}" };
             }
         }
 
@@ -135,7 +139,7 @@ namespace LinguaReadApi.Controllers
             }
 
             var definition = AiProviderCatalog.Find(provider);
-            if (definition == null)
+            if (definition == null || (_accountScoped && !AiProviderCatalog.IsAccountProvider(definition)))
             {
                 return (null, null, NotFound(new { message = $"Unknown AI provider '{provider}'." }));
             }
@@ -144,7 +148,7 @@ namespace LinguaReadApi.Controllers
             var settings = await _context.UserSettings.FirstOrDefaultAsync(s => s.UserId == userId, ct)
                            ?? new Models.UserSettings { UserId = userId };
             var config = await AiProviderResolver.FindConfigAsync(_context, userId, definition.Id, ct);
-            var connection = AiProviderConnection.TryCreate(definition, config, settings, out var problem, requireModel);
+            var connection = AiProviderConnection.TryCreate(definition, config, settings, out var problem, requireModel, _accountScoped);
             return (connection, problem, null);
         }
     }

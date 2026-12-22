@@ -260,6 +260,7 @@ namespace LinguaReadApi.Data
             {
                 var secretConverter = UserSettingsSecretProtector.CreateConverter(_secretsProtector);
                 var userSettings = modelBuilder.Entity<UserSettings>();
+                userSettings.Property(s => s.DeepLApiKey).HasConversion(secretConverter);
                 userSettings.Property(s => s.AzureTranslatorKey).HasConversion(secretConverter);
                 userSettings.Property(s => s.GoogleTranslateApiKey).HasConversion(secretConverter);
                 userSettings.Property(s => s.WiktionaryAccessToken).HasConversion(secretConverter);

@@ -81,6 +81,8 @@ namespace LinguaReadApi.Models
         // Encrypted at rest → stored as unbounded text; input length is capped on the DTO.
         public string? GoogleTranslateApiKey { get; set; }
 
+        public string? DeepLApiKey { get; set; }
+
         // Navigation Preferences
         public bool AutoAdvanceToNextLesson { get; set; } = false; // automatically go to next lesson after completion
         public bool ShowProgressStats { get; set; } = true; // show progress statistics

@@ -41,6 +41,7 @@ namespace LinguaReadApi.Data
             foreach (var s in rows)
             {
                 encrypted += Encrypt(protector, s.AzureTranslatorKey, v => s.AzureTranslatorKey = v);
+                encrypted += Encrypt(protector, s.DeepLApiKey, v => s.DeepLApiKey = v);
                 encrypted += Encrypt(protector, s.GoogleTranslateApiKey, v => s.GoogleTranslateApiKey = v);
                 encrypted += Encrypt(protector, s.WiktionaryAccessToken, v => s.WiktionaryAccessToken = v);
                 encrypted += Encrypt(protector, s.HardcoverApiToken, v => s.HardcoverApiToken = v);

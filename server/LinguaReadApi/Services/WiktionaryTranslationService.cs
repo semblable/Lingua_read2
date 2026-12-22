@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using LinguaReadApi.Authorization;
 
 namespace LinguaReadApi.Services
 {
@@ -77,14 +78,18 @@ namespace LinguaReadApi.Services
         public WiktionaryTranslationService(
             HttpClient httpClient,
             IConfiguration configuration,
-            ILogger<WiktionaryTranslationService> logger)
+            ILogger<WiktionaryTranslationService> logger,
+            AccountRuntime? runtime = null,
+            IHttpClientFactory? clientFactory = null)
         {
-            _httpClient = httpClient;
+            var accountScoped = runtime?.IsNewMode == true;
+            _httpClient = accountScoped ? AccountTranslationTransport.CreateClient(clientFactory) : httpClient;
             _logger = logger;
-            _baseUrl = (configuration["Wiktionary:BaseUrl"] ?? "https://en.wiktionary.org").TrimEnd('/');
-            _userAgent = configuration["Wiktionary:UserAgent"] ?? DefaultUserAgent;
+            const string baseUrl = "https://en.wiktionary.org";
+            _baseUrl = accountScoped ? baseUrl : (configuration["Wiktionary:BaseUrl"] ?? baseUrl).TrimEnd('/');
+            _userAgent = accountScoped ? DefaultUserAgent : configuration["Wiktionary:UserAgent"] ?? DefaultUserAgent;
 
-            _configAccessToken = NormalizeToken(configuration["Wiktionary:AccessToken"]);
+            _configAccessToken = accountScoped ? null : NormalizeToken(configuration["Wiktionary:AccessToken"]);
             _accessToken = _configAccessToken;
         }
 

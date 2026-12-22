@@ -4,11 +4,14 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
 using LinguaReadApi.Services.Ai;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -20,6 +23,67 @@ namespace LinguaReadApi.Tests;
 
 public class UserSettingsControllerTests
 {
+    [Fact]
+    public async Task AccountProviderKeysAreEncryptedWriteOnlyAndScopedToTheProfile()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var dbOptions = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        var accountId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        await using var db = new AppDbContext(dbOptions, new EphemeralDataProtectionProvider());
+        await db.Database.EnsureCreatedAsync();
+        db.Users.AddRange(
+            new User { Id = accountId, UserName = "account" },
+            new User { Id = otherId, UserName = "other" });
+        db.UserSettings.AddRange(new UserSettings { UserId = accountId }, new UserSettings { UserId = otherId });
+        await db.SaveChangesAsync();
+
+        UserSettingsController AccountController(Guid userId)
+        {
+            var controller = CreateController(db, userId);
+            controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.NameIdentifier, userId.ToString())], AccountSessions.Scheme));
+            return controller;
+        }
+
+        var account = AccountController(accountId);
+        var update = await account.UpdateUserSettings(new UpdateUserSettingsDto
+        {
+            DeepLApiKey = "account-fake-deepL-key",
+            AiProvider = "deepseek",
+            AiApiKeys = new() { ["deepseek"] = "account-fake-ai-key" }
+        });
+        var updateJson = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(update.Result).Value);
+        Assert.Contains("\"hasDeepLApiKey\":true", updateJson);
+        Assert.Contains("\"aiProvidersWithApiKey\":[\"deepseek\"]", updateJson);
+        Assert.DoesNotContain("account-fake-", updateJson);
+
+        var other = await AccountController(otherId).GetUserSettings();
+        var otherJson = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(other.Result).Value);
+        Assert.Contains("\"hasDeepLApiKey\":false", otherJson);
+        Assert.Contains("\"aiProvidersWithApiKey\":[]", otherJson);
+
+        await using var raw = new AppDbContext(dbOptions);
+        var storedDeepL = await raw.UserSettings.Where(s => s.UserId == accountId).Select(s => s.DeepLApiKey).SingleAsync();
+        var storedAi = await raw.UserAiProviders.Where(p => p.UserId == accountId).Select(p => p.ApiKey).SingleAsync();
+        Assert.StartsWith(UserSettingsSecretProtector.DataProtectionPayloadPrefix, storedDeepL);
+        Assert.StartsWith(UserSettingsSecretProtector.DataProtectionPayloadPrefix, storedAi);
+
+        var invalid = await account.UpdateUserSettings(new UpdateUserSettingsDto
+        {
+            AiProviders = new() { ["deepseek"] = new AiProviderConfigDto { BaseUrl = "http://host.invalid" } }
+        });
+        Assert.IsType<BadRequestObjectResult>(invalid.Result);
+        var cleared = await account.UpdateUserSettings(new UpdateUserSettingsDto
+        {
+            DeepLApiKey = "", AiApiKeys = new() { ["deepseek"] = "" }
+        });
+        var clearedJson = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(cleared.Result).Value);
+        Assert.Contains("\"hasDeepLApiKey\":false", clearedJson);
+        Assert.Contains("\"aiProvidersWithApiKey\":[]", clearedJson);
+    }
+
     [Fact]
     public async Task GetUserSettings_FirstCall_CreatesRowWithDefaults()
     {

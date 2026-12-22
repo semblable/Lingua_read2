@@ -28,12 +28,15 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
     IWebHostEnvironment host, AppDbContext db) : IAsyncResourceFilter, IAsyncActionFilter
 {
     private const long MiB = 1024 * 1024;
+    private static bool IsAudioImportRoute(string? route) =>
+        route is "api/books/{bookid}/audiobook" or "api/texts/audio" or "api/texts/audio/batch";
 
     private static bool IsStudyImportRoute(HttpContext http, string? route) =>
         (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method)) &&
-        route is ("api/books" or "api/books/upload" or "api/books/preview-split" or
+        (IsAudioImportRoute(route) || route is ("api/books" or "api/books/upload" or "api/books/preview-split" or
             "api/books/preview-split-manual" or "api/books/{id}/re-split" or "api/books/{id}/preview-re-split" or
-            "api/texts" or "api/texts/{id}" or "api/words/batch" or "api/words/import/preview" or "api/words/import/commit");
+            "api/texts" or "api/texts/{id}" or "api/words/batch" or "api/words/import/preview" or "api/words/import/commit" or
+            "api/srs/decks/{languageid}/import" or "api/srs/decks/{languageid}/import/preview"));
 
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
@@ -48,7 +51,9 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
 
         // Resource filters run after MVC's legacy upload-size authorization
         // filter, before model binding and multipart buffering.
-        var limit = route is "api/books/upload" or "api/books/preview-split" ? 33 * MiB : 10 * MiB;
+        var audioImport = IsAudioImportRoute(route);
+        var limit = audioImport ? AudioImportLimits.RequestBytes
+            : route is "api/books/upload" or "api/books/preview-split" ? 33 * MiB : 10 * MiB;
         if (http.Request.ContentLength > limit)
         {
             context.Result = Failure(413, "File exceeds the study import limit.");
@@ -56,6 +61,14 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
         }
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
             feature.MaxRequestBodySize = limit;
+        if (audioImport)
+        {
+            http.Features.Set<IFormFeature>(new FormFeature(http.Request, new FormOptions
+            {
+                MultipartBodyLengthLimit = limit,
+                ValueLengthLimit = 64 * 1024
+            }));
+        }
 
         var owner = session.User.Id;
         // Acquire the global concurrency slot before model binding/buffering and before
@@ -75,11 +88,22 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
             }
 
             var ct = http.RequestAborted;
-            var terms = route!.StartsWith("api/words/", StringComparison.Ordinal);
+            if (route == "api/books/{bookid}/audiobook" &&
+                (!int.TryParse(http.Request.RouteValues["bookId"]?.ToString(), out var bookId) ||
+                 !await db.Books.AnyAsync(book => book.BookId == bookId && book.UserId == owner, ct)))
+            {
+                context.Result = new NotFoundResult();
+                return;
+            }
+            var terms = route!.StartsWith("api/words/", StringComparison.Ordinal) ||
+                route.StartsWith("api/srs/decks/", StringComparison.Ordinal);
             var isTextPut = route == "api/texts/{id}" && HttpMethods.IsPut(http.Request.Method);
             var databaseFull = db.Database.IsNpgsql() && await db.Database.SqlQueryRaw<long>(
                 "SELECT pg_database_size(current_database()) AS \"Value\"").SingleAsync(ct) >= 10 * 1024 * MiB;
-            var userFull = terms
+            var userFull = audioImport
+                ? (route != "api/books/{bookid}/audiobook" && await db.Texts.Where(t => t.UserId == owner)
+                    .SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000)
+                : terms
                 ? await db.Words.CountAsync(w => w.UserId == owner, ct) >= 500_000
                 : (!isTextPut && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000) ||
                   MediaFull(owner);
@@ -167,4 +191,12 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
     }
 
     private static ObjectResult Failure(int status, string message) => new(new { message }) { StatusCode = status };
+}
+
+public static class AudioImportLimits
+{
+    public const long RequestBytes = 2L * 1024 * 1024 * 1024;
+    internal const int FileCount = 256;
+    internal const long SubtitleBytes = 4L * 1024 * 1024;
+    internal const long TotalSubtitleBytes = 16L * 1024 * 1024;
 }

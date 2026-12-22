@@ -35,7 +35,7 @@ internal sealed record VerifiedAccountSession(AccountInstallation Installation, 
 
     public AccountStatus Status(bool legacyBackupImportEnabled = false) // LEGACY-BACKUP-IMPORT
     {
-        var capabilities = new List<string> { "study", "decks" };
+        var capabilities = new List<string> { "study", "audio", "decks" };
         if (Access.Mode == AccountMode.SharedLocal) capabilities.Add("manage-profile");
         if (User.PasswordHash != null) capabilities.Add("change-password");
         if (Access.Mode == AccountMode.Online) capabilities.Add("change-email");

@@ -35,8 +35,8 @@ const Navigation = () => {
                 <NavDropdown title="Add" id="add-content-dropdown">
                   <LinkContainer to="/books/create"><NavDropdown.Item>Add Book</NavDropdown.Item></LinkContainer>
                   <LinkContainer to="/texts/create"><NavDropdown.Item>Add Text</NavDropdown.Item></LinkContainer>
-                  {!isMultiUser() && <LinkContainer to="/texts/create-audio"><NavDropdown.Item>Add Audio Lesson</NavDropdown.Item></LinkContainer>}
-                  {!isMultiUser() && <LinkContainer to="/texts/create-batch-audio"><NavDropdown.Item>Batch Audio</NavDropdown.Item></LinkContainer>}
+                  {(!isMultiUser() || can('audio')) && <LinkContainer to="/texts/create-audio"><NavDropdown.Item>Add Audio Lesson</NavDropdown.Item></LinkContainer>}
+                  {(!isMultiUser() || can('audio')) && <LinkContainer to="/texts/create-batch-audio"><NavDropdown.Item>Batch Audio</NavDropdown.Item></LinkContainer>}
                 </NavDropdown>
 
                 <LinkContainer to="/dashboard"><Nav.Link>Dashboard</Nav.Link></LinkContainer>

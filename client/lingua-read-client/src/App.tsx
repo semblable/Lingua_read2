@@ -1,5 +1,6 @@
 import { accountSession, can, isAccountMode, isMultiUser, modeKey, privateStorage } from './utils/accountSession';
 import { AccountGate, AccountPreferences, SessionGuard } from './components/Accounts';
+import { AccountOfflineSession, AccountOfflineUnlock } from './components/AccountOffline';
 import { hasGrant } from './utils/accountLinks';
 import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, readOfflineAccount, safeLocalStorageSetItem } from './utils/storage';
 import { loginReturnPath } from './utils/helpers';
@@ -131,8 +132,8 @@ const AuthenticatedApp = () => {
                 <Route path="/texts" element={<Navigate to="/library" replace />} />
                 <Route path="/texts/create" element={<TextCreate />} />
                 <Route path="/texts/:textId" element={<TextDisplay />} />
-                {!isMultiUser() && <Route path="/texts/create-audio" element={<CreateAudioLesson />} />}
-                {!isMultiUser() && <Route path="/texts/create-batch-audio" element={<BatchAudioCreate />} />}
+                {(!isMultiUser() || can('audio')) && <Route path="/texts/create-audio" element={<CreateAudioLesson />} />}
+                {(!isMultiUser() || can('audio')) && <Route path="/texts/create-batch-audio" element={<BatchAudioCreate />} />}
 
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/goals" element={<Goals />} />
@@ -158,7 +159,7 @@ const AuthenticatedApp = () => {
 
 // Top-level component: gates auth, wraps authenticated content with SettingsProvider
 function App() {
-  const { statusError, isAuthenticated, isLoading, needsSetup, offlineAccess, user, checkAuth } = useAuthStore();
+  const { statusError, isAuthenticated, isLoading, needsSetup, offlineAccess, offlineUnlockAvailable, user, checkAuth } = useAuthStore();
 
   useEffect(() => {
     checkAuth();
@@ -236,8 +237,8 @@ function App() {
   // itself; the page reloads only if it is from an older build (see
   // registerServiceWorker.ts) — no manual prompt needed.
   useEffect(() => {
-    if (!isLoading && !statusError && !isMultiUser()) void registerServiceWorker();
-  }, [isLoading, statusError]);
+    if (!isLoading && !statusError && !offlineAccess && (!isMultiUser() || can('offline-study'))) void registerServiceWorker();
+  }, [isLoading, statusError, offlineAccess]);
 
   // Apply theme early (even before auth) so login/setup pages respect saved theme
   useEffect(() => {
@@ -250,6 +251,7 @@ function App() {
     return <Loading />;
   }
 
+  if (offlineUnlockAvailable && statusError) return <AccountOfflineUnlock />;
   if (statusError) return <AccountGate key="error" error={statusError} />;
   if (accountSession() && (!isAuthenticated || (accountSession()?.accountMode === 'online' && hasGrant()))) {
     const gateKey = `${accountSession()!.accountMode}:${accountSession()!.setupState ?? ''}:${hasGrant() ? 'grant' : 'std'}`;
@@ -265,7 +267,18 @@ function App() {
 
   return (
     <SettingsProvider key={normalizeAuthUserId(user?.id)} loadRemote={!offlineAccess}>
-      {isMultiUser() ? <SessionGuard><AuthenticatedApp /></SessionGuard> : <AuthenticatedApp />}
+      {isMultiUser() && offlineAccess ? <AccountOfflineSession>
+        <OfflineIndicator handlers={productionSyncHandlers} verifySession={verifySyncSession} />
+        <Suspense fallback={<Loading />}>
+          <Routes>
+            <Route path="/downloads" element={<Downloads />} />
+            <Route path="/downloads/:textId" element={<Downloads />} />
+            <Route path="/texts/:textId" element={<TextDisplay />} />
+            <Route path="/srs" element={<SrsReview />} />
+            <Route path="*" element={<Navigate to="/downloads" replace />} />
+          </Routes>
+        </Suspense>
+      </AccountOfflineSession> : isMultiUser() ? <SessionGuard><AuthenticatedApp /></SessionGuard> : <AuthenticatedApp />}
     </SettingsProvider>
   );
 }

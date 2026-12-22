@@ -32,6 +32,8 @@ if (!string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"),
     Env.Load();
 
 var builder = WebApplication.CreateBuilder(args.FirstOrDefault() == "host" ? [] : args);
+// Do not log request URLs with media context or provider query strings.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 var accountRuntime = new AccountRuntime();
 builder.Services.AddSingleton(accountRuntime);
 builder.Services.AddSingleton(TimeProvider.System);
@@ -987,7 +989,19 @@ uploadAuthorization.MapPost("/session", async (HttpContext context, AccountRunti
     }
     return Results.NoContent();
 });
-uploadAuthorization.MapPost("/audio", () => Results.NoContent());
+uploadAuthorization.MapPost("/audio", async (HttpContext context, AccountRuntime runtime) =>
+{
+    if (runtime.IsNewMode &&
+        context.Request.Headers.TryGetValue("X-Upload-Content-Length", out var rawLength) &&
+        !string.IsNullOrWhiteSpace(rawLength) &&
+        (!long.TryParse(rawLength.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var length) ||
+         length > AudioImportLimits.RequestBytes))
+    {
+        await AccountEndpointGate.Reject(context, StatusCodes.Status403Forbidden, "upload_limit_exceeded");
+        return Results.Empty;
+    }
+    return Results.NoContent();
+});
 uploadAuthorization.MapPost("/admin", () => Results.NoContent())
     .RequireAuthorization(AdminOnlyRequirement.PolicyName);
 

@@ -5,7 +5,7 @@ namespace LinguaReadApi.Authorization;
 
 internal enum AccountEndpointAccess
 {
-    Health, Discovery, ProfilePicker, OnlineProof, SessionChange, ProfileOwner, Study, Operator
+    Health, Discovery, ProfilePicker, OnlineProof, SessionChange, ProfileOwner, Study, Operator, AudioMedia
 }
 
 internal static class AccountRouteInventory
@@ -98,6 +98,21 @@ internal static class AccountRouteInventory
             "decks/{languageid}/searches");
         Add(study, "POST", "api/users", "reset-statistics");
         Add(study, "PUT", "api/srs", "decks/{languageid}/named/{deckid}", "decks/{languageid}/searches/{searchid}");
+        Add(study, "GET", "api/activity", "audiobookprogress/{bookid}", "audiolessonprogress/{textid}", "listening");
+        Add(study, "GET", "api/texts", "{id}/srt");
+        Add(study, "GET", "api/users", "listening-activity");
+        Add(study, "GET", "api/usersettings", "audio-storage-size");
+        Add(study, "POST", "api/activity", "loglistening");
+        Add(study, "POST", "api/books", "{bookid}/audiobook");
+        Add(study, "POST", "api/internal", "upload/audio");
+        Add(study, "POST", "api/lesson-study", "{textid}/listen");
+        Add(study, "POST", "api/texts", "audio", "audio/batch");
+        Add(study, "PUT", "api/activity", "audiobookprogress", "audiolessonprogress");
+        Add(study, "PUT", "api/usersettings", "audiobook-progress");
+        Add(AccountEndpointAccess.AudioMedia, "GET", "api/media", "audio-lessons/{textid:int}",
+            "audiobooks/{bookid:int}/{trackid:int}");
+        Add(AccountEndpointAccess.AudioMedia, "HEAD", "api/media", "audio-lessons/{textid:int}",
+            "audiobooks/{bookid:int}/{trackid:int}");
         // LEGACY-BACKUP-IMPORT
         Add(study, "POST", "api/legacy-backup-import", "preview", "commit");
         Add(study, "GET", "api/legacy-backup-import", "jobs/{jobid:guid}");
@@ -144,6 +159,23 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
             return;
         }
 
+        // Native media requests cannot send custom headers. The context binds the
+        // URL to one live session. It cannot authenticate a request by itself.
+        if (access == AccountEndpointAccess.AudioMedia)
+        {
+            var owner = VerifiedAccountSession.Get(context);
+            if (owner == null)
+                await Reject(context, StatusCodes.Status401Unauthorized, "session_required");
+            else if (!request.Query.TryGetValue("protocol", out var protocol) || protocol.Count != 1 ||
+                     protocol[0] != AccountSessions.ProtocolVersion)
+                await Reject(context, StatusCodes.Status409Conflict, "obsolete_client");
+            else if (!request.Query.TryGetValue("context", out var id) || id.Count != 1 ||
+                     !Guid.TryParseExact(id[0], "D", out var value) || value != owner.Session.Context)
+                await Reject(context, StatusCodes.Status409Conflict, "stale_context");
+            else
+                await next(context);
+            return;
+        }
         if (access == AccountEndpointAccess.Health)
         {
             await next(context);
@@ -213,7 +245,7 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
 
     internal static Task Reject(HttpContext context, int status, string code)
     {
-        if (status == StatusCodes.Status409Conflict && context.Request.Path == "/api/internal/upload/session")
+        if (status == StatusCodes.Status409Conflict && context.Request.Path.StartsWithSegments("/api/internal/upload"))
             status = StatusCodes.Status403Forbidden;
         context.Response.StatusCode = status;
         return context.Response.WriteAsJsonAsync(new { code }, cancellationToken: context.RequestAborted);

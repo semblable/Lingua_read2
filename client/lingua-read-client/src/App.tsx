@@ -139,9 +139,9 @@ const AuthenticatedApp = () => {
                 <Route path="/statistics" element={<Statistics />} />
                 <Route path="/terms" element={<TermsPage />} />
                 <Route path="/srs" element={<SrsReview />} />
-                {!isMultiUser() && <Route path="/srs/decks" element={<SrsDecks />} />}
-                {!isMultiUser() && <Route path="/srs/decks/:languageId" element={<SrsDeckBrowser />} />}
-                {!isMultiUser() && <Route path="/srs/story" element={<SrsStoryReview />} />}
+                {(!isMultiUser() || can('decks')) && <Route path="/srs/decks" element={<SrsDecks />} />}
+                {(!isMultiUser() || can('decks')) && <Route path="/srs/decks/:languageId" element={<SrsDeckBrowser />} />}
+                {(!isMultiUser() || can('decks')) && <Route path="/srs/story" element={<SrsStoryReview />} />}
 
                 <Route path="/settings" element={isMultiUser() ? <AccountPreferences /> : <UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />
                 <Route path="/settings/languages" element={!isMultiUser() || can("manage-presets") ? <LanguagesPage /> : <Navigate to="/" replace />} />

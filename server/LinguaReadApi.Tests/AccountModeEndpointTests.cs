@@ -88,8 +88,12 @@ public partial class AccountModeEndpointTests
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("theme").GetString());
         Assert.Equal(HttpStatusCode.OK, (await Send(otherBrowser, HttpMethod.Get, "/api/usersettings", session: independent)).StatusCode);
 
-        var blocked = await Send(browser, HttpMethod.Get, "/api/words/export/?FORMAT=anki", session: second);
-        Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+        foreach (var path in new[] { "/api/words/export/?FORMAT=anki", "/api/words/export?format=context", "/api/srs/stories" })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, path, session: second)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await Send(browser, HttpMethod.Get, path,
+                session: second with { Context = first.Context })).StatusCode);
+        }
         var bearer = await Send(browser, HttpMethod.Get, "/api/auth/status", session: second,
             configure: request => request.Headers.TryAddWithoutValidation("Authorization", "Bearer synthetic"));
         Assert.Equal(HttpStatusCode.Unauthorized, bearer.StatusCode);

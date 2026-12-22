@@ -86,6 +86,18 @@ internal static class AccountRouteInventory
         Add(study, "GET", "api/usersettings", "");
         Add(study, "PUT", "api/usersettings", "");
         Add(study, "POST", "api/internal/upload", "session");
+        Add(study, "DELETE", "api/srs", "decks/{languageid}/named/{deckid}",
+            "decks/{languageid}/searches/{searchid}");
+        Add(study, "GET", "api/srs", "decks/{languageid}/export", "decks/{languageid}/named",
+            "decks/{languageid}/searches", "stories");
+        Add(study, "PATCH", "api/srs", "cards/{cardid}");
+        Add(study, "POST", "api/languages", "{id}/reset-content");
+        Add(study, "POST", "api/srs", "cards/{cardid}/preview", "cards/{cardid}/schedule",
+            "decks/{languageid}/cards/bulk", "decks/{languageid}/cards/bulk/{operationid}/undo",
+            "decks/{languageid}/import", "decks/{languageid}/import/preview", "decks/{languageid}/named",
+            "decks/{languageid}/searches");
+        Add(study, "POST", "api/users", "reset-statistics");
+        Add(study, "PUT", "api/srs", "decks/{languageid}/named/{deckid}", "decks/{languageid}/searches/{searchid}");
         // LEGACY-BACKUP-IMPORT
         Add(study, "POST", "api/legacy-backup-import", "preview", "commit");
         Add(study, "GET", "api/legacy-backup-import", "jobs/{jobid:guid}");
@@ -158,12 +170,6 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
         {
             if (!await CheckSessionAsync(context, verified)) return;
             if (access == AccountEndpointAccess.Operator && !verified!.IsOperator)
-            {
-                await Reject(context, StatusCodes.Status403Forbidden, "capability_unavailable");
-                return;
-            }
-            if (string.Equals(endpoint!.RoutePattern.RawText?.Trim('/'), "api/words/export", StringComparison.OrdinalIgnoreCase) &&
-                request.Query.TryGetValue("format", out var format) && format != "simple")
             {
                 await Reject(context, StatusCodes.Status403Forbidden, "capability_unavailable");
                 return;

@@ -128,9 +128,8 @@ namespace LinguaReadApi.Services
         internal static async Task<int> ProcessPendingBatchAsync(AppDbContext db, StatsRecomputeService statsRecompute,
             ILogger logger, AccountRuntime runtime, CancellationToken stop)
         {
-            var pending = db.Texts.Where(t => t.WordLinkingStatus == "processing" &&
-                db.AccountAccess.Any(a => a.UserId == t.UserId && a.Enabled && a.Mode == runtime.Mode &&
-                    (a.Role != AccountAccess.Learner || db.AccountInstallations.Any(i => i.LearnerAccessEnabled))));
+            var activeOwners = AccountWorkEligibility.ActiveOwners(db, runtime);
+            var pending = db.Texts.Where(t => t.WordLinkingStatus == "processing" && activeOwners.Contains(t.UserId));
             var activeUsers = await pending
                 .GroupBy(t => t.UserId)
                 .Select(g => new { UserId = g.Key, FirstTextId = g.Min(t => t.TextId) })

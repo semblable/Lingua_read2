@@ -165,5 +165,20 @@ public partial class AccountModeEndpointTests
         var result = Assert.IsType<OkObjectResult>(translated.Result);
         Assert.True(Assert.IsType<MpvAutoTranslateResponseDto>(result.Value).Capped);
         provider.Verify();
+
+        var throttles = new AccountThrottles(TimeProvider.System);
+        var throttledController = new MpvController(db, factory.Object, Mock.Of<ITranslationServiceFactory>(),
+            NullLogger<MpvController>.Instance, throttles)
+        {
+            ControllerContext = controller.ControllerContext
+        };
+        for (var i = 0; i < 30; i++)
+        {
+            var ok = await throttledController.AutoTranslate(new MpvAutoTranslateRequestDto { TextId = text.TextId, Force = true }, default);
+            Assert.IsType<OkObjectResult>(ok.Result);
+        }
+        var limited = await throttledController.AutoTranslate(new MpvAutoTranslateRequestDto { TextId = text.TextId, Force = true }, default);
+        var tooMany = Assert.IsType<ObjectResult>(limited.Result);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, tooMany.StatusCode);
     }
 }

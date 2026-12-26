@@ -92,7 +92,9 @@ namespace LinguaReadApi.Services.Ai
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during {Provider} story generation", connection.Definition.DisplayName);
-                return $"Story generation error: {ex.Message}";
+                return connection.AccountScoped
+                    ? "Story generation error: The provider could not be reached."
+                    : $"Story generation error: {ex.Message}";
             }
         }
 

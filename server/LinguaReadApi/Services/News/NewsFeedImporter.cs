@@ -303,11 +303,28 @@ namespace LinguaReadApi.Services.News
                 i => i.NewsFeedId == feed.NewsFeedId && i.Imported && i.FirstSeenAt > dayAgo, cancellationToken);
             var room = perDay - importedLastDay;
 
+            var accountQuota = _accountRuntime?.IsNewMode == true;
+            var quotaBlocked = false;
+            long currentTextChars = 0;
+            if (accountQuota && scheduled && room > 0)
+            {
+                if (await Authorization.StudyStorageQuotas.DatabaseFullAsync(_context, cancellationToken))
+                {
+                    quotaBlocked = true;
+                }
+                else
+                {
+                    currentTextChars = await Authorization.StudyStorageQuotas.AccountTextLengthAsync(_context, feed.UserId, cancellationToken);
+                    if (currentTextChars >= Authorization.StudyStorageQuotas.AccountTextMaxChars)
+                        quotaBlocked = true;
+                }
+            }
+
             var batch = new ImportBatch();
             var pagesFetched = 0;
             foreach (var (entry, key) in entries.Where(x => !knownKeys.Contains(x.Key)))
             {
-                if (batch.Imported.Count >= room) break;
+                if (quotaBlocked || batch.Imported.Count >= room) break;
                 if (!await CanContinueImportAsync(feed, scheduled, cancellationToken)) return Unavailable();
 
                 var article = ArticleFromFeed(entry, feedUrl);
@@ -323,6 +340,16 @@ namespace LinguaReadApi.Services.News
                     // Not recorded, so the next check tries it again.
                     if (page.Retry) continue;
                     article = page.Article;
+                }
+
+                if (accountQuota && scheduled && article != null && article.WordCount >= MinArticleWords)
+                {
+                    if (currentTextChars >= Authorization.StudyStorageQuotas.AccountTextMaxChars)
+                    {
+                        quotaBlocked = true;
+                        break;
+                    }
+                    currentTextChars += article.Content.Length;
                 }
 
                 var item = new NewsFeedItem { NewsFeedId = feed.NewsFeedId, ItemKey = key, FirstSeenAt = now, LastSeenAt = now };
@@ -565,7 +592,12 @@ namespace LinguaReadApi.Services.News
             // Downloaded now, before anything is saved, so the article appears with its photo:
             // a text's ETag only changes with its stats, and a reader who opened it during a
             // slow download would keep the copy without one.
-            if (await DownloadLeadPhotoAsync(feed, LeadImage.Candidates(article, entry), scheduled, cancellationToken) is { } photo)
+            var pendingPhotoBytes = batch.Photos.Sum(p => (long)p.Photo.Bytes.Length);
+            var skipPhotoForQuota = _accountRuntime?.IsNewMode == true &&
+                Authorization.StudyStorageQuotas.MediaQuotaExceeded(
+                    BookAssetStorage.ResolveWebRoot(WebRoot, _environment), feed.UserId, pendingPhotoBytes);
+            if (!skipPhotoForQuota &&
+                await DownloadLeadPhotoAsync(feed, LeadImage.Candidates(article, entry), scheduled, cancellationToken) is { } photo)
             {
                 batch.Photos.Add(new PendingPhoto(text, article.Paragraphs, photo));
             }

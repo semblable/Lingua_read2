@@ -359,12 +359,16 @@ public async Task<IActionResult> LogManualActivity([FromBody] LogManualActivityR
     catch (DbUpdateException dbEx)
     {
         _logger.LogError(dbEx, "Database error saving manual activity for UserId: {UserId}. InnerException: {InnerMessage}", userId, dbEx.InnerException?.Message);
-        return StatusCode(500, $"A database error occurred while saving the manual activity: {dbEx.InnerException?.Message ?? dbEx.Message}");
+        return StatusCode(500, AccountSession
+            ? "Could not save manual activity."
+            : $"A database error occurred while saving the manual activity: {dbEx.InnerException?.Message ?? dbEx.Message}");
     }
     catch (Exception ex)
     {
         _logger.LogError(ex, "Unexpected error saving manual activity for UserId: {UserId}", userId);
-        return StatusCode(500, $"An unexpected error occurred while saving the manual activity: {ex.Message}");
+        return StatusCode(500, AccountSession
+            ? "Could not save manual activity."
+            : $"An unexpected error occurred while saving the manual activity: {ex.Message}");
     }
 }
 
@@ -973,7 +977,9 @@ private DateTime CalculateStartDate(string period)
 
                  _logger.LogError(dbEx, "Database error updating audiobook progress for UserId: {UserId}, BookId: {BookId}. InnerException: {InnerMessage}", userId, request.BookId, dbEx.InnerException?.Message);
                  _logger.LogInformation("---- END UpdateAudiobookProgress (DB Error) ----");
-                 return StatusCode(500, $"A database error occurred while updating progress: {dbEx.Message}");
+                 return StatusCode(500, AccountSession
+                     ? "Could not save audiobook progress."
+                     : $"A database error occurred while updating progress: {dbEx.Message}");
             }
             catch (Exception ex)
             {
@@ -1165,7 +1171,9 @@ private DateTime CalculateStartDate(string period)
 
                 _logger.LogError(dbEx, "Database error updating audio lesson progress for UserId: {UserId}, TextId: {TextId}. InnerException: {InnerMessage}", userId, request.TextId, dbEx.InnerException?.Message);
                 _logger.LogInformation("---- END UpdateAudioLessonProgress (DB Error) ----");
-                return StatusCode(500, $"DB Error: {dbEx.Message} | Inner: {dbEx.InnerException?.Message}");
+                return StatusCode(500, AccountSession
+                    ? "Could not save audio lesson progress."
+                    : $"DB Error: {dbEx.Message} | Inner: {dbEx.InnerException?.Message}");
             }
             catch (Exception ex)
             {

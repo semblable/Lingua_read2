@@ -49,17 +49,20 @@ namespace LinguaReadApi.Controllers
         private readonly IWordTranslationServiceFactory _wordTranslationServiceFactory;
         private readonly ITranslationServiceFactory _sentenceTranslationServiceFactory;
         private readonly ILogger<MpvController> _logger;
+        private readonly AccountThrottles? _throttles;
 
         public MpvController(
             AppDbContext context,
             IWordTranslationServiceFactory wordTranslationServiceFactory,
             ITranslationServiceFactory sentenceTranslationServiceFactory,
-            ILogger<MpvController> logger)
+            ILogger<MpvController> logger,
+            AccountThrottles? throttles = null)
         {
             _context = context;
             _wordTranslationServiceFactory = wordTranslationServiceFactory;
             _sentenceTranslationServiceFactory = sentenceTranslationServiceFactory;
             _logger = logger;
+            _throttles = throttles;
         }
 
         [HttpGet("languages")]
@@ -317,6 +320,16 @@ namespace LinguaReadApi.Controllers
                 .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
 
             var isDevice = AccountMpv.IsDevice(User);
+            var isAccountScoped = isDevice || VerifiedAccountSession.Get(HttpContext) != null;
+            if (isAccountScoped && _throttles != null &&
+                !_throttles.Admit(HttpContext, "mpv-auto-translate", userId.ToString("N"), perSource: 60, perTarget: 30))
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, new
+                {
+                    message = "Too many translation requests. Wait a moment and try again."
+                });
+            }
+
             var sessionTexts = SessionTexts(userId, isDevice);
             if (!request.Force && !(settings?.AutoTranslateOnOpen ?? false))
             {
@@ -331,6 +344,11 @@ namespace LinguaReadApi.Controllers
                     Capped = false,
                     Words = new List<MpvAutoTranslatedWordDto>()
                 });
+            }
+
+            if (isAccountScoped && await StudyStorageQuotas.WordQuotaExceededAsync(_context, userId, cancellationToken))
+            {
+                return Conflict(new { message = "Study storage limit reached. Contact the host before importing more." });
             }
 
             var text = await sessionTexts

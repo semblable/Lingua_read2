@@ -30,14 +30,16 @@ namespace LinguaReadApi.Controllers
         private readonly OpenAiCompatibleChatClient _chatClient;
         private readonly ILogger<AiProvidersController> _logger;
         private readonly bool _accountScoped;
+        private readonly AccountThrottles? _throttles;
 
         public AiProvidersController(AppDbContext context, OpenAiCompatibleChatClient chatClient, ILogger<AiProvidersController> logger,
-            AccountRuntime? runtime = null)
+            AccountRuntime? runtime = null, AccountThrottles? throttles = null)
         {
             _context = context;
             _chatClient = chatClient;
             _logger = logger;
             _accountScoped = runtime?.IsNewMode == true;
+            _throttles = throttles;
         }
 
         // GET: api/aiproviders
@@ -74,7 +76,7 @@ namespace LinguaReadApi.Controllers
         [HttpPost("{provider}/test")]
         public async Task<ActionResult<AiProviderTestResultDto>> TestConnection(string provider)
         {
-            var (connection, problem, failure) = await ConnectAsync(provider, requireModel: true);
+            var (connection, problem, failure) = await ConnectAsync(provider, requireModel: true, throttleOperation: "ai-provider-test");
             if (failure != null) return failure;
             if (connection == null) return new AiProviderTestResultDto { Success = false, Message = problem! };
 
@@ -122,7 +124,7 @@ namespace LinguaReadApi.Controllers
         public async Task<ActionResult<AiProviderModelsDto>> GetModels(string provider)
         {
             // Listing the models is how the user picks the first one, so no model is needed yet.
-            var (connection, problem, failure) = await ConnectAsync(provider, requireModel: false);
+            var (connection, problem, failure) = await ConnectAsync(provider, requireModel: false, throttleOperation: "ai-provider-models");
             if (failure != null) return failure;
             if (connection == null) return new AiProviderModelsDto { Error = problem };
 
@@ -132,12 +134,18 @@ namespace LinguaReadApi.Controllers
 
         // The user's saved settings for a catalog provider. Failure is set for a bad request
         // (unknown provider, no user); Problem says what the saved settings are missing.
-        private async Task<(AiProviderConnection? Connection, string? Problem, ActionResult? Failure)> ConnectAsync(string provider, bool requireModel)
+        private async Task<(AiProviderConnection? Connection, string? Problem, ActionResult? Failure)> ConnectAsync(string provider, bool requireModel, string throttleOperation)
         {
             var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (!Guid.TryParse(userIdClaim, out var userId))
             {
                 return (null, null, Unauthorized(new { message = "User ID not found in token" }));
+            }
+
+            if (_accountScoped && _throttles != null &&
+                !_throttles.Admit(HttpContext, throttleOperation, userId.ToString("N"), perSource: 60, perTarget: 30))
+            {
+                return (null, null, StatusCode(StatusCodes.Status429TooManyRequests, new { message = "Too many provider requests. Wait a moment and try again." }));
             }
 
             var definition = AiProviderCatalog.Find(provider);

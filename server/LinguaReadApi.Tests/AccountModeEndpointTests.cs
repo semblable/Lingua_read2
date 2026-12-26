@@ -413,6 +413,15 @@ public partial class AccountModeEndpointTests
                 Content = "Bonjour", IsAudioLesson = true, AudioFilePath = $"audio_lessons/{owner}/example.mp3" });
             await seed.SaveChangesAsync();
         }
+        Npgsql.NpgsqlConnection.ClearAllPools();
+        await using (var openConnection = new Npgsql.NpgsqlConnection(target.ConnectionString))
+        {
+            await openConnection.OpenAsync();
+            var busy = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Host("convert", id, owner, AccountMode.Online, "verified-fixture"));
+            Assert.Contains("Stop the running API and other database connections", busy.Message);
+        }
+        Npgsql.NpgsqlConnection.ClearAllPools();
         await Host("convert", id, owner, AccountMode.Online, "verified-fixture");
         var migrated = InstallationStartup.ReadRecord(target.RecordFile)!;
         using var fixture = new Fixture(AccountMode.Online, target.ConnectionString, existing: migrated);

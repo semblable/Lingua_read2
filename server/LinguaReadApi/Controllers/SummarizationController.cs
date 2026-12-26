@@ -83,7 +83,7 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during summarization");
-                return StatusCode(500, new { message = $"Summarization failed: {ex.Message}" });
+                return StatusCode(500, new { message = Authorization.VerifiedAccountSession.Get(HttpContext) != null ? "Summarization failed." : $"Summarization failed: {ex.Message}" });
             }
         }
 

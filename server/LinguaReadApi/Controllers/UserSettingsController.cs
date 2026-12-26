@@ -34,6 +34,7 @@ namespace LinguaReadApi.Controllers
         private readonly HardcoverRateLimiter? _hardcoverRateLimiter;
         private readonly bool _discordReportsEnabled;
         private readonly IWebHostEnvironment? _environment;
+        private readonly AccountThrottles? _throttles;
         private bool IsProfileSession => ControllerContext.HttpContext?.User.Identity?.AuthenticationType == AccountSessions.Scheme;
 
         public UserSettingsController(
@@ -41,13 +42,15 @@ namespace LinguaReadApi.Controllers
             DiscordReportService discordReportService,
             HardcoverRateLimiter? hardcoverRateLimiter = null,
             IOptions<DiscordReportOptions>? discordReportOptions = null,
-            IWebHostEnvironment? environment = null)
+            IWebHostEnvironment? environment = null,
+            AccountThrottles? throttles = null)
         {
             _context = context;
             _discordReportService = discordReportService;
             _hardcoverRateLimiter = hardcoverRateLimiter;
             _discordReportsEnabled = discordReportOptions?.Value.Enabled ?? false;
             _environment = environment;
+            _throttles = throttles;
         }
 
         // GET: api/usersettings
@@ -945,9 +948,15 @@ namespace LinguaReadApi.Controllers
 
             if (!TryGetUserIdFromClaims(out var userId, out var unauthorizedBody))
                 return Unauthorized(unauthorizedBody);
+            if (IsProfileSession && _throttles != null &&
+                !_throttles.Admit(HttpContext, "discord-report", userId.ToString("N"), perSource: 12, perTarget: 6))
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, new { message = "Too many report requests. Wait a few minutes and try again." });
+            }
             var settings = await _context.UserSettings.FirstOrDefaultAsync(s => s.UserId == userId);
             if (settings == null)
             {
+                if (IsProfileSession) return NotFound(new { code = "settings_missing" });
                 settings = new UserSettings { UserId = userId, CreatedAt = DateTime.UtcNow };
                 _context.UserSettings.Add(settings);
                 await _context.SaveChangesAsync();

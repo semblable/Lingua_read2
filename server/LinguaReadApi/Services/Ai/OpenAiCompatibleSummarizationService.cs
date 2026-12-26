@@ -66,7 +66,9 @@ namespace LinguaReadApi.Services.Ai
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during {Provider} summarization", connection.Definition.DisplayName);
-                return $"Summarization error: {ex.Message}";
+                return connection.AccountScoped
+                    ? "Summarization error: The provider could not be reached."
+                    : $"Summarization error: {ex.Message}";
             }
         }
     }

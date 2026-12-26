@@ -99,17 +99,15 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
             var terms = route!.StartsWith("api/words/", StringComparison.Ordinal) ||
                 route.StartsWith("api/srs/decks/", StringComparison.Ordinal);
             var isTextPut = route == "api/texts/{id}" && HttpMethods.IsPut(http.Request.Method);
-            var databaseFull = db.Database.IsNpgsql() && await db.Database.SqlQueryRaw<long>(
-                "SELECT pg_database_size(current_database()) AS \"Value\"").SingleAsync(ct) >= 10 * 1024 * MiB;
+            var databaseFull = await StudyStorageQuotas.DatabaseFullAsync(db, ct);
             var userFull = audioImport
-                ? (route != "api/books/{bookid}/audiobook" && await db.Texts.Where(t => t.UserId == owner)
-                    .SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000)
+                ? (route != "api/books/{bookid}/audiobook" && await StudyStorageQuotas.TextQuotaExceededAsync(db, owner, 0, ct))
                 : terms
-                ? await db.Words.CountAsync(w => w.UserId == owner, ct) >= 500_000
-                : (!isTextPut && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000) ||
-                  (!mpvSession && MediaFull(owner));
+                ? await StudyStorageQuotas.WordQuotaExceededAsync(db, owner, ct)
+                : (!isTextPut && await StudyStorageQuotas.TextQuotaExceededAsync(db, owner, 0, ct)) ||
+                  (!mpvSession && StudyStorageQuotas.MediaQuotaExceeded(host, owner));
             if (databaseFull || userFull ||
-                (mpvSession && await db.Words.CountAsync(w => w.UserId == owner, ct) >= 500_000))
+                (mpvSession && await StudyStorageQuotas.WordQuotaExceededAsync(db, owner, ct)))
             {
                 context.Result = Failure(409, "Study storage limit reached. Contact the host before importing more.");
                 return;
@@ -166,51 +164,12 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
             if (existingLength.HasValue && nextContent.Length <= existingLength.Value)
                 skipTextQuota = true;
         }
-        if (!skipTextQuota && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000)
+        if (!skipTextQuota && await StudyStorageQuotas.TextQuotaExceededAsync(db, owner, 0, ct))
         {
             context.Result = Failure(409, "Study storage limit reached. Contact the host before importing more.");
             return;
         }
         await next();
-    }
-
-    private bool MediaFull(Guid owner)
-    {
-        var webRoot = !string.IsNullOrEmpty(host.WebRootPath)
-            ? host.WebRootPath
-            : Path.Combine(host.ContentRootPath, "wwwroot");
-        var root = Path.Combine(webRoot, "epub_assets", owner.ToString());
-        if (!Directory.Exists(root)) return false;
-        long bytes = 0;
-        var fileOptions = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
-        var dirOptions = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
-        var pending = new Stack<DirectoryInfo>();
-        pending.Push(new DirectoryInfo(root));
-        while (pending.Count > 0)
-        {
-            var dir = pending.Pop();
-            try
-            {
-                foreach (var file in dir.EnumerateFiles("*", fileOptions))
-                {
-                    try
-                    {
-                        if ((bytes += file.Length) >= 512 * MiB) return true;
-                    }
-                    catch (FileNotFoundException)
-                    {
-                        // File vanished during concurrent book deletion; skip it.
-                    }
-                }
-                foreach (var sub in dir.EnumerateDirectories("*", dirOptions))
-                    pending.Push(sub);
-            }
-            catch (DirectoryNotFoundException)
-            {
-                // Directory vanished during concurrent book deletion; skip it.
-            }
-        }
-        return false;
     }
 
     private async Task<long> AudioStorageBytesAsync(Guid owner, long quota, CancellationToken cancellationToken)
@@ -260,4 +219,69 @@ public static class AudioImportLimits
     internal const int FileCount = 256;
     internal const long SubtitleBytes = 4L * 1024 * 1024;
     internal const long TotalSubtitleBytes = 16L * 1024 * 1024;
+}
+
+internal static class StudyStorageQuotas
+{
+    private const long MiB = 1024 * 1024;
+    internal const long DatabaseMaxBytes = 10L * 1024 * MiB;
+    internal const long AccountTextMaxChars = 100_000_000;
+    internal const int AccountWordMaxCount = 500_000;
+    internal const long AccountMediaMaxBytes = 512L * MiB;
+
+    internal static async Task<bool> DatabaseFullAsync(AppDbContext db, CancellationToken ct) =>
+        db.Database.IsNpgsql() && await db.Database.SqlQueryRaw<long>(
+            "SELECT pg_database_size(current_database()) AS \"Value\"").SingleAsync(ct) >= DatabaseMaxBytes;
+
+    internal static Task<long> AccountTextLengthAsync(AppDbContext db, Guid owner, CancellationToken ct) =>
+        db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct);
+
+    internal static async Task<bool> TextQuotaExceededAsync(AppDbContext db, Guid owner, long additionalChars, CancellationToken ct) =>
+        await AccountTextLengthAsync(db, owner, ct) + additionalChars >= AccountTextMaxChars;
+
+    internal static async Task<bool> WordQuotaExceededAsync(AppDbContext db, Guid owner, CancellationToken ct) =>
+        await db.Words.CountAsync(w => w.UserId == owner, ct) >= AccountWordMaxCount;
+
+    internal static bool MediaQuotaExceeded(IWebHostEnvironment? host, Guid owner, long additionalBytes = 0) =>
+        host != null && MediaQuotaExceeded(
+            !string.IsNullOrEmpty(host.WebRootPath) ? host.WebRootPath : Path.Combine(host.ContentRootPath, "wwwroot"),
+            owner,
+            additionalBytes);
+
+    internal static bool MediaQuotaExceeded(string webRoot, Guid owner, long additionalBytes = 0)
+    {
+        var root = Path.Combine(webRoot, "epub_assets", owner.ToString());
+        if (!Directory.Exists(root)) return additionalBytes >= AccountMediaMaxBytes;
+        long bytes = additionalBytes;
+        if (bytes >= AccountMediaMaxBytes) return true;
+        var fileOptions = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        var dirOptions = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(new DirectoryInfo(root));
+        while (pending.Count > 0)
+        {
+            var dir = pending.Pop();
+            try
+            {
+                foreach (var file in dir.EnumerateFiles("*", fileOptions))
+                {
+                    try
+                    {
+                        if ((bytes += file.Length) >= AccountMediaMaxBytes) return true;
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        // File vanished during concurrent book deletion; skip it.
+                    }
+                }
+                foreach (var sub in dir.EnumerateDirectories("*", dirOptions))
+                    pending.Push(sub);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // Directory vanished during concurrent book deletion; skip it.
+            }
+        }
+        return false;
+    }
 }

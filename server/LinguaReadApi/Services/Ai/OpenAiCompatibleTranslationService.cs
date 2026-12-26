@@ -101,7 +101,9 @@ namespace LinguaReadApi.Services.Ai
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during {Provider} translation", connection.Definition.DisplayName);
-                return $"Translation error: {ex.Message}";
+                return connection.AccountScoped
+                    ? "Translation error: The provider could not be reached."
+                    : $"Translation error: {ex.Message}";
             }
         }
 
@@ -150,7 +152,9 @@ namespace LinguaReadApi.Services.Ai
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during {Provider} sentence explanation", connection.Definition.DisplayName);
-                return $"Explanation error: {ex.Message}";
+                return connection.AccountScoped
+                    ? "Explanation error: The provider could not be reached."
+                    : $"Explanation error: {ex.Message}";
             }
         }
 
@@ -386,7 +390,9 @@ namespace LinguaReadApi.Services.Ai
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during {Provider} selection translation", connection.Definition.DisplayName);
-                return $"Translation error: {ex.Message}";
+                return connection.AccountScoped
+                    ? "Translation error: The provider could not be reached."
+                    : $"Translation error: {ex.Message}";
             }
         }
     }

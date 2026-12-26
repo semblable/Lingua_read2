@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using System.Threading.Tasks;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Services;
 using System.Text.Json.Serialization;
 using System;
@@ -19,15 +20,18 @@ namespace LinguaReadApi.Controllers
         private readonly IWordTranslationServiceFactory _translationServiceFactory;
         private readonly ILanguageService _languageService; // Inject LanguageService
         private readonly ILogger<TranslationController> _logger;
+        private readonly AccountThrottles? _throttles;
 
         public TranslationController(
             IWordTranslationServiceFactory translationServiceFactory,
             ILanguageService languageService,
-            ILogger<TranslationController> logger)
+            ILogger<TranslationController> logger,
+            AccountThrottles? throttles = null)
         {
             _translationServiceFactory = translationServiceFactory;
             _languageService = languageService; // Assign injected service
             _logger = logger;
+            _throttles = throttles;
         }
 
         private Guid GetUserId()
@@ -108,7 +112,10 @@ namespace LinguaReadApi.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, $"Translation failed: {ex.Message}");
+                _logger.LogError(ex, "Translation failed");
+                return StatusCode(500, VerifiedAccountSession.Get(HttpContext) != null
+                    ? "Translation failed."
+                    : $"Translation failed: {ex.Message}");
             }
         }
 
@@ -153,7 +160,17 @@ namespace LinguaReadApi.Controllers
 
             try
             {
-                var translationService = await _translationServiceFactory.GetServiceForUserAsync(GetUserId());
+                var userId = GetUserId();
+                if (VerifiedAccountSession.Get(HttpContext) != null && _throttles != null &&
+                    !_throttles.Admit(HttpContext, "translation-batch", userId.ToString("N"), perSource: 60, perTarget: 30))
+                {
+                    return StatusCode(StatusCodes.Status429TooManyRequests, new
+                    {
+                        message = "Too many translation requests. Wait a moment and try again."
+                    });
+                }
+
+                var translationService = await _translationServiceFactory.GetServiceForUserAsync(userId);
                 var translations = await translationService.TranslateBatchAsync(
                     request.Words,
                     request.TargetLanguageCode,

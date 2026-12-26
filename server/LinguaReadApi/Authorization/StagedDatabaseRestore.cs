@@ -220,7 +220,8 @@ internal static class StagedDatabaseRestore
         return sb.ToString();
     }
 
-    private static async Task EnsureNoOtherConnectionsAsync(NpgsqlConnectionStringBuilder liveSettings, CancellationToken ct)
+    internal static async Task EnsureNoOtherConnectionsAsync(NpgsqlConnectionStringBuilder liveSettings, CancellationToken ct,
+        string operation = "host restore")
     {
         await using var check = new NpgsqlConnection(liveSettings.ConnectionString);
         await check.OpenAsync(ct);
@@ -242,7 +243,7 @@ internal static class StagedDatabaseRestore
         cmd.Parameters.AddWithValue("objId", lockObjId);
         var active = Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
         if (active > 0)
-            throw new InvalidOperationException("Stop the running API and other database connections before running host restore.");
+            throw new InvalidOperationException($"Stop the running API and other database connections before running {operation}.");
     }
 
     private static async Task<InstallationObservation> InspectStageAsync(NpgsqlConnectionStringBuilder settings,

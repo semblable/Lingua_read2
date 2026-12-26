@@ -133,6 +133,8 @@ internal static class HostAccounts
             InstallationStartup.ResolveSigningKey(configuration, host, mode)!;
         var runtime = new AccountRuntime();
         runtime.Configure(mode, configuration, observed.Id, key);
+        await StagedDatabaseRestore.EnsureNoOtherConnectionsAsync(
+            new Npgsql.NpgsqlConnectionStringBuilder(db.Database.GetConnectionString()!), ct, "host convert");
         if (observed.Mode == mode)
         {
             if (host.PendingMode != mode ||

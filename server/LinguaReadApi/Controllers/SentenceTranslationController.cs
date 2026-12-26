@@ -83,7 +83,7 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during sentence translation");
-                return StatusCode(500, new { message = $"Translation failed: {ex.Message}" });
+                return StatusCode(500, new { message = Authorization.VerifiedAccountSession.Get(HttpContext) != null ? "Translation failed." : $"Translation failed: {ex.Message}" });
             }
         }
 
@@ -139,7 +139,7 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during full text translation");
-                return StatusCode(500, new { message = $"Translation failed: {ex.Message}" });
+                return StatusCode(500, new { message = Authorization.VerifiedAccountSession.Get(HttpContext) != null ? "Translation failed." : $"Translation failed: {ex.Message}" });
             }
         }
 
@@ -188,7 +188,7 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during sentence explanation");
-                return StatusCode(500, new { message = $"Sentence explanation failed: {ex.Message}" });
+                return StatusCode(500, new { message = Authorization.VerifiedAccountSession.Get(HttpContext) != null ? "Sentence explanation failed." : $"Sentence explanation failed: {ex.Message}" });
             }
         }
 
@@ -244,7 +244,7 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error during selection translation");
-                return StatusCode(500, new { message = $"Selection translation failed: {ex.Message}" });
+                return StatusCode(500, new { message = Authorization.VerifiedAccountSession.Get(HttpContext) != null ? "Selection translation failed." : $"Selection translation failed: {ex.Message}" });
             }
         }
 

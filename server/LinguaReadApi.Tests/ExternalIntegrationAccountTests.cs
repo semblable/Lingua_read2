@@ -167,6 +167,108 @@ public class ExternalIntegrationAccountTests
         if (queues) Assert.Equal(new HardcoverSyncRequest(OtherUserId, book.BookId), request);
     }
 
+    [Fact]
+    public async Task ScheduledNewsImport_EnforcesAccountTextQuota()
+    {
+        await using var harness = await CreateAsync();
+        await using var db = harness.NewContext();
+        var runtime = await SeedOnlineAccountsAsync(db, learnersEnabled: true);
+        var feedId = await harness.AddFeedAsync(userId: OtherUserId);
+        var chunk = new string('a', 10_000_000);
+        for (var i = 0; i < 10; i++)
+        {
+            db.Texts.Add(new Text { UserId = OtherUserId, LanguageId = PortugueseId, Title = $"Big {i}", Content = chunk });
+        }
+        await db.SaveChangesAsync();
+
+        var articleBody = ArticleBody("Blocked Article", paragraphs: 8);
+        var rss = Rss("Quota", new Item("Blocked Article", "https://news.example.com/a1", harness.Time.GetUtcNow(), articleBody));
+        using var client = new HttpClient(new CallbackHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(rss, Encoding.UTF8, "application/rss+xml")
+            })));
+        var importer = CreateImporter(harness, db, runtime, new NewsFetcher(client));
+        var result = await importer.ImportAsync(feedId, default, OtherUserId, scheduled: true);
+
+        Assert.True(result.Success);
+        Assert.Equal(0, result.Imported);
+        Assert.False(await db.Texts.AnyAsync(t => t.Title == "Blocked Article"));
+    }
+
+    [Fact]
+    public async Task WordLinkingBackgroundService_SkipsWorkWhenInstallationIsNotReady()
+    {
+        await using var harness = await CreateAsync();
+        await using var db = harness.NewContext();
+        var runtime = await SeedOnlineAccountsAsync(db, learnersEnabled: true);
+        var installation = await db.AccountInstallations.SingleAsync();
+        installation.Ready = false;
+        db.Texts.Add(new Text
+        {
+            UserId = UserId,
+            LanguageId = PortugueseId,
+            Title = "Pending text",
+            Content = "uma frase simples",
+            WordLinkingStatus = "processing"
+        });
+        await db.SaveChangesAsync();
+
+        var services = new ServiceCollection().BuildServiceProvider();
+        var statsRecompute = new StatsRecomputeService(services, NullLogger<StatsRecomputeService>.Instance, new MigrationSignal());
+        var processed = await WordLinkingBackgroundService.ProcessPendingBatchAsync(
+            db, statsRecompute, NullLogger.Instance, runtime, default);
+
+        Assert.Equal(0, processed);
+        Assert.Equal("processing", (await db.Texts.SingleAsync()).WordLinkingStatus);
+    }
+
+    [Fact]
+    public async Task AccountScopedAiAndHardcoverErrors_RedactInternalExceptionMessages()
+    {
+        await using var harness = await CreateAsync();
+        await using var db = harness.NewContext();
+        var runtime = await SeedOnlineAccountsAsync(db, learnersEnabled: true);
+        var learnerSettings = await db.UserSettings.SingleAsync(s => s.UserId == OtherUserId);
+        learnerSettings.HardcoverApiToken = "synthetic-token";
+        learnerSettings.HardcoverSyncEnabled = true;
+        await db.SaveChangesAsync();
+
+        var failingFactory = new StubClientFactory(new CallbackHandler((_, _) =>
+            throw new HttpRequestException("secret-internal-host.lan:8080 refused")));
+        var hardcover = new HardcoverService(db, failingFactory, new TestWebHostEnvironment(harness.WebRoot),
+            NullLogger<HardcoverService>.Instance, accountRuntime: runtime);
+        var status = await hardcover.GetStatusAsync(OtherUserId);
+        Assert.False(status.Connected);
+        Assert.DoesNotContain("secret-internal-host", status.Message);
+        Assert.Equal("Could not reach Hardcover.", status.Message);
+
+        var chatClient = new LinguaReadApi.Services.Ai.OpenAiCompatibleChatClient(failingFactory,
+            NullLogger<LinguaReadApi.Services.Ai.OpenAiCompatibleChatClient>.Instance);
+        var providerDef = LinguaReadApi.Services.Ai.AiProviderCatalog.Find("deepseek")!;
+        var connection = LinguaReadApi.Services.Ai.AiProviderConnection.TryCreate(
+            providerDef,
+            new UserAiProvider { UserId = OtherUserId, Provider = providerDef.Id, ApiKey = "test-key", Model = providerDef.DefaultModel },
+            learnerSettings,
+            out _,
+            accountScoped: true)!;
+        var storyService = new LinguaReadApi.Services.Ai.OpenAiCompatibleStoryGenerationService(chatClient,
+            NullLogger<LinguaReadApi.Services.Ai.OpenAiCompatibleStoryGenerationService>.Instance);
+        var story = await storyService.GenerateStoryAsync("prompt", 200, connection);
+        Assert.DoesNotContain("secret-internal-host", story);
+        Assert.Equal("Story generation error: The provider could not be reached.", story);
+    }
+
+    private sealed class TestWebHostEnvironment(string webRoot) : Microsoft.AspNetCore.Hosting.IWebHostEnvironment
+    {
+        public string ApplicationName { get; set; } = "Tests";
+        public Microsoft.Extensions.FileProviders.IFileProvider WebRootFileProvider { get; set; } = new Microsoft.Extensions.FileProviders.NullFileProvider();
+        public string WebRootPath { get; set; } = webRoot;
+        public string EnvironmentName { get; set; } = "Testing";
+        public string ContentRootPath { get; set; } = webRoot;
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = new Microsoft.Extensions.FileProviders.NullFileProvider();
+    }
+
     internal static async Task<AccountRuntime> SeedOnlineAccountsAsync(AppDbContext db, bool learnersEnabled)
     {
         var installation = new AccountInstallation

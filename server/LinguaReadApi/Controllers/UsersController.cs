@@ -316,7 +316,9 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error retrieving reading activity data for user {UserId} and period {Period}", userId, period);
-                return StatusCode(500, new { message = "Error retrieving reading activity data", error = ex.Message });
+                return StatusCode(500, Authorization.VerifiedAccountSession.Get(HttpContext) != null
+                    ? new { message = "Error retrieving reading activity data" }
+                    : (object)new { message = "Error retrieving reading activity data", error = ex.Message });
             }
         }
 
@@ -442,7 +444,9 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error retrieving listening activity data for user {UserId} and period {Period}", userId, period);
-                return StatusCode(500, new { message = "Error retrieving listening activity data", error = ex.Message });
+                return StatusCode(500, Authorization.VerifiedAccountSession.Get(HttpContext) != null
+                    ? new { message = "Error retrieving listening activity data" }
+                    : (object)new { message = "Error retrieving listening activity data", error = ex.Message });
             }
         }
 
@@ -553,7 +557,9 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error retrieving known-words activity for user {UserId} and period {Period}", userId, period);
-                return StatusCode(500, new { message = "Error retrieving known-words activity", error = ex.Message });
+                return StatusCode(500, Authorization.VerifiedAccountSession.Get(HttpContext) != null
+                    ? new { message = "Error retrieving known-words activity" }
+                    : (object)new { message = "Error retrieving known-words activity", error = ex.Message });
             }
         }
 
@@ -788,7 +794,9 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error building dashboard for user {UserId}", userId);
-                return StatusCode(500, new { message = "Error building dashboard", error = ex.Message });
+                return StatusCode(500, Authorization.VerifiedAccountSession.Get(HttpContext) != null
+                    ? new { message = "Error building dashboard" }
+                    : (object)new { message = "Error building dashboard", error = ex.Message });
             }
         }
 
@@ -871,7 +879,9 @@ namespace LinguaReadApi.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error resetting statistics for user {UserId}", userId);
-                return StatusCode(500, new { message = "An error occurred while resetting statistics.", error = ex.Message });
+                return StatusCode(500, Authorization.VerifiedAccountSession.Get(HttpContext) != null
+                    ? new { message = "An error occurred while resetting statistics." }
+                    : (object)new { message = "An error occurred while resetting statistics.", error = ex.Message });
             }
         }
 

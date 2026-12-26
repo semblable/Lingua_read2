@@ -313,6 +313,7 @@ public class MultiUserReviewRegressionTests
         var config2 = target2.Configuration("start", AccountMode.Online);
         config2["Auth:PublicOrigin"] = "https://localhost:7443";
 
+        NpgsqlConnection.ClearAllPools();
         await HostAccounts.RunAsync(services2, config2, Directory.GetCurrentDirectory(),
             ["convert", legacyId, LocalMode.OwnerId.ToString("D"), AccountMode.Online, "cp1"]);
 

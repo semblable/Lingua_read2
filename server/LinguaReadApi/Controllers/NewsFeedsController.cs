@@ -81,7 +81,11 @@ namespace LinguaReadApi.Controllers
             }
             catch (NewsFetchException ex)
             {
-                return BadRequest(new { message = ex.Message });
+                var isAccount = Authorization.VerifiedAccountSession.Get(HttpContext) != null;
+                var message = isAccount && ex.InnerException is System.Net.Http.HttpRequestException or NotPublicAddressException
+                    ? "Could not reach that feed address."
+                    : ex.Message;
+                return BadRequest(new { message });
             }
 
             var feedUrl = discovery.FeedUrl.AbsoluteUri;
@@ -208,7 +212,11 @@ namespace LinguaReadApi.Controllers
             }
             catch (NewsFetchException ex)
             {
-                return BadRequest(new { message = ex.Message });
+                var isAccount = Authorization.VerifiedAccountSession.Get(HttpContext) != null;
+                var message = isAccount && ex.InnerException is System.Net.Http.HttpRequestException or NotPublicAddressException
+                    ? "Could not reach that feed address."
+                    : ex.Message;
+                return BadRequest(new { message });
             }
 
             var feed = (await ToDtosAsync(userId, [id])).FirstOrDefault();

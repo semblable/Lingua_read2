@@ -151,7 +151,8 @@ public sealed class HardcoverService : IHardcoverService
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Hardcover status check failed for user {UserId}", userId);
-            return new HardcoverConnectionResult(true, false, settings.HardcoverSyncEnabled, null, null, ex.Message);
+            return new HardcoverConnectionResult(true, false, settings.HardcoverSyncEnabled, null, null,
+                _accountRuntime?.IsNewMode == true ? "Could not reach Hardcover." : ex.Message);
         }
     }
 

@@ -49,6 +49,7 @@ namespace LinguaReadApi.Services
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly ILogger<DiscordReportService> _logger;
         private readonly bool _externalWritesDisabled;
+        private readonly Authorization.AccountRuntime? _accountRuntime;
         private readonly HashSet<string> _allowedRelayHosts;
 
         public DiscordReportService(
@@ -56,12 +57,14 @@ namespace LinguaReadApi.Services
             IHttpClientFactory httpClientFactory,
             ILogger<DiscordReportService> logger,
             IOptions<ExternalWritesOptions>? externalWrites = null,
-            IOptions<DiscordReportOptions>? reportOptions = null)
+            IOptions<DiscordReportOptions>? reportOptions = null,
+            Authorization.AccountRuntime? accountRuntime = null)
         {
             _context = context;
             _httpClientFactory = httpClientFactory;
             _logger = logger;
             _externalWritesDisabled = externalWrites?.Value.Disabled ?? false;
+            _accountRuntime = accountRuntime;
             var relayHosts = (reportOptions?.Value.AllowedReportRelayHosts ?? [])
                 .Select(h => h.Trim())
                 .Select(h =>
@@ -90,11 +93,16 @@ namespace LinguaReadApi.Services
 
             nowUtc = SrsDay.AsUtc(nowUtc);
 
-            var targets = await _context.UserSettings
+            var targetsQuery = _context.UserSettings
                 .Where(us =>
                     us.DiscordWeeklyReportEnabled &&
-                    us.DiscordWebhookUrl != null)
-                .ToListAsync(cancellationToken);
+                    us.DiscordWebhookUrl != null);
+            if (_accountRuntime is { IsNewMode: true } runtime)
+            {
+                var activeOwners = Authorization.AccountWorkEligibility.ActiveOwners(_context, runtime);
+                targetsQuery = targetsQuery.Where(settings => activeOwners.Contains(settings.UserId));
+            }
+            var targets = await targetsQuery.ToListAsync(cancellationToken);
 
             result.TargetCount = targets.Count;
             if (targets.Count == 0)
@@ -222,6 +230,8 @@ namespace LinguaReadApi.Services
             {
                 return DiscordReportSendResult.Failed("Invalid date range.");
             }
+            if (!await CanSendReportAsync(settings, isScheduledWeeklyReport, cancellationToken))
+                return DiscordReportSendResult.SkippedResult("Discord reports are unavailable for this account.");
 
             if (string.IsNullOrWhiteSpace(settings.DiscordWebhookUrl))
             {
@@ -243,10 +253,7 @@ namespace LinguaReadApi.Services
 
             if (dryRun)
             {
-                _logger.LogInformation(
-                    "Discord report dry run for user {UserId}: {PayloadPreview}",
-                    settings.UserId,
-                    jsonPayload.Length > 200 ? jsonPayload[..200] + "..." : jsonPayload);
+                _logger.LogInformation("Discord report dry run for user {UserId}.", settings.UserId);
                 return DiscordReportSendResult.SkippedResult("Dry run enabled.");
             }
 
@@ -254,6 +261,8 @@ namespace LinguaReadApi.Services
             {
                 return DiscordReportSendResult.SkippedResult(ExternalWritesOptions.DisabledMessage);
             }
+            if (!await CanSendReportAsync(settings, isScheduledWeeklyReport, cancellationToken))
+                return DiscordReportSendResult.SkippedResult("Discord reports are unavailable for this account.");
 
             var result = await PostWebhookAsync(
                 normalizedUrl,
@@ -266,6 +275,18 @@ namespace LinguaReadApi.Services
             }
 
             return DiscordReportSendResult.Success();
+        }
+
+        private async Task<bool> CanSendReportAsync(Models.UserSettings settings, bool scheduled, CancellationToken cancellationToken)
+        {
+            if (_accountRuntime is not { IsNewMode: true } runtime) return true;
+            var activeOwners = Authorization.AccountWorkEligibility.ActiveOwners(_context, runtime);
+            var current = await _context.UserSettings.AsNoTracking()
+                .Where(row => row.UserId == settings.UserId && activeOwners.Contains(row.UserId))
+                .Select(row => new { row.DiscordWeeklyReportEnabled, row.DiscordWebhookUrl })
+                .SingleOrDefaultAsync(cancellationToken);
+            return current != null && (!scheduled || current.DiscordWeeklyReportEnabled) &&
+                string.Equals(current.DiscordWebhookUrl, settings.DiscordWebhookUrl, StringComparison.Ordinal);
         }
 
         private async Task<ReportData> GatherReportDataAsync(
@@ -1186,11 +1207,9 @@ namespace LinguaReadApi.Services
                     return DiscordWebhookPostResult.SuccessResult();
                 }
 
-                var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
                 _logger.LogWarning(
-                    "Discord webhook returned {StatusCode}: {ResponseBody}",
-                    response.StatusCode,
-                    responseBody);
+                    "Discord webhook returned {StatusCode}.",
+                    response.StatusCode);
                 var statusMessage = string.IsNullOrWhiteSpace(response.ReasonPhrase)
                     ? string.Create(CultureInfo.InvariantCulture, $"Discord webhook returned {(int)response.StatusCode}.")
                     : string.Create(CultureInfo.InvariantCulture, $"Discord webhook returned {(int)response.StatusCode} {response.ReasonPhrase.Trim()}.");

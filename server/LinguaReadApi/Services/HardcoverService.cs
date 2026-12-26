@@ -108,6 +108,8 @@ public sealed class HardcoverService : IHardcoverService
     private readonly bool _externalWritesDisabled;
     private readonly HardcoverRateLimiter _rateLimiter;
     private readonly HardcoverOperationLock _operationLock;
+    private readonly Authorization.AccountRuntime? _accountRuntime;
+    private sealed record HardcoverCredentials(Guid UserId, string Token, bool RequireSyncEnabled = false);
 
     internal Func<TimeSpan, CancellationToken, Task> DelayAsync { get; set; } = Task.Delay;
     internal Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
@@ -120,7 +122,8 @@ public sealed class HardcoverService : IHardcoverService
         ILogger<HardcoverService> logger,
         IOptions<ExternalWritesOptions>? externalWrites = null,
         HardcoverRateLimiter? rateLimiter = null,
-        HardcoverOperationLock? operationLock = null)
+        HardcoverOperationLock? operationLock = null,
+        Authorization.AccountRuntime? accountRuntime = null)
     {
         _context = context;
         _httpClientFactory = httpClientFactory;
@@ -129,6 +132,7 @@ public sealed class HardcoverService : IHardcoverService
         _externalWritesDisabled = externalWrites?.Value.Disabled ?? false;
         _rateLimiter = rateLimiter ?? new HardcoverRateLimiter();
         _operationLock = operationLock ?? new HardcoverOperationLock();
+        _accountRuntime = accountRuntime;
     }
 
     public async Task<HardcoverConnectionResult> GetStatusAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -141,7 +145,7 @@ public sealed class HardcoverService : IHardcoverService
 
         try
         {
-            var user = await GetMeAsync(userId, settings.HardcoverApiToken, cancellationToken);
+            var user = await GetMeAsync(new HardcoverCredentials(userId, settings.HardcoverApiToken), cancellationToken);
             return new HardcoverConnectionResult(true, true, settings.HardcoverSyncEnabled, user.Id, user.Username, "Connection successful.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -165,8 +169,7 @@ public sealed class HardcoverService : IHardcoverService
         var book = await GetOwnedBookAsync(userId, bookId, includeTexts: false, cancellationToken);
 
         var (result, _) = await MatchBookInternalAsync(
-            userId,
-            settings.HardcoverApiToken!,
+            new HardcoverCredentials(userId, settings.HardcoverApiToken!),
             book,
             hardcoverBookId,
             hardcoverEditionId,
@@ -207,12 +210,12 @@ public sealed class HardcoverService : IHardcoverService
         var settings = await RequireSettingsWithTokenAsync(userId, cancellationToken);
         var book = await GetOwnedBookAsync(userId, bookId, includeTexts: false, cancellationToken);
 
+        var credentials = new HardcoverCredentials(userId, settings.HardcoverApiToken!);
         HardcoverBookCandidate? candidate = null;
         if (book.HardcoverBookId.HasValue)
         {
             candidate = (await FindBooksByIdsAsync(
-                    userId,
-                    settings.HardcoverApiToken!,
+                    credentials,
                     new[] { book.HardcoverBookId.Value },
                     book.Language,
                     book.HardcoverEditionId,
@@ -223,8 +226,7 @@ public sealed class HardcoverService : IHardcoverService
         if (candidate == null)
         {
             var (match, _) = await MatchBookInternalAsync(
-                userId,
-                settings.HardcoverApiToken!,
+                credentials,
                 book,
                 hardcoverBookId: null,
                 hardcoverEditionId: null,
@@ -239,7 +241,7 @@ public sealed class HardcoverService : IHardcoverService
             candidate = match.AppliedCandidate;
         }
 
-        var changed = await ApplyMissingMetadataAsync(userId, book, candidate, cancellationToken);
+        var changed = await ApplyMissingMetadataAsync(credentials, book, candidate, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
 
         return new HardcoverMetadataImportResult(
@@ -263,6 +265,9 @@ public sealed class HardcoverService : IHardcoverService
 
         using var _ = await _operationLock.AcquireAsync(userId, cancellationToken);
 
+        if (!await Authorization.AccountWorkEligibility.IsActiveAsync(_context, _accountRuntime, userId, cancellationToken))
+            return HardcoverProgressSyncResult.SkippedResult(bookId, "Hardcover sync is unavailable for this account.");
+
         UserSettings settings;
         if (requireSyncEnabled)
         {
@@ -284,6 +289,7 @@ public sealed class HardcoverService : IHardcoverService
             settings = await RequireSettingsWithTokenAsync(userId, cancellationToken);
         }
 
+        var credentials = new HardcoverCredentials(userId, settings.HardcoverApiToken!, requireSyncEnabled);
         var book = await GetOwnedBookAsync(userId, bookId, includeTexts: true, cancellationToken);
         if (book.IsRereading && !book.HasPendingHardcoverSync)
         {
@@ -297,8 +303,7 @@ public sealed class HardcoverService : IHardcoverService
             }
 
             var (match, _) = await MatchBookInternalAsync(
-                userId,
-                settings.HardcoverApiToken!,
+                credentials,
                 book,
                 hardcoverBookId: null,
                 hardcoverEditionId: null,
@@ -317,7 +322,7 @@ public sealed class HardcoverService : IHardcoverService
         }
 
         var (result, _) = await SyncProgressCoreAsync(
-            userId,
+            credentials,
             settings,
             book,
             rating,
@@ -347,7 +352,7 @@ public sealed class HardcoverService : IHardcoverService
             return new HardcoverSyncAllResult(Array.Empty<HardcoverProgressSyncResult>(), "Hardcover sync is disabled.");
         }
 
-        var token = settings.HardcoverApiToken!;
+        var credentials = new HardcoverCredentials(userId, settings.HardcoverApiToken!, RequireSyncEnabled: true);
         var books = await _context.Books
             .Where(book => book.UserId == userId)
             .Include(book => book.Texts)
@@ -379,7 +384,7 @@ public sealed class HardcoverService : IHardcoverService
             try
             {
                 var ids = chunk.Select(b => b.HardcoverBookId!.Value).Distinct().ToList();
-                var fetched = await FetchRawBooksByIdsAsync(userId, token, ids, cancellationToken);
+                var fetched = await FetchRawBooksByIdsAsync(credentials, ids, cancellationToken);
                 var rawById = fetched.ToDictionary(b => b.Id);
 
                 foreach (var book in chunk)
@@ -387,7 +392,7 @@ public sealed class HardcoverService : IHardcoverService
                     if (rawById.TryGetValue(book.HardcoverBookId!.Value, out var raw))
                     {
                         var candidate = BuildCandidate(raw, book.Language, book.HardcoverEditionId);
-                        await ApplyMissingMetadataAsync(userId, book, candidate, cancellationToken);
+                        await ApplyMissingMetadataAsync(credentials, book, candidate, cancellationToken);
                     }
                 }
             }
@@ -408,8 +413,7 @@ public sealed class HardcoverService : IHardcoverService
             try
             {
                 var (match, _) = await MatchBookInternalAsync(
-                    userId,
-                    token,
+                    credentials,
                     book,
                     hardcoverBookId: null,
                     hardcoverEditionId: null,
@@ -420,7 +424,7 @@ public sealed class HardcoverService : IHardcoverService
                 if (match.Applied && match.AppliedCandidate != null)
                 {
                     claimedHardcoverBookIds.Add(book.HardcoverBookId!.Value);
-                    await ApplyMissingMetadataAsync(userId, book, match.AppliedCandidate, cancellationToken);
+                    await ApplyMissingMetadataAsync(credentials, book, match.AppliedCandidate, cancellationToken);
                 }
                 else
                 {
@@ -455,7 +459,7 @@ public sealed class HardcoverService : IHardcoverService
         {
             try
             {
-                libraryByBookId = await FetchMyLibraryAsync(userId, token, bookIdsToFetch, cancellationToken);
+                libraryByBookId = await FetchMyLibraryAsync(credentials, bookIdsToFetch, cancellationToken);
             }
             catch (HardcoverApiException ex) when (IsFatalBatchError(ex))
             {
@@ -496,7 +500,7 @@ public sealed class HardcoverService : IHardcoverService
             {
                 libraryByBookId.TryGetValue(book.HardcoverBookId.Value, out var remoteUserBook);
                 var (syncResult, updatedRemote) = await SyncProgressCoreAsync(
-                    userId,
+                    credentials,
                     settings,
                     book,
                     rating: null,
@@ -564,8 +568,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<(HardcoverMatchResult Result, IReadOnlySet<int> IsbnMatchedBookIds)> MatchBookInternalAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         Book book,
         int? hardcoverBookId,
         int? hardcoverEditionId,
@@ -579,14 +582,13 @@ public sealed class HardcoverService : IHardcoverService
 
         if (hardcoverBookId.HasValue)
         {
-            if (await IsHardcoverBookAlreadyLinkedAsync(userId, book.BookId, hardcoverBookId.Value, claimedHardcoverBookIds, cancellationToken))
+            if (await IsHardcoverBookAlreadyLinkedAsync(credentials.UserId, book.BookId, hardcoverBookId.Value, claimedHardcoverBookIds, cancellationToken))
             {
                 throw new HardcoverConflictException(DuplicateHardcoverBookMessage);
             }
 
             candidates = await FindBooksByIdsAsync(
-                userId,
-                token,
+                credentials,
                 new[] { hardcoverBookId.Value },
                 book.Language,
                 hardcoverEditionId,
@@ -595,8 +597,7 @@ public sealed class HardcoverService : IHardcoverService
         else if (isManualSearch)
         {
             (candidates, isbnMatchedBookIds) = await FindCandidatesByManualQueryAsync(
-                userId,
-                token,
+                credentials,
                 book,
                 searchQuery!.Trim(),
                 hardcoverEditionId,
@@ -605,12 +606,12 @@ public sealed class HardcoverService : IHardcoverService
         else
         {
             (candidates, isbnMatchedBookIds) = await FindCandidatesForBookAsync(
-                userId,
-                token,
+                credentials,
                 book,
                 cancellationToken);
         }
 
+        await EnsureCurrentCredentialsAsync(credentials, cancellationToken);
         var scored = candidates
             .Select(candidate =>
             {
@@ -641,7 +642,7 @@ public sealed class HardcoverService : IHardcoverService
 
         if (hardcoverBookId.HasValue)
         {
-            if (await IsHardcoverBookAlreadyLinkedAsync(userId, book.BookId, best.BookId, claimedHardcoverBookIds, cancellationToken))
+            if (await IsHardcoverBookAlreadyLinkedAsync(credentials.UserId, book.BookId, best.BookId, claimedHardcoverBookIds, cancellationToken))
             {
                 throw new HardcoverConflictException(DuplicateHardcoverBookMessage);
             }
@@ -676,7 +677,7 @@ public sealed class HardcoverService : IHardcoverService
             }
         }
 
-        if (await IsHardcoverBookAlreadyLinkedAsync(userId, book.BookId, best.BookId, claimedHardcoverBookIds, cancellationToken))
+        if (await IsHardcoverBookAlreadyLinkedAsync(credentials.UserId, book.BookId, best.BookId, claimedHardcoverBookIds, cancellationToken))
         {
             return (new HardcoverMatchResult(false, null, scored, DuplicateHardcoverBookMessage), isbnMatchedBookIds);
         }
@@ -722,7 +723,7 @@ public sealed class HardcoverService : IHardcoverService
             (book.HardcoverPendingFinishAfterReadId is >= 0 && remote.CompletedPendingRead));
 
     private async Task<(HardcoverProgressSyncResult Result, HardcoverUserBook? UpdatedRemote)> SyncProgressCoreAsync(
-        Guid userId,
+        HardcoverCredentials credentials,
         UserSettings settings,
         Book book,
         decimal? rating,
@@ -733,7 +734,6 @@ public sealed class HardcoverService : IHardcoverService
         bool updateSettingsLastSyncAt,
         CancellationToken cancellationToken)
     {
-        var token = settings.HardcoverApiToken!;
         var pendingRatingId = book.HardcoverPendingRatingId;
         if (pendingRatingId is { } obsoleteRating && book.HardcoverPendingRatingBookId is { } ratedBookId && ratedBookId != book.HardcoverBookId)
         {
@@ -763,13 +763,14 @@ public sealed class HardcoverService : IHardcoverService
 
         var remote = usePrefetchedRemote
             ? prefetchedRemote
-            : await FindUserBookAsync(userId, token, book, cancellationToken);
+            : await FindUserBookAsync(credentials, book, cancellationToken);
         if (usePrefetchedRemote && remote is { StatusId: ReadStatus, ActiveReadId: null } && !HasFinishedRead(book, remote) &&
             book.HardcoverPendingFinishAfterReadId is >= 0 and var earlierReadId && book.HardcoverUserBookReadId <= earlierReadId)
         {
             // The active read at the start of the finish can have an older ID than the history.
-            remote = await FindUserBookAsync(userId, token, book, cancellationToken);
+            remote = await FindUserBookAsync(credentials, book, cancellationToken);
         }
+        await EnsureCurrentCredentialsAsync(credentials, cancellationToken);
         var estimatedProgressPages = EstimateProgressPages(book, completion, isFinished, remote?.ActiveReadEditionId ?? remote?.EditionId);
 
         // If the book was not found in the user's Hardcover library (prefetched or queried),
@@ -856,7 +857,7 @@ public sealed class HardcoverService : IHardcoverService
             await _context.SaveChangesAsync(cancellationToken);
         }
 
-        var ensured = await EnsureUserBookAsync(userId, token, book, remote, effectiveStatusId, rating, cancellationToken);
+        var ensured = await EnsureUserBookAsync(credentials, book, remote, effectiveStatusId, rating, cancellationToken);
         if (ensured.Skipped)
         {
             book.HardcoverUserBookId = ensured.UserBook.UserBookId;
@@ -884,8 +885,7 @@ public sealed class HardcoverService : IHardcoverService
         if ((completion > 0 || isFinished) && !skipReadUpsert)
         {
             (userBookId, userBookReadId, estimatedProgressPages) = await UpsertUserBookReadAsync(
-                userId,
-                token,
+                credentials,
                 book,
                 userBook,
                 completion,
@@ -984,7 +984,30 @@ public sealed class HardcoverService : IHardcoverService
 
     private async Task<UserSettings?> GetSettingsAsync(Guid userId, CancellationToken cancellationToken)
     {
-        return await _context.UserSettings.FirstOrDefaultAsync(settings => settings.UserId == userId, cancellationToken);
+        return await SettingsForActiveOwner(userId).SingleOrDefaultAsync(cancellationToken);
+    }
+
+    private IQueryable<UserSettings> SettingsForActiveOwner(Guid userId)
+    {
+        var query = _context.UserSettings.Where(settings => settings.UserId == userId);
+        if (_accountRuntime is { IsNewMode: true } runtime)
+        {
+            var activeOwners = Authorization.AccountWorkEligibility.ActiveOwners(_context, runtime);
+            query = query.Where(settings => activeOwners.Contains(settings.UserId));
+        }
+        return query;
+    }
+
+    private async Task EnsureCurrentCredentialsAsync(HardcoverCredentials credentials, CancellationToken cancellationToken)
+    {
+        if (_accountRuntime?.IsNewMode != true) return;
+        var current = await SettingsForActiveOwner(credentials.UserId).AsNoTracking()
+            .Select(settings => new { settings.HardcoverApiToken, settings.HardcoverSyncEnabled })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(current?.HardcoverApiToken) || NormalizeToken(current.HardcoverApiToken) != NormalizeToken(credentials.Token))
+            throw new HardcoverConfigurationException("Hardcover credentials have changed or the account is unavailable.");
+        if (credentials.RequireSyncEnabled && !current.HardcoverSyncEnabled)
+            throw new HardcoverConfigurationException("Hardcover sync is disabled.");
     }
 
     private async Task<UserSettings> RequireSettingsWithTokenAsync(Guid userId, CancellationToken cancellationToken)
@@ -1012,7 +1035,7 @@ public sealed class HardcoverService : IHardcoverService
             ?? throw new HardcoverBookNotFoundException("Book not found.");
     }
 
-    private async Task<HardcoverUser> GetMeAsync(Guid userId, string token, CancellationToken cancellationToken)
+    private async Task<HardcoverUser> GetMeAsync(HardcoverCredentials credentials, CancellationToken cancellationToken)
     {
         const string query = """
             query {
@@ -1023,14 +1046,13 @@ public sealed class HardcoverService : IHardcoverService
               }
             }
             """;
-        var data = await ExecuteGraphQlAsync(userId, token, query, null, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, null, cancellationToken);
         var me = GetMeElement(data);
         return new HardcoverUser(me.GetProperty("id").GetInt32(), GetString(me, "username"));
     }
 
     private async Task<(IReadOnlyList<HardcoverBookCandidate> Candidates, HashSet<int> IsbnMatchedBookIds)> FindCandidatesByManualQueryAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         Book book,
         string queryText,
         int? preferredEditionId,
@@ -1041,7 +1063,7 @@ public sealed class HardcoverService : IHardcoverService
         var idUrlMatch = HardcoverIdUrlRegex.Match(queryText);
         if (idUrlMatch.Success && int.TryParse(idUrlMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var urlBookId))
         {
-            var byUrlId = await FindBooksByIdsAsync(userId, token, new[] { urlBookId }, book.Language, preferredEditionId, cancellationToken);
+            var byUrlId = await FindBooksByIdsAsync(credentials, new[] { urlBookId }, book.Language, preferredEditionId, cancellationToken);
             return (byUrlId, isbnMatchedBookIds);
         }
 
@@ -1049,7 +1071,7 @@ public sealed class HardcoverService : IHardcoverService
             int.TryParse(queryText[1..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var hashBookId) &&
             hashBookId > 0)
         {
-            var byHashId = await FindBooksByIdsAsync(userId, token, new[] { hashBookId }, book.Language, preferredEditionId, cancellationToken);
+            var byHashId = await FindBooksByIdsAsync(credentials, new[] { hashBookId }, book.Language, preferredEditionId, cancellationToken);
             return (byHashId, isbnMatchedBookIds);
         }
 
@@ -1057,13 +1079,13 @@ public sealed class HardcoverService : IHardcoverService
         if (slugMatch.Success)
         {
             var slug = Uri.UnescapeDataString(slugMatch.Groups[1].Value).Trim().ToLowerInvariant();
-            var bySlug = await FindBooksBySlugAsync(userId, token, slug, book.Language, preferredEditionId, cancellationToken);
+            var bySlug = await FindBooksBySlugAsync(credentials, slug, book.Language, preferredEditionId, cancellationToken);
             return (bySlug, isbnMatchedBookIds);
         }
 
         if (TryNormalizeIsbn13(queryText, out var isbn13))
         {
-            var (byIsbn, matchedIds) = await FindBooksByIsbn13Async(userId, token, isbn13, book.Language, cancellationToken);
+            var (byIsbn, matchedIds) = await FindBooksByIsbn13Async(credentials, isbn13, book.Language, cancellationToken);
             foreach (var id in matchedIds)
             {
                 isbnMatchedBookIds.Add(id);
@@ -1074,7 +1096,7 @@ public sealed class HardcoverService : IHardcoverService
             }
         }
 
-        var ids = await SearchBookIdsAsync(userId, token, queryText, cancellationToken);
+        var ids = await SearchBookIdsAsync(credentials, queryText, cancellationToken);
         var combinedIds = new List<int>(ids);
         if (int.TryParse(queryText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numericId) &&
             numericId > 0 &&
@@ -1085,7 +1107,7 @@ public sealed class HardcoverService : IHardcoverService
         }
 
         var candidates = combinedIds.Count > 0
-            ? await FindBooksByIdsAsync(userId, token, combinedIds, book.Language, preferredEditionId, cancellationToken)
+            ? await FindBooksByIdsAsync(credentials, combinedIds, book.Language, preferredEditionId, cancellationToken)
             : Array.Empty<HardcoverBookCandidate>();
 
         if (candidates.Count > 0)
@@ -1093,13 +1115,12 @@ public sealed class HardcoverService : IHardcoverService
             return (candidates, isbnMatchedBookIds);
         }
 
-        var exact = await FindBooksByExactTitleAsync(userId, token, queryText, book.Language, preferredEditionId, cancellationToken);
+        var exact = await FindBooksByExactTitleAsync(credentials, queryText, book.Language, preferredEditionId, cancellationToken);
         return (exact, isbnMatchedBookIds);
     }
 
     private async Task<(IReadOnlyList<HardcoverBookCandidate> Candidates, HashSet<int> IsbnMatchedBookIds)> FindCandidatesForBookAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         Book book,
         CancellationToken cancellationToken)
     {
@@ -1107,7 +1128,7 @@ public sealed class HardcoverService : IHardcoverService
 
         if (TryNormalizeIsbn13(book.Isbn13, out var isbn13))
         {
-            var (byIsbn, matchedIds) = await FindBooksByIsbn13Async(userId, token, isbn13, book.Language, cancellationToken);
+            var (byIsbn, matchedIds) = await FindBooksByIsbn13Async(credentials, isbn13, book.Language, cancellationToken);
             if (byIsbn.Count > 0)
             {
                 foreach (var id in matchedIds)
@@ -1121,16 +1142,16 @@ public sealed class HardcoverService : IHardcoverService
         IReadOnlyList<int> ids = Array.Empty<int>();
         if (!string.IsNullOrWhiteSpace(book.Author))
         {
-            ids = await SearchBookIdsAsync(userId, token, $"{book.Title} {book.Author}", cancellationToken);
+            ids = await SearchBookIdsAsync(credentials, $"{book.Title} {book.Author}", cancellationToken);
         }
 
         if (ids.Count == 0)
         {
-            ids = await SearchBookIdsAsync(userId, token, book.Title, cancellationToken);
+            ids = await SearchBookIdsAsync(credentials, book.Title, cancellationToken);
         }
 
         var candidates = ids.Count > 0
-            ? await FindBooksByIdsAsync(userId, token, ids, book.Language, preferredEditionId: null, cancellationToken)
+            ? await FindBooksByIdsAsync(credentials, ids, book.Language, preferredEditionId: null, cancellationToken)
             : Array.Empty<HardcoverBookCandidate>();
 
         if (candidates.Count > 0)
@@ -1138,13 +1159,12 @@ public sealed class HardcoverService : IHardcoverService
             return (candidates, isbnMatchedBookIds);
         }
 
-        var exact = await FindBooksByExactTitleAsync(userId, token, book.Title, book.Language, preferredEditionId: null, cancellationToken);
+        var exact = await FindBooksByExactTitleAsync(credentials, book.Title, book.Language, preferredEditionId: null, cancellationToken);
         return (exact, isbnMatchedBookIds);
     }
 
     private async Task<(IReadOnlyList<HardcoverBookCandidate> Candidates, HashSet<int> MatchedBookIds)> FindBooksByIsbn13Async(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         string isbn13,
         Language? bookLanguage,
         CancellationToken cancellationToken)
@@ -1158,7 +1178,7 @@ public sealed class HardcoverService : IHardcoverService
             }
             """;
 
-        var data = await ExecuteGraphQlAsync(userId, token, query, new { isbn13 }, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, new { isbn13 }, cancellationToken);
         if (!data.TryGetProperty("editions", out var editions) || editions.ValueKind != JsonValueKind.Array)
         {
             return (Array.Empty<HardcoverBookCandidate>(), new HashSet<int>());
@@ -1187,7 +1207,7 @@ public sealed class HardcoverService : IHardcoverService
             return (Array.Empty<HardcoverBookCandidate>(), new HashSet<int>());
         }
 
-        var rawBooks = await FetchRawBooksByIdsAsync(userId, token, bookIds, cancellationToken);
+        var rawBooks = await FetchRawBooksByIdsAsync(credentials, bookIds, cancellationToken);
         var rawById = rawBooks.ToDictionary(b => b.Id);
         var results = new List<HardcoverBookCandidate>();
         foreach (var bId in bookIds)
@@ -1208,7 +1228,7 @@ public sealed class HardcoverService : IHardcoverService
         return (results, bookIds.ToHashSet());
     }
 
-    private async Task<IReadOnlyList<int>> SearchBookIdsAsync(Guid userId, string token, string title, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<int>> SearchBookIdsAsync(HardcoverCredentials credentials, string title, CancellationToken cancellationToken)
     {
         const string query = """
             query SearchBooks($query: String!) {
@@ -1218,7 +1238,7 @@ public sealed class HardcoverService : IHardcoverService
             }
             """;
 
-        var data = await ExecuteGraphQlAsync(userId, token, query, new { query = title }, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, new { query = title }, cancellationToken);
         if (!data.TryGetProperty("search", out var search) ||
             search.ValueKind != JsonValueKind.Object ||
             !search.TryGetProperty("ids", out var ids) ||
@@ -1288,8 +1308,7 @@ public sealed class HardcoverService : IHardcoverService
         """;
 
     private async Task<IReadOnlyList<HardcoverBookCandidate>> FindBooksByIdsAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         IEnumerable<int> ids,
         Language? bookLanguage,
         int? preferredEditionId,
@@ -1301,13 +1320,13 @@ public sealed class HardcoverService : IHardcoverService
             return Array.Empty<HardcoverBookCandidate>();
         }
 
-        var rawBooks = await FetchRawBooksByIdsAsync(userId, token, distinctIds, cancellationToken);
+        var rawBooks = await FetchRawBooksByIdsAsync(credentials, distinctIds, cancellationToken);
         var rawById = rawBooks.ToDictionary(b => b.Id);
 
         if (preferredEditionId.HasValue && distinctIds.Count == 1 && rawById.TryGetValue(distinctIds[0], out var singleRaw) &&
             !singleRaw.Editions.Any(e => e.EditionId == preferredEditionId.Value))
         {
-            var fetchedEdition = await FetchRawEditionByIdAsync(userId, token, preferredEditionId.Value, singleRaw.Id, cancellationToken);
+            var fetchedEdition = await FetchRawEditionByIdAsync(credentials, preferredEditionId.Value, singleRaw.Id, cancellationToken);
             if (fetchedEdition != null)
             {
                 rawById[singleRaw.Id] = MergeEditionIntoBook(singleRaw, fetchedEdition);
@@ -1328,8 +1347,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<RawHardcoverEdition?> FetchRawEditionByIdAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         int editionId,
         int expectedBookId,
         CancellationToken cancellationToken)
@@ -1343,7 +1361,7 @@ public sealed class HardcoverService : IHardcoverService
             }
             """;
 
-        var data = await ExecuteGraphQlAsync(userId, token, query, new { id = editionId }, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, new { id = editionId }, cancellationToken);
         if (!data.TryGetProperty("editions", out var editions) || editions.ValueKind != JsonValueKind.Array)
         {
             return null;
@@ -1373,8 +1391,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<IReadOnlyList<RawHardcoverBook>> FetchRawBooksByIdsAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         IReadOnlyCollection<int> ids,
         CancellationToken cancellationToken)
     {
@@ -1391,13 +1408,12 @@ public sealed class HardcoverService : IHardcoverService
             }
             """;
 
-        var data = await ExecuteGraphQlAsync(userId, token, query, new { ids, limit = ids.Count }, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, new { ids, limit = ids.Count }, cancellationToken);
         return ParseRawBooks(data);
     }
 
     private async Task<IReadOnlyList<HardcoverBookCandidate>> FindBooksByExactTitleAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         string title,
         Language? bookLanguage,
         int? preferredEditionId,
@@ -1411,15 +1427,14 @@ public sealed class HardcoverService : IHardcoverService
             }
             """;
 
-        var data = await ExecuteGraphQlAsync(userId, token, query, new { title }, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, new { title }, cancellationToken);
         return ParseRawBooks(data)
             .Select(raw => BuildCandidate(raw, bookLanguage, preferredEditionId))
             .ToList();
     }
 
     private async Task<IReadOnlyList<HardcoverBookCandidate>> FindBooksBySlugAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         string slug,
         Language? bookLanguage,
         int? preferredEditionId,
@@ -1433,7 +1448,7 @@ public sealed class HardcoverService : IHardcoverService
             }
             """;
 
-        var data = await ExecuteGraphQlAsync(userId, token, query, new { slug }, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, new { slug }, cancellationToken);
         return ParseRawBooks(data)
             .Select(raw => BuildCandidate(raw, bookLanguage, preferredEditionId))
             .ToList();
@@ -1862,11 +1877,12 @@ public sealed class HardcoverService : IHardcoverService
         IsMissingDownloadedCover(book.CoverImagePath);
 
     private async Task<List<string>> ApplyMissingMetadataAsync(
-        Guid userId,
+        HardcoverCredentials credentials,
         Book book,
         HardcoverBookCandidate candidate,
         CancellationToken cancellationToken)
     {
+        await EnsureCurrentCredentialsAsync(credentials, cancellationToken);
         var changed = new List<string>();
 
         if (IsEmptyOrUploadPlaceholder(book.Description) && !string.IsNullOrWhiteSpace(candidate.Description))
@@ -1902,7 +1918,7 @@ public sealed class HardcoverService : IHardcoverService
         if ((string.IsNullOrWhiteSpace(book.CoverImagePath) || IsMissingDownloadedCover(book.CoverImagePath)) &&
             !string.IsNullOrWhiteSpace(candidate.ImageUrl))
         {
-            var coverPath = await DownloadCoverAsync(candidate.ImageUrl!, userId, book.BookId, cancellationToken);
+            var coverPath = await DownloadCoverAsync(candidate.ImageUrl!, credentials, book.BookId, cancellationToken);
             if (!string.IsNullOrWhiteSpace(coverPath))
             {
                 book.CoverImagePath = coverPath;
@@ -1994,8 +2010,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<EnsureUserBookResult> EnsureUserBookAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         Book book,
         HardcoverUserBook? remote,
         int statusId,
@@ -2010,8 +2025,7 @@ public sealed class HardcoverService : IHardcoverService
                 var allowEditionSet = remote != null && !remote.EditionId.HasValue && book.HardcoverEditionId.HasValue;
                 var lastReadDate = statusId == ReadStatus && remote?.StatusId != ReadStatus ? ResolveFinishedAtDate(book) : null;
                 var updated = await UpdateUserBookAsync(
-                    userId,
-                    token,
+                    credentials,
                     targetUserBookId.Value,
                     statusId,
                     allowEditionSet ? book.HardcoverEditionId : null,
@@ -2036,7 +2050,7 @@ public sealed class HardcoverService : IHardcoverService
                 _logger.LogWarning(ex, "Cached HardcoverUserBookId {UserBookId} failed for book {BookId}; re-fetching.", targetUserBookId.Value, book.BookId);
                 book.HardcoverUserBookId = null;
 
-                var refetched = await FindUserBookAsync(userId, token, book, cancellationToken);
+                var refetched = await FindUserBookAsync(credentials, book, cancellationToken);
                 if (refetched != null)
                 {
                     var (shouldSkip, effectiveStatusId, alreadyFinished, skipMessage) =
@@ -2056,8 +2070,7 @@ public sealed class HardcoverService : IHardcoverService
                     var lastReadDate = effectiveStatusId == ReadStatus && refetched.StatusId != ReadStatus
                         ? ResolveFinishedAtDate(book) : null;
                     var updated = await UpdateUserBookAsync(
-                        userId,
-                        token,
+                        credentials,
                         refetched.UserBookId,
                         effectiveStatusId,
                         allowEditionSet ? book.HardcoverEditionId : null,
@@ -2108,7 +2121,7 @@ public sealed class HardcoverService : IHardcoverService
             LastReadDate = statusId == ReadStatus ? ResolveFinishedAtDate(book) : null
         };
 
-        var data = await ExecuteMutationAsync(userId, token, mutation, new { @object = insertPayload }, cancellationToken);
+        var data = await ExecuteMutationAsync(credentials, mutation, new { @object = insertPayload }, cancellationToken);
         var result = data.GetProperty("insert_user_book");
         ThrowIfMutationError(result);
         var userBookId = result.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number
@@ -2127,8 +2140,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<Dictionary<int, HardcoverUserBook>> FetchMyLibraryAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         IReadOnlyCollection<int> bookIds,
         CancellationToken cancellationToken)
     {
@@ -2161,7 +2173,7 @@ public sealed class HardcoverService : IHardcoverService
 
         foreach (var chunk in distinctIds.Chunk(LibraryBatchSize))
         {
-            var data = await ExecuteGraphQlAsync(userId, token, query, new { bookIds = chunk }, cancellationToken);
+            var data = await ExecuteGraphQlAsync(credentials, query, new { bookIds = chunk }, cancellationToken);
             var me = GetMeElement(data);
             if (!me.TryGetProperty("user_books", out var userBooks) || userBooks.ValueKind != JsonValueKind.Array)
             {
@@ -2188,8 +2200,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<HardcoverUserBook?> FindUserBookAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         Book book,
         CancellationToken cancellationToken)
     {
@@ -2215,7 +2226,7 @@ public sealed class HardcoverService : IHardcoverService
             """;
 
         var pendingReadId = book.HardcoverPendingFinishAfterReadId is >= 0 ? book.HardcoverUserBookReadId.GetValueOrDefault() : 0;
-        var data = await ExecuteGraphQlAsync(userId, token, query, new { bookId = book.HardcoverBookId!.Value, pendingReadId }, cancellationToken);
+        var data = await ExecuteGraphQlAsync(credentials, query, new { bookId = book.HardcoverBookId!.Value, pendingReadId }, cancellationToken);
         var me = GetMeElement(data);
         if (!me.TryGetProperty("user_books", out var userBooks) || userBooks.ValueKind != JsonValueKind.Array)
         {
@@ -2305,8 +2316,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<HardcoverUserBook> UpdateUserBookAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         int userBookId,
         int statusId,
         int? editionIdToSet,
@@ -2342,7 +2352,7 @@ public sealed class HardcoverService : IHardcoverService
             LastReadDate = lastReadDate
         };
 
-        var data = await ExecuteMutationAsync(userId, token, mutation, new { id = userBookId, @object = updatePayload }, cancellationToken);
+        var data = await ExecuteMutationAsync(credentials, mutation, new { id = userBookId, @object = updatePayload }, cancellationToken);
         var result = data.GetProperty("update_user_book");
         ThrowIfMutationError(result);
 
@@ -2361,8 +2371,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<(int UserBookId, int? ReadId, int? ProgressPages)> UpsertUserBookReadAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         Book book,
         HardcoverUserBook userBook,
         double completion,
@@ -2380,8 +2389,7 @@ public sealed class HardcoverService : IHardcoverService
             try
             {
                 var updatedId = await ExecuteUpdateUserBookReadAsync(
-                    userId,
-                    token,
+                    credentials,
                     existingReadId.Value,
                     !userBook.ActiveReadEditionId.HasValue ? editionId : null,
                     progressPages,
@@ -2393,7 +2401,7 @@ public sealed class HardcoverService : IHardcoverService
             {
                 _logger.LogWarning(ex, "Cached HardcoverUserBookReadId {ReadId} failed for book {BookId}; re-fetching.", existingReadId.Value, book.BookId);
 
-                var refetched = await FindUserBookAsync(userId, token, book, cancellationToken);
+                var refetched = await FindUserBookAsync(credentials, book, cancellationToken);
                 if (refetched != null)
                 {
                     userBook = refetched;
@@ -2402,8 +2410,7 @@ public sealed class HardcoverService : IHardcoverService
                     if (userBook.ActiveReadId is { } activeReadId)
                     {
                         var updatedId = await ExecuteUpdateUserBookReadAsync(
-                            userId,
-                            token,
+                            credentials,
                             activeReadId,
                             !userBook.ActiveReadEditionId.HasValue ? editionId : null,
                             progressPages,
@@ -2439,7 +2446,7 @@ public sealed class HardcoverService : IHardcoverService
         };
 
         var userBookId = userBook.UserBookId;
-        var insertData = await ExecuteMutationAsync(userId, token, insertMutation, new { userBookId, userBookRead = insertPayload }, cancellationToken);
+        var insertData = await ExecuteMutationAsync(credentials, insertMutation, new { userBookId, userBookRead = insertPayload }, cancellationToken);
         var insertResult = insertData.GetProperty("insert_user_book_read");
         ThrowIfMutationError(insertResult);
         var readId = insertResult.TryGetProperty("id", out var insertedId) && insertedId.ValueKind == JsonValueKind.Number
@@ -2449,8 +2456,7 @@ public sealed class HardcoverService : IHardcoverService
     }
 
     private async Task<int> ExecuteUpdateUserBookReadAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         int readId,
         int? editionIdToSet,
         int? progressPages,
@@ -2476,7 +2482,7 @@ public sealed class HardcoverService : IHardcoverService
             FinishedAt = finishedAt
         };
 
-        var data = await ExecuteMutationAsync(userId, token, updateMutation, new { id = readId, @object = updatePayload }, cancellationToken);
+        var data = await ExecuteMutationAsync(credentials, updateMutation, new { id = readId, @object = updatePayload }, cancellationToken);
         var result = data.GetProperty("update_user_book_read");
         ThrowIfMutationError(result);
         return result.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number
@@ -2542,25 +2548,24 @@ public sealed class HardcoverService : IHardcoverService
 
     // Every write to the user's Hardcover account goes through here. The sync entry points already
     // return early when external writes are disabled; this is the backstop for any new caller.
-    private Task<JsonElement> ExecuteMutationAsync(Guid userId, string token, string mutation, object? variables, CancellationToken cancellationToken)
+    private Task<JsonElement> ExecuteMutationAsync(HardcoverCredentials credentials, string mutation, object? variables, CancellationToken cancellationToken)
     {
         if (_externalWritesDisabled)
         {
             throw new InvalidOperationException("Hardcover writes: " + ExternalWritesOptions.DisabledMessage);
         }
 
-        return ExecuteGraphQlAsync(userId, token, mutation, variables, cancellationToken, allowTransientRetry: false);
+        return ExecuteGraphQlAsync(credentials, mutation, variables, cancellationToken, allowTransientRetry: false);
     }
 
     private async Task<JsonElement> ExecuteGraphQlAsync(
-        Guid userId,
-        string token,
+        HardcoverCredentials credentials,
         string query,
         object? variables,
         CancellationToken cancellationToken,
         bool allowTransientRetry = true)
     {
-        var normalizedToken = NormalizeToken(token);
+        var normalizedToken = NormalizeToken(credentials.Token);
         var tokenFingerprint = ComputeTokenFingerprint(normalizedToken);
         var payloadJson = JsonSerializer.Serialize(new { query, variables }, JsonOptions);
         DateTimeOffset? alreadyWaitedUntil = null;
@@ -2573,7 +2578,7 @@ public sealed class HardcoverService : IHardcoverService
                 effectiveNow = alreadyWaitedUntil.Value;
             }
 
-            var preDelay = _rateLimiter.GetRequiredDelay(userId, effectiveNow, out var isDailyExhausted, out var dailyResetSeconds, tokenFingerprint);
+            var preDelay = _rateLimiter.GetRequiredDelay(credentials.UserId, effectiveNow, out var isDailyExhausted, out var dailyResetSeconds, tokenFingerprint);
             if (isDailyExhausted)
             {
                 throw new HardcoverApiException(
@@ -2599,6 +2604,7 @@ public sealed class HardcoverService : IHardcoverService
                 await DelayAsync(preDelay, cancellationToken);
             }
 
+            await EnsureCurrentCredentialsAsync(credentials, cancellationToken);
             var httpClient = _httpClientFactory.CreateClient(ApiClientName);
             var requestUri = httpClient.BaseAddress != null ? "v1/graphql" : Endpoint;
 
@@ -2659,7 +2665,7 @@ public sealed class HardcoverService : IHardcoverService
 
                 var responseNow = UtcNow();
                 _rateLimiter.RecordResponse(
-                    userId,
+                    credentials.UserId,
                     response.Headers,
                     response.StatusCode,
                     responseNow,
@@ -2965,10 +2971,11 @@ public sealed class HardcoverService : IHardcoverService
         return Convert.ToHexString(hash.AsSpan(0, 8));
     }
 
-    private async Task<string?> DownloadCoverAsync(string imageUrl, Guid userId, int bookId, CancellationToken cancellationToken)
+    private async Task<string?> DownloadCoverAsync(string imageUrl, HardcoverCredentials credentials, int bookId, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(imageUrl, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            (_accountRuntime?.IsNewMode == true && (!string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort)))
         {
             return null;
         }
@@ -2980,6 +2987,7 @@ public sealed class HardcoverService : IHardcoverService
             timeoutCts.CancelAfter(CoverDownloadTimeout);
             var downloadToken = timeoutCts.Token;
 
+            await EnsureCurrentCredentialsAsync(credentials, downloadToken);
             var httpClient = _httpClientFactory.CreateClient("HardcoverCover");
             using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, downloadToken);
             if (!response.IsSuccessStatusCode)
@@ -3022,13 +3030,18 @@ public sealed class HardcoverService : IHardcoverService
                 return null;
             }
 
-            var extension = ImageFileExtension.From(uri.AbsolutePath, mediaType);
-            if (string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase))
+            var bytes = buffer.ToArray();
+            var extension = _accountRuntime?.IsNewMode == true
+                ? News.LeadImage.ExtensionFor(bytes)
+                : ImageFileExtension.From(uri.AbsolutePath, mediaType);
+            if (extension == null || string.Equals(extension, ".svg", StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning("Hardcover cover for book {BookId} resolved to disallowed .svg extension.", bookId);
+                _logger.LogWarning("Hardcover cover for book {BookId} has an unsupported image format.", bookId);
                 return null;
             }
+            await EnsureCurrentCredentialsAsync(credentials, downloadToken);
 
+            var userId = credentials.UserId;
             var webRoot = GetWebRootPath();
             var relativeDirectory = Path.Combine("hardcover-covers", userId.ToString("N"));
             var absoluteDirectory = Path.Combine(webRoot, relativeDirectory);
@@ -3038,7 +3051,7 @@ public sealed class HardcoverService : IHardcoverService
             var absolutePath = Path.Combine(absoluteDirectory, fileName);
             tempPath = Path.Combine(absoluteDirectory, $"{bookId}.{Guid.NewGuid():N}.tmp");
 
-            await File.WriteAllBytesAsync(tempPath, buffer.ToArray(), downloadToken);
+            await File.WriteAllBytesAsync(tempPath, bytes, downloadToken);
             File.Move(tempPath, absolutePath, overwrite: true);
             tempPath = null;
 

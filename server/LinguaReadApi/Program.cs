@@ -163,8 +163,8 @@ builder.Services.AddHttpClient("AiProvider").RemoveAllLoggers().ConfigurePrimary
 });
 // Only operator-configured exact base URLs may reach local model servers.
 // Never follow redirects from these trusted endpoints to another destination.
-builder.Services.AddHttpClient("PrivateAiProvider").ConfigurePrimaryHttpMessageHandler(() =>
-    new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false,
+builder.Services.AddHttpClient("PrivateAiProvider").RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() =>
+    new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
         ConnectTimeout = TimeSpan.FromSeconds(10), PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
 builder.Services.AddHttpClient(HardcoverService.ApiClientName, client =>
 {
@@ -172,18 +172,20 @@ builder.Services.AddHttpClient(HardcoverService.ApiClientName, client =>
     client.Timeout = TimeSpan.FromSeconds(30);
     client.DefaultRequestHeaders.UserAgent.ParseAdd(HardcoverService.UserAgent);
 })
-.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+.RemoveAllLoggers()
+.ConfigurePrimaryHttpMessageHandler(() =>
 {
-    AllowAutoRedirect = false,
-    AutomaticDecompression = DecompressionMethods.All,
-    ConnectTimeout = TimeSpan.FromSeconds(10),
-    PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    var handler = LinguaReadApi.Services.News.PublicAddressGuard.CreateHandler();
+    handler.AllowAutoRedirect = false;
+    return handler;
 });
 builder.Services.AddHttpClient("HardcoverCover", client => client.Timeout = TimeSpan.FromSeconds(20))
+    .RemoveAllLoggers()
     .ConfigurePrimaryHttpMessageHandler(LinguaReadApi.Services.News.PublicAddressGuard.CreateHandler);
 // Reports carry learner data: refuse redirects and private/reserved destination IPs,
 // including DNS rebinding. Relay host names also require an operator allowlist.
 builder.Services.AddHttpClient("ReportWebhook", client => client.Timeout = TimeSpan.FromSeconds(20))
+    .RemoveAllLoggers()
     .ConfigurePrimaryHttpMessageHandler(() =>
     {
         var handler = LinguaReadApi.Services.News.PublicAddressGuard.CreateHandler();
@@ -243,7 +245,7 @@ builder.Services.AddScoped<DiscordReportService>();
 builder.Services.Configure<ExternalWritesOptions>(builder.Configuration.GetSection(ExternalWritesOptions.SectionName));
 if (IsDiscordReportsEnabled(builder.Configuration))
 {
-    AddLegacyWorker<WeeklyDiscordReportHostedService>();
+    builder.Services.AddHostedService<WeeklyDiscordReportHostedService>();
 }
 
 // Register word-level translation providers (DeepL default; Wiktionary, Azure Translator, and
@@ -297,10 +299,11 @@ builder.Services.AddSingleton<IHostedService>(sp => accountRuntime.IsNewMode
 builder.Services.Configure<LinguaReadApi.Services.News.NewsFeedOptions>(
     builder.Configuration.GetSection(LinguaReadApi.Services.News.NewsFeedOptions.SectionName));
 builder.Services.AddHttpClient<LinguaReadApi.Services.News.NewsFetcher>(LinguaReadApi.Services.News.NewsFetcher.ConfigureClient)
+    .RemoveAllLoggers()
     .ConfigurePrimaryHttpMessageHandler(LinguaReadApi.Services.News.PublicAddressGuard.CreateHandler);
 builder.Services.AddSingleton<LinguaReadApi.Services.News.NewsFeedLocks>();
 builder.Services.AddScoped<LinguaReadApi.Services.News.NewsFeedImporter>();
-AddLegacyWorker<LinguaReadApi.Services.News.NewsFeedBackgroundService>();
+builder.Services.AddHostedService<LinguaReadApi.Services.News.NewsFeedBackgroundService>();
 
 // Register Language Service (New)
 builder.Services.AddScoped<ILanguageService, LanguageService>();
@@ -311,7 +314,7 @@ builder.Services.AddSingleton<HardcoverSyncChannel>();
 builder.Services.AddSingleton<HardcoverOperationLock>();
 if (!builder.Environment.IsEnvironment("Testing"))
 {
-    AddLegacyWorker<HardcoverSyncBackgroundService>();
+    builder.Services.AddHostedService<HardcoverSyncBackgroundService>();
 }
 builder.Services.AddScoped<IHardcoverService, HardcoverService>();
 builder.Services.AddScoped<ChapterDetectionService>();
@@ -805,14 +808,26 @@ static async Task<bool> CallerOwnsProtectedContentAsync(HttpContext context)
         return await db.Books.AnyAsync(b => b.BookId == bookId && b.UserId == userId);
     }
 
-    if (matchedPrefix == "epub_assets" &&
-        context.RequestServices.GetRequiredService<AccountRuntime>().IsNewMode)
+    if (context.RequestServices.GetRequiredService<AccountRuntime>().IsNewMode &&
+        matchedPrefix is "epub_assets" or "hardcover-covers")
     {
-        if (segments.Length != 3 ||
-            segments[2].EndsWith(".svg", StringComparison.OrdinalIgnoreCase) ||
-            !int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out bookId))
-            return false;
+        if (segments[^1].EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) return false;
         var db = context.RequestServices.GetRequiredService<AppDbContext>();
+        if (matchedPrefix == "hardcover-covers")
+        {
+            if (segments.Length != 2) return false;
+            var cover = $"hardcover-covers/{segments[0]}/{segments[1]}";
+            return await db.Books.AsNoTracking().AnyAsync(b => b.UserId == userId &&
+                (b.CoverImagePath == cover || b.CoverImagePath == "/" + cover), context.RequestAborted);
+        }
+        if (segments.Length != 3) return false;
+        if (segments[1] == "news")
+        {
+            var photo = $"epub_assets/{segments[0]}/news/{segments[2]}";
+            return await db.Texts.AsNoTracking().AnyAsync(t => t.UserId == userId &&
+                (t.ImagePath == photo || t.ImagePath == "/" + photo), context.RequestAborted);
+        }
+        if (!int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out bookId)) return false;
         var book = await db.Books.AsNoTracking()
             .Where(b => b.BookId == bookId && b.UserId == userId)
             .Select(b => new { b.CoverImagePath })

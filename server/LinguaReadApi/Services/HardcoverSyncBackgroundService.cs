@@ -1,4 +1,5 @@
 using LinguaReadApi.Data;
+using LinguaReadApi.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -43,6 +44,7 @@ public sealed class HardcoverSyncBackgroundService : BackgroundService
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (ExternalWritesDisabled()) return Task.CompletedTask;
         _logger.LogInformation("HardcoverSyncBackgroundService started with {WorkerCount} workers.", _workerCount);
 
         var workers = new Task[_workerCount + 1];
@@ -57,11 +59,6 @@ public sealed class HardcoverSyncBackgroundService : BackgroundService
 
     private async Task RecoverPendingSyncAsync(CancellationToken stoppingToken)
     {
-        if (_serviceProvider.GetService<IOptions<ExternalWritesOptions>>()?.Value.Disabled == true)
-        {
-            return;
-        }
-
         using var timer = new PeriodicTimer(PendingSyncRetryInterval);
         try
         {
@@ -71,11 +68,17 @@ public sealed class HardcoverSyncBackgroundService : BackgroundService
                 {
                     using var scope = _serviceProvider.CreateScope();
                     var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    var pending = await context.Books
+                    var query = context.Books
                         .Where(book => (book.HardcoverPendingRatingId != null || book.HardcoverPendingFinishAfterReadId != null) &&
                             !book.HardcoverAutoMatchDisabled &&
                             context.UserSettings.Any(settings => settings.UserId == book.UserId && settings.HardcoverSyncEnabled &&
-                                settings.HardcoverApiToken != null))
+                                settings.HardcoverApiToken != null));
+                    if (scope.ServiceProvider.GetService<AccountRuntime>() is { IsNewMode: true } runtime)
+                    {
+                        var activeOwners = AccountWorkEligibility.ActiveOwners(context, runtime);
+                        query = query.Where(book => activeOwners.Contains(book.UserId));
+                    }
+                    var pending = await query
                         .OrderBy(book => book.BookId)
                         .Select(book => new HardcoverSyncRequest(book.UserId, book.BookId))
                         .ToListAsync(stoppingToken);
@@ -110,6 +113,15 @@ public sealed class HardcoverSyncBackgroundService : BackgroundService
                 try
                 {
                     using var scope = _serviceProvider.CreateScope();
+                    if (scope.ServiceProvider.GetService<AccountRuntime>() is { IsNewMode: true } runtime)
+                    {
+                        var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                        var activeOwners = AccountWorkEligibility.ActiveOwners(context, runtime);
+                        var token = await context.UserSettings.AsNoTracking()
+                            .Where(settings => settings.UserId == request.UserId && settings.HardcoverSyncEnabled && activeOwners.Contains(settings.UserId))
+                            .Select(settings => settings.HardcoverApiToken).SingleOrDefaultAsync(itemCts.Token);
+                        if (string.IsNullOrWhiteSpace(token)) continue;
+                    }
                     var hardcoverService = scope.ServiceProvider.GetRequiredService<IHardcoverService>();
                     await hardcoverService.SyncProgressAsync(
                         request.UserId,
@@ -144,4 +156,7 @@ public sealed class HardcoverSyncBackgroundService : BackgroundService
             // Normal shutdown.
         }
     }
+
+    private bool ExternalWritesDisabled() =>
+        _serviceProvider.GetService<IOptions<ExternalWritesOptions>>()?.Value.Disabled == true;
 }

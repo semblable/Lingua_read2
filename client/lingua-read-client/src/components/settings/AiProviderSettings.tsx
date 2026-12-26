@@ -191,7 +191,8 @@ const AiProviderSettings = ({
                 <Form.Text className="text-muted">
                   The base URL of any server that speaks the OpenAI chat-completions API, e.g. Ollama
                   (<code>http://host:11434/v1</code>), LM Studio, vLLM, LiteLLM, Together or Fireworks.
-                  The server calls it, so it must be reachable from the server.
+                  The server calls it. Private URLs require an exact host allowlist entry.
+                  Changing an account's server URL clears the saved key for that endpoint.
                 </Form.Text>
               </Form.Group>
             )}

@@ -1,3 +1,4 @@
+import { isMultiUser, privateStorage } from '../utils/accountSession';
 import { BrowserPreparation } from '../components/BrowserPreparation';
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
@@ -75,6 +76,7 @@ const SettingsSection = ({ id, children }: { id: SectionId; children: ReactNode 
 // The settings response carries only booleans for write-only secrets (never the values).
 const applyProviderKeyFlags = (saved: UserSettingsResponse): Partial<Settings> => ({
   hasWiktionaryAccessToken: saved.hasWiktionaryAccessToken ?? false,
+  hasDeepLApiKey: saved.hasDeepLApiKey ?? false,
   hasAzureTranslatorKey: saved.hasAzureTranslatorKey ?? false,
   hasGoogleTranslateApiKey: saved.hasGoogleTranslateApiKey ?? false,
   hasDiscordWebhookUrl: saved.hasDiscordWebhookUrl ?? false
@@ -120,7 +122,7 @@ const SAVE_DELAY_MS = { choice: 150, slider: 400, typing: 800 };
 
 const readCachedSettings = (): Record<string, unknown> => {
   try {
-    const cached = JSON.parse(localStorage.getItem('cachedSettings') || '{}');
+    const cached = JSON.parse(privateStorage.getItem('cachedSettings') || '{}');
     return cached && typeof cached === 'object' ? cached : {};
   } catch {
     return {};
@@ -198,6 +200,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
       wordTranslationProvider: 'deepl',
       wiktionaryRichDisplay: false,
       hasWiktionaryAccessToken: false,
+      hasDeepLApiKey: false,
       hasAzureTranslatorKey: false,
       azureTranslatorRegion: '',
       hasGoogleTranslateApiKey: false,
@@ -428,6 +431,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           wordTranslationProvider: data.wordTranslationProvider || 'deepl',
           wiktionaryRichDisplay: data.wiktionaryRichDisplay ?? false,
           hasWiktionaryAccessToken: data.hasWiktionaryAccessToken ?? false,
+          hasDeepLApiKey: data.hasDeepLApiKey ?? false,
           hasAzureTranslatorKey: data.hasAzureTranslatorKey ?? false,
           azureTranslatorRegion: data.azureTranslatorRegion ?? '',
           hasGoogleTranslateApiKey: data.hasGoogleTranslateApiKey ?? false,
@@ -465,7 +469,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           // `data.minimalHome` here would always yield undefined and silently turn the toggle off.
           // Persisting it server-side (model + migration + DTO) is what would make it sync across
           // devices; until then this is the only store.
-          minimalHome: localStorage.getItem('minimalHome') === 'true'
+          minimalHome: privateStorage.getItem('minimalHome') === 'true'
         });
       } catch (e: unknown) { const err = e as Error;
         setError('Failed to load settings. Please try again later.');
@@ -736,9 +740,11 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
       if (seq !== hardcoverStatusSeqRef.current) return;
       applyServerValues({
         hasHardcoverApiToken: saved.hasHardcoverApiToken ?? true,
+        hardcoverSyncEnabled: saved.hardcoverSyncEnabled ?? false,
         ...(saved.hardcoverLastSyncAt !== undefined ? { hardcoverLastSyncAt: saved.hardcoverLastSyncAt ?? null } : {})
       });
       updateSetting('hasHardcoverApiToken', saved.hasHardcoverApiToken ?? true);
+      updateSetting('hardcoverSyncEnabled', saved.hardcoverSyncEnabled ?? false);
       if (saved.hardcoverLastSyncAt !== undefined) {
         updateSetting('hardcoverLastSyncAt', saved.hardcoverLastSyncAt ?? null);
       }
@@ -1033,7 +1039,9 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           </SettingsSection>
 
           <SettingsSection id="account">
-            <PasswordSettings />
+            {isMultiUser()
+              ? <a href="/settings">Manage your account, sign-in and offline devices</a>
+              : <PasswordSettings />}
           </SettingsSection>
 
           <SettingsSection id="data">

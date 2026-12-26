@@ -1,3 +1,4 @@
+import { isMultiUser } from '../../utils/accountSession';
 import React from 'react';
 import { Form } from 'react-bootstrap';
 import type { Settings } from '../../contexts/SettingsContext';
@@ -199,6 +200,19 @@ const ReadingSettings = ({
           </>
         )}
 
+        {isMultiUser() && settings.wordTranslationProvider === 'deepl' && (
+          <SecretKeyField
+            controlId="deepLApiKey"
+            label="DeepL API key"
+            field="deepLApiKey"
+            hasValue={settings.hasDeepLApiKey}
+            onSave={onSaveProviderKey}
+            onClear={onClearProviderKey}
+            placeholder="Your DeepL Free or Pro key"
+            helpText="Use your own API key. Choose Wiktionary for word lookup without a key."
+          />
+        )}
+
         {settings.wordTranslationProvider === 'azure' && (
           <>
             <SecretKeyField
@@ -215,7 +229,7 @@ const ReadingSettings = ({
                   <a href="https://portal.azure.com/" target="_blank" rel="noopener noreferrer">
                     Azure portal
                   </a>{' '}
-                  (a free tier is available). Leave blank to use the server-configured key, if any.
+                  (a free tier is available).{!isMultiUser() && ' Leave blank to use the server-configured key, if any.'}
                 </>
               }
             />
@@ -254,8 +268,7 @@ const ReadingSettings = ({
                 <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">
                   Google Cloud console
                 </a>{' '}
-                with the Cloud Translation API enabled. Leave blank to use the server-configured key,
-                if any.
+                with the Cloud Translation API enabled.{!isMultiUser() && ' Leave blank to use the server-configured key, if any.'}
               </>
             }
           />

@@ -3,7 +3,7 @@ import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } f
 
 const SAFE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
 
-// Native img requests cannot send the context header. Only load an EPUB
+// Native img requests cannot send the context header. Only load a protected
 // resource from the current origin and retain it for the mounted image.
 export function StudyImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) {
   const [asset, setAsset] = useState<{ path: string; url: string }>();
@@ -16,7 +16,7 @@ export function StudyImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLI
     const reportError = () => onErrorRef.current?.({} as React.SyntheticEvent<HTMLImageElement>);
     let url: URL;
     try { url = new URL(src, location.origin); } catch { reportError(); return; }
-    if (url.origin !== location.origin || !url.pathname.startsWith('/epub_assets/')) {
+    if (url.origin !== location.origin || (!url.pathname.startsWith('/epub_assets/') && !url.pathname.startsWith('/hardcover-covers/'))) {
       reportError();
       return;
     }

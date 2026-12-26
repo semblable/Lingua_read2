@@ -125,6 +125,15 @@ internal static class AccountRouteInventory
         Add(study, "POST", "api/storygeneration", "");
         Add(study, "POST", "api/summarization", "");
         Add(study, "POST", "api/translation", "", "batch");
+        Add(study, "DELETE", "api/hardcover", "link/{bookid:int}");
+        Add(study, "DELETE", "api/newsfeeds", "{id}");
+        Add(study, "GET", "api/hardcover", "status");
+        Add(study, "GET", "api/newsfeeds", "", "{id}/entries");
+        Add(study, "POST", "api/hardcover", "import-metadata/{bookid:int}", "match/{bookid:int}", "sync-all",
+            "sync-progress/{bookid:int}");
+        Add(study, "POST", "api/newsfeeds", "", "{id}/fetch", "{id}/import");
+        Add(study, "POST", "api/usersettings", "discord/report");
+        Add(study, "PUT", "api/newsfeeds", "{id}");
         // LEGACY-BACKUP-IMPORT
         Add(study, "POST", "api/legacy-backup-import", "preview", "commit");
         Add(study, "GET", "api/legacy-backup-import", "jobs/{jobid:guid}");
@@ -144,7 +153,7 @@ public sealed class AccountEndpointGate(RequestDelegate next, AccountRuntime run
 
         var request = context.Request;
         var endpoint = context.GetEndpoint() as RouteEndpoint;
-        var media = request.Path.StartsWithSegments("/epub_assets") &&
+        var media = (request.Path.StartsWithSegments("/epub_assets") || request.Path.StartsWithSegments("/hardcover-covers")) &&
             (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method));
         if (media && endpoint == null)
         {

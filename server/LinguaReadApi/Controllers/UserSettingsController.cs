@@ -28,6 +28,8 @@ namespace LinguaReadApi.Controllers
     public class UserSettingsController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private bool IsOnlineOperator => ControllerContext.HttpContext?.Features.Get<VerifiedAccountSession>()
+            is { IsOperator: true, Access.Mode: AccountMode.Online };
         private readonly DiscordReportService _discordReportService;
         private readonly HardcoverRateLimiter? _hardcoverRateLimiter;
         private readonly bool _discordReportsEnabled;
@@ -398,6 +400,7 @@ namespace LinguaReadApi.Controllers
             {
                 settings.DiscordTimezoneOffsetMinutes = updateDto.DiscordTimezoneOffsetMinutes.Value;
             }
+            var previousHardcoverToken = settings.HardcoverApiToken;
             var hardcoverTokenChanged = false;
             if (updateDto.ClearHardcoverApiToken == true ||
                 (updateDto.HardcoverApiToken != null && updateDto.HardcoverApiToken.Trim(' ', '\t').Length == 0))
@@ -424,6 +427,29 @@ namespace LinguaReadApi.Controllers
                 hardcoverTokenChanged = true;
             }
 
+            if (IsProfileSession && hardcoverTokenChanged &&
+                !string.Equals(previousHardcoverToken, settings.HardcoverApiToken, StringComparison.Ordinal))
+            {
+                // A replacement token can belong to another remote account. Its
+                // progress identifiers and pending writes must start clean.
+                settings.HardcoverSyncEnabled = false;
+                settings.HardcoverLastSyncAt = null;
+                var linked = await _context.Books
+                    .Where(b => b.UserId == userId && (b.HardcoverUserBookId != null ||
+                        b.HardcoverUserBookReadId != null || b.HardcoverLastSyncedAt != null ||
+                        b.HardcoverPendingFinishAfterReadId != null || b.HardcoverPendingRatingId != null))
+                    .ToListAsync();
+                foreach (var book in linked)
+                {
+                    book.HardcoverUserBookId = null;
+                    book.HardcoverUserBookReadId = null;
+                    book.HardcoverLastSyncedAt = null;
+                    book.ClearPendingHardcoverFinish();
+                    book.HardcoverPendingRating = null;
+                    book.HardcoverPendingRatingId = null;
+                    book.HardcoverPendingRatingBookId = null;
+                }
+            }
             if (updateDto.HardcoverSyncEnabled.HasValue)
             {
                 if (updateDto.HardcoverSyncEnabled.Value && string.IsNullOrWhiteSpace(settings.HardcoverApiToken))
@@ -441,7 +467,7 @@ namespace LinguaReadApi.Controllers
                 var selection = AiProviderCatalog.NormalizeSelection(updateDto.AiProvider);
                 if (selection == null || (selection != AiProviderCatalog.Disabled && FindAllowedAiProvider(selection) == null))
                 {
-                    var options = AiProviderCatalog.Providers.Where(p => !IsProfileSession || AiProviderCatalog.IsAccountProvider(p))
+                    var options = AiProviderCatalog.Providers.Where(p => !IsProfileSession || AiProviderCatalog.IsAccountProvider(p, IsOnlineOperator))
                         .Select(p => p.Id).Prepend(AiProviderCatalog.Disabled);
                     return BadRequest(new { message = $"aiProvider must be one of: {string.Join(", ", options)}." });
                 }
@@ -748,7 +774,7 @@ namespace LinguaReadApi.Controllers
         private AiProviderDefinition? FindAllowedAiProvider(string? providerId)
         {
             var definition = AiProviderCatalog.Find(providerId);
-            return definition != null && (!IsProfileSession || AiProviderCatalog.IsAccountProvider(definition))
+            return definition != null && (!IsProfileSession || AiProviderCatalog.IsAccountProvider(definition, IsOnlineOperator))
                 ? definition : null;
         }
 
@@ -767,7 +793,7 @@ namespace LinguaReadApi.Controllers
         private AiProviderConfigDto ViewProviderConfig(UserAiProvider row)
         {
             var config = AiProviderConfigDto.From(row);
-            if (IsProfileSession) config.BaseUrl = null;
+            if (IsProfileSession && (!IsOnlineOperator || row.Provider != AiProviderCatalog.Custom)) config.BaseUrl = null;
             return config;
         }
 
@@ -786,7 +812,7 @@ namespace LinguaReadApi.Controllers
                 var definition = FindAllowedAiProvider(providerId);
                 if (definition == null) return "Unsupported AI provider.";
                 if (config == null) continue;
-                if (IsProfileSession && !string.IsNullOrWhiteSpace(config.BaseUrl))
+                if (IsProfileSession && !definition.RequiresBaseUrl && !string.IsNullOrWhiteSpace(config.BaseUrl))
                     return "AI provider base URLs are fixed.";
                 foreach (var model in new[] { config.Model, config.TranslationModel, config.ExplanationModel, config.StoryModel, config.SummarizationModel })
                 {
@@ -840,6 +866,10 @@ namespace LinguaReadApi.Controllers
                 row.SummarizationModel = Clean(config.SummarizationModel, row.SummarizationModel);
                 if (normalizedBaseUrls.TryGetValue(definition.Id, out var baseUrl))
                 {
+                    // An old key belongs only to its original endpoint. An explicit
+                    // new key from this save is applied after processing the URL.
+                    if (IsProfileSession && !string.Equals(row.BaseUrl, baseUrl, StringComparison.Ordinal))
+                        row.ApiKey = null;
                     row.BaseUrl = baseUrl;
                 }
             }

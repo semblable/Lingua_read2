@@ -1,4 +1,4 @@
-import { isMultiUser } from '../utils/accountSession';
+import { can, isMultiUser } from '../utils/accountSession';
 import { StudyImage } from '../components/StudyImage';
 import React, { useState, useEffect, useCallback, useMemo, useContext, useRef } from 'react'; // Add useCallback, useMemo
 import { Container, Card, Button, Alert, Spinner, ListGroup, Badge, ProgressBar, Form, Dropdown } from 'react-bootstrap';
@@ -196,7 +196,7 @@ const BookDetail = () => {
   const settingsLoaded = Boolean(settingsContext && !settingsContext.loadingSettings);
   const hardcoverConfiguredInSettings = !settingsLoaded
     || (Boolean(settingsContext.settings?.hasHardcoverApiToken) && Boolean(settingsContext.settings?.hardcoverSyncEnabled));
-  const isLinkedToHardcover = !isMultiUser() && Boolean(book?.hardcoverBookId);
+  const isLinkedToHardcover = (!isMultiUser() || can('integrations')) && Boolean(book?.hardcoverBookId);
   const isRereading = !!book?.rereadStartedAt && !book?.isFinished;
   const canRateOnHardcover = isLinkedToHardcover && hardcoverConfiguredInSettings;
 
@@ -903,7 +903,7 @@ const BookDetail = () => {
         </div>
       </div>
 
-      {!isMultiUser() && <Card className="shadow-sm mb-4">
+      {(!isMultiUser() || can('integrations')) && <Card className="shadow-sm mb-4">
         <Card.Header as="h5">Hardcover</Card.Header>
         <Card.Body>
           {hardcoverMessage && <Alert variant={hardcoverMessage.type}>{hardcoverMessage.text}</Alert>}
@@ -1048,7 +1048,7 @@ const BookDetail = () => {
       </Card>
 
       {/* Audiobook Upload Section */}
-      {!isMultiUser() && <Card className="shadow-sm mb-4">
+      {(!isMultiUser() || can('audio')) && <Card className="shadow-sm mb-4">
         <Card.Header as="h5">Audiobook</Card.Header>
         <Card.Body>
           {uploadError && <Alert variant="danger">{uploadError}</Alert>}

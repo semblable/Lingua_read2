@@ -47,9 +47,10 @@ namespace LinguaReadApi.Services.Ai
             UserSettings settings,
             out string? problem,
             bool requireModel = true,
-            bool accountScoped = false)
+            bool accountScoped = false,
+            bool isOperator = false)
         {
-            if (accountScoped && !AiProviderCatalog.IsAccountProvider(definition))
+            if (accountScoped && !AiProviderCatalog.IsAccountProvider(definition, isOperator))
             {
                 problem = "Choose a supported AI provider in Settings";
                 return null;
@@ -94,7 +95,13 @@ namespace LinguaReadApi.Services.Ai
                 ?? throw new TranslationProviderNotConfiguredException("AI", "Choose an AI provider in Settings → AI Provider.");
 
             var config = await FindConfigAsync(context, userId, definition.Id, ct);
-            return AiProviderConnection.TryCreate(definition, config, settings, out var problem, accountScoped: accountScoped)
+            // The resolver is also used outside browser controllers (for example
+            // by the mpv companion). Never infer this privilege from the request.
+            var isOperator = accountScoped && definition.RequiresBaseUrl &&
+                await context.AccountAccess.AsNoTracking().AnyAsync(a => a.UserId == userId &&
+                    a.Mode == Authorization.AccountMode.Online && a.Enabled && a.Role == AccountAccess.Operator, ct);
+            return AiProviderConnection.TryCreate(definition, config, settings, out var problem,
+                accountScoped: accountScoped, isOperator: isOperator)
                 ?? throw new TranslationProviderNotConfiguredException(definition.DisplayName,
                     $"{problem}. Update your settings under Settings → AI Provider.");
         }

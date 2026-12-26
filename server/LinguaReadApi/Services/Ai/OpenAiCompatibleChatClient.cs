@@ -54,9 +54,15 @@ namespace LinguaReadApi.Services.Ai
             _logger = logger;
         }
 
-        private HttpClient ClientFor(AiProviderConnection connection) =>
-            !connection.AccountScoped && connection.Definition.RequiresBaseUrl && _privateBaseUrls.Contains(connection.BaseUrl)
-                ? _privateHttpClient : _httpClient;
+        private HttpClient ClientFor(AiProviderConnection connection)
+        {
+            if (connection.Definition.RequiresBaseUrl && _privateBaseUrls.Contains(connection.BaseUrl))
+                return _privateHttpClient;
+            if (connection.AccountScoped &&
+                (!Uri.TryCreate(connection.BaseUrl, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps))
+                throw new HttpRequestException("Account providers require HTTPS or an exact private server allowlist entry.");
+            return _httpClient;
+        }
 
         /// <summary>Waits between retries. Replaced in tests.</summary>
         internal Func<TimeSpan, CancellationToken, Task> Delay { get; set; } = Task.Delay;

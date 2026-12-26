@@ -77,7 +77,7 @@ namespace LinguaReadApi.Controllers
             FeedDiscovery discovery;
             try
             {
-                discovery = await _importer.DiscoverAsync(url, cancellationToken);
+                discovery = await _importer.DiscoverAsync(url, cancellationToken, userId);
             }
             catch (NewsFetchException ex)
             {
@@ -93,6 +93,7 @@ namespace LinguaReadApi.Controllers
             {
                 return Conflict(new { message = "You already follow this feed." });
             }
+            if (!await _importer.CanUseNewsAsync(userId, cancellationToken)) return Forbid();
 
             var title = discovery.Feed.Title ?? discovery.FeedUrl.Host;
             var feed = new NewsFeed
@@ -107,7 +108,8 @@ namespace LinguaReadApi.Controllers
             _context.NewsFeeds.Add(feed);
             await _context.SaveChangesAsync(cancellationToken);
 
-            var created = (await ToDtosAsync(userId, new List<int> { feed.NewsFeedId }))[0];
+            var created = (await ToDtosAsync(userId, [feed.NewsFeedId])).FirstOrDefault();
+            if (created == null) return NotFound(new { message = "Feed not found." });
             return CreatedAtAction(nameof(GetFeeds), created);
         }
 
@@ -142,7 +144,9 @@ namespace LinguaReadApi.Controllers
                 feed.Enabled = enabled;
             }
             await _context.SaveChangesAsync();
-            return (await ToDtosAsync(userId, new List<int> { feed.NewsFeedId }))[0];
+            var updated = (await ToDtosAsync(userId, [id])).FirstOrDefault();
+            if (updated == null) return NotFound(new { message = "Feed not found." });
+            return updated;
         }
 
         // DELETE: api/newsfeeds/5
@@ -173,14 +177,16 @@ namespace LinguaReadApi.Controllers
                 return NotFound(new { message = "Feed not found." });
             }
 
-            var result = await _importer.ImportAsync(id, cancellationToken);
+            var result = await _importer.ImportAsync(id, cancellationToken, userId);
+            var feed = (await ToDtosAsync(userId, [id])).FirstOrDefault();
+            if (feed == null) return NotFound(new { message = "Feed not found." });
             return new NewsFeedFetchResultDto
             {
                 Success = result.Success,
                 Imported = result.Imported,
                 Skipped = result.Skipped,
                 Message = result.Message,
-                Feed = (await ToDtosAsync(userId, new List<int> { id }))[0]
+                Feed = feed
             };
         }
 
@@ -198,16 +204,18 @@ namespace LinguaReadApi.Controllers
             IReadOnlyList<NewsFeedEntryInfo> entries;
             try
             {
-                entries = await _importer.BrowseAsync(id, cancellationToken);
+                entries = await _importer.BrowseAsync(id, cancellationToken, userId);
             }
             catch (NewsFetchException ex)
             {
                 return BadRequest(new { message = ex.Message });
             }
 
+            var feed = (await ToDtosAsync(userId, [id])).FirstOrDefault();
+            if (feed == null) return NotFound(new { message = "Feed not found." });
             return new NewsFeedEntriesDto
             {
-                Feed = (await ToDtosAsync(userId, new List<int> { id }))[0],
+                Feed = feed,
                 Entries = entries.Select(e => new NewsFeedEntryDto
                 {
                     Key = e.Key,
@@ -242,14 +250,16 @@ namespace LinguaReadApi.Controllers
                 return BadRequest(new { message = $"Import up to {NewsFeedImporter.MaxSelectedEntries} articles at a time." });
             }
 
-            var result = await _importer.ImportSelectedAsync(id, keys, cancellationToken);
+            var result = await _importer.ImportSelectedAsync(id, keys, cancellationToken, userId);
+            var feed = (await ToDtosAsync(userId, [id])).FirstOrDefault();
+            if (feed == null) return NotFound(new { message = "Feed not found." });
             return new NewsFeedFetchResultDto
             {
                 Success = result.Success,
                 Imported = result.Imported,
                 Skipped = result.Skipped,
                 Message = result.Message,
-                Feed = (await ToDtosAsync(userId, new List<int> { id }))[0],
+                Feed = feed,
                 Entries = result.Entries?.Select(e => new NewsEntryOutcomeDto { Key = e.Key, Status = e.Status, TextId = e.TextId }).ToList()
             };
         }
@@ -274,11 +284,12 @@ namespace LinguaReadApi.Controllers
                     LastSuccessAt = f.LastSuccessAt,
                     LastError = f.LastError,
                     ImportedLast24Hours = _context.NewsFeedItems.Count(i => i.NewsFeedId == f.NewsFeedId && i.Imported && i.FirstSeenAt > dayAgo),
-                    ArticleCount = _context.Texts.Count(t => t.NewsFeedId == f.NewsFeedId)
+                    ArticleCount = _context.Texts.Count(t => t.NewsFeedId == f.NewsFeedId && t.UserId == userId)
                 })
                 .ToListAsync();
             // Keep the requested order.
-            return feedIds.Select(id => rows.First(r => r.NewsFeedId == id)).ToList();
+            var byId = rows.ToDictionary(row => row.NewsFeedId);
+            return feedIds.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
         }
 
         private Guid GetUserId()

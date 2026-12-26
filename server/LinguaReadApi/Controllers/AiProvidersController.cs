@@ -25,6 +25,8 @@ namespace LinguaReadApi.Controllers
         private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(30);
 
         private readonly AppDbContext _context;
+        private bool IsOnlineOperator => ControllerContext.HttpContext?.Features.Get<VerifiedAccountSession>()
+            is { IsOperator: true, Access.Mode: AccountMode.Online };
         private readonly OpenAiCompatibleChatClient _chatClient;
         private readonly ILogger<AiProvidersController> _logger;
         private readonly bool _accountScoped;
@@ -42,7 +44,7 @@ namespace LinguaReadApi.Controllers
         [HttpGet]
         public ActionResult<List<AiProviderInfoDto>> GetProviders()
         {
-            return AiProviderCatalog.Providers.Where(p => !_accountScoped || AiProviderCatalog.IsAccountProvider(p)).Select(p => new AiProviderInfoDto
+            return AiProviderCatalog.Providers.Where(p => !_accountScoped || AiProviderCatalog.IsAccountProvider(p, IsOnlineOperator)).Select(p => new AiProviderInfoDto
             {
                 Id = p.Id,
                 DisplayName = p.DisplayName,
@@ -139,7 +141,7 @@ namespace LinguaReadApi.Controllers
             }
 
             var definition = AiProviderCatalog.Find(provider);
-            if (definition == null || (_accountScoped && !AiProviderCatalog.IsAccountProvider(definition)))
+            if (definition == null || (_accountScoped && !AiProviderCatalog.IsAccountProvider(definition, IsOnlineOperator)))
             {
                 return (null, null, NotFound(new { message = $"Unknown AI provider '{provider}'." }));
             }
@@ -148,7 +150,7 @@ namespace LinguaReadApi.Controllers
             var settings = await _context.UserSettings.FirstOrDefaultAsync(s => s.UserId == userId, ct)
                            ?? new Models.UserSettings { UserId = userId };
             var config = await AiProviderResolver.FindConfigAsync(_context, userId, definition.Id, ct);
-            var connection = AiProviderConnection.TryCreate(definition, config, settings, out var problem, requireModel, _accountScoped);
+            var connection = AiProviderConnection.TryCreate(definition, config, settings, out var problem, requireModel, _accountScoped, IsOnlineOperator);
             return (connection, problem, null);
         }
     }

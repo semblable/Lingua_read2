@@ -1,3 +1,4 @@
+import { isMultiUser } from '../../utils/accountSession';
 import React from 'react';
 import { Button, Form, Alert, Spinner, Row, Col } from 'react-bootstrap';
 import type { ResponseOf } from '../../utils/fetchApi';
@@ -65,13 +66,13 @@ const DataManagementSettings = ({
               <strong>Total files</strong> {audioStorage.totalFiles ?? 0}
             </Col>
             <Col xs={12}>
-              <small className="text-muted mt-1 d-block">You can upload up to 5 GB of audio per book.</small>
+              <small className="text-muted mt-1 d-block">{isMultiUser() ? 'Each audio upload can be up to 2 GiB including subtitles and form data. Your host may limit total storage.' : 'You can upload up to 5 GB of audio per book.'}</small>
             </Col>
           </Row>
         )}
       </div>
 
-      <div className="settings-control-group">
+      {!isMultiUser() && <div className="settings-control-group">
         <h3 className="settings-subheading mb-2">Backup</h3>
         <p className="text-muted small mb-2">
           This backup contains the database. Save uploaded audio, EPUB assets, cover images,
@@ -87,11 +88,11 @@ const DataManagementSettings = ({
             </>
           ) : 'Download backup'}
         </Button>
-      </div>
+      </div>}
 
       <div className="settings-data-actions" role="group" aria-labelledby="settings-irreversible-actions">
         <h3 className="settings-subheading mb-3" id="settings-irreversible-actions">Irreversible actions</h3>
-        <div className="settings-control-group">
+        {!isMultiUser() && <div className="settings-control-group">
           <h4 className="settings-subheading mb-2">Restore from backup</h4>
           <p id="settings-restore-warning" className="small mb-2">
             Restoring replaces all current database data. Keep a current backup and restore matching
@@ -118,7 +119,7 @@ const DataManagementSettings = ({
               </>
             ) : 'Restore from backup'}
           </Button>
-        </div>
+        </div>}
 
         <div className="settings-control-group">
           <h4 className="settings-subheading mb-2">Reset statistics</h4>

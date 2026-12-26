@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text.Json;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
@@ -1602,6 +1603,90 @@ public class HardcoverServiceTests
         limiter.GetRequiredDelay(userId, now, out dailyExhausted, out var resetSeconds);
         Assert.True(dailyExhausted);
         Assert.Equal(500, resetSeconds);
+    }
+
+    [Fact]
+    public async Task HardcoverSyncBackgroundService_SkipsPausedLearnersAndRecoversActivePendingIntent()
+    {
+        await using var harness = await NewsTestHarness.CreateAsync();
+        await using var db = harness.NewContext();
+        var runtime = await ExternalIntegrationAccountTests.SeedOnlineAccountsAsync(db, learnersEnabled: false);
+        var owners = await db.UserSettings.ToListAsync();
+        foreach (var owner in owners)
+        {
+            owner.HardcoverSyncEnabled = true;
+            owner.HardcoverApiToken = "synthetic-token";
+        }
+        var pausedBook = new Book { BookId = 1, UserId = NewsTestHarness.OtherUserId, LanguageId = 1, Title = "Paused", HardcoverPendingRatingId = Guid.NewGuid() };
+        var activeBook = new Book { BookId = 2, UserId = NewsTestHarness.UserId, LanguageId = 1, Title = "Active", HardcoverPendingRatingId = Guid.NewGuid() };
+        db.Books.AddRange(pausedBook, activeBook);
+        await db.SaveChangesAsync();
+
+        var channel = new HardcoverSyncChannel();
+        channel.TryEnqueue(new HardcoverSyncRequest(pausedBook.UserId, pausedBook.BookId));
+        var processed = new List<HardcoverSyncRequest>();
+        var activeRecovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection();
+        services.AddSingleton(runtime);
+        services.AddScoped(_ => harness.NewContext());
+        services.AddScoped<IHardcoverService>(_ => new DelegateHardcoverService((userId, bookId, requireSync, _, _) =>
+        {
+            processed.Add(new HardcoverSyncRequest(userId, bookId));
+            if (userId == activeBook.UserId && requireSync) activeRecovered.TrySetResult();
+            return Task.FromResult(HardcoverProgressSyncResult.SkippedResult(bookId, "Test"));
+        }));
+        await using var provider = services.BuildServiceProvider();
+        using var worker = new HardcoverSyncBackgroundService(channel, provider, NullLogger<HardcoverSyncBackgroundService>.Instance,
+            workerCount: 1, itemTimeout: TimeSpan.FromSeconds(10));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await activeRecovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        Assert.Equal([new HardcoverSyncRequest(activeBook.UserId, activeBook.BookId)], processed);
+    }
+
+    [Fact]
+    public async Task AutomaticHardcoverSyncRechecksOptInAfterRateLimitDelay()
+    {
+        await using var harness = await NewsTestHarness.CreateAsync();
+        await using var db = harness.NewContext();
+        var runtime = await ExternalIntegrationAccountTests.SeedOnlineAccountsAsync(db, learnersEnabled: true);
+        var userId = NewsTestHarness.OtherUserId;
+        var settings = await db.UserSettings.SingleAsync(row => row.UserId == userId);
+        settings.HardcoverSyncEnabled = true;
+        settings.HardcoverApiToken = "synthetic-token";
+        var book = new Book { UserId = userId, LanguageId = 1, Title = "Synthetic book", HardcoverBookId = 42, IsFinished = true };
+        db.Books.Add(book);
+        await db.SaveChangesAsync();
+
+        var remote = JsonResponse("""{ "data": { "me": [{ "user_books": [{ "id": 777, "status_id": 2, "user_book_reads": [] }] }] } }""");
+        remote.Headers.Add("RateLimit", "\"Free\";r=1;t=4");
+        var handler = new QueueMessageHandler([remote]);
+        var service = CreateService(db, handler, accountRuntime: runtime);
+        var clock = harness.Time.GetUtcNow();
+        service.UtcNow = () => clock;
+        service.DelayAsync = async (delay, ct) =>
+        {
+            await using var revoke = harness.NewContext();
+            (await revoke.UserSettings.SingleAsync(row => row.UserId == userId, ct)).HardcoverSyncEnabled = false;
+            await revoke.SaveChangesAsync(ct);
+            clock += delay;
+        };
+
+        var error = await Assert.ThrowsAsync<HardcoverConfigurationException>(
+            () => service.SyncProgressAsync(userId, book.BookId, requireSyncEnabled: true));
+
+        Assert.Equal("Hardcover sync is disabled.", error.Message);
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Equal("synthetic-token", handler.LastAuthorizationParameter);
+        Assert.NotNull((await db.Books.AsNoTracking().SingleAsync()).HardcoverPendingFinishAfterReadId);
     }
 
     [Fact]
@@ -3389,7 +3474,8 @@ public class HardcoverServiceTests
         bool externalWritesDisabled = false,
         HardcoverRateLimiter? rateLimiter = null,
         HardcoverOperationLock? operationLock = null,
-        Uri? baseAddress = null)
+        Uri? baseAddress = null,
+        AccountRuntime? accountRuntime = null)
     {
         return new HardcoverService(
             context,
@@ -3398,7 +3484,8 @@ public class HardcoverServiceTests
             NullLogger<HardcoverService>.Instance,
             Microsoft.Extensions.Options.Options.Create(new ExternalWritesOptions { Disabled = externalWritesDisabled }),
             rateLimiter,
-            operationLock);
+            operationLock,
+            accountRuntime);
     }
 
     private static AppDbContext CreateContext()

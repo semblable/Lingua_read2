@@ -15,6 +15,7 @@ using System.Text; // Added for StreamReader encoding
 using System.Text.Json;
 using System.Text.RegularExpressions; // Added for Regex HTML stripping
 using VersOne.Epub; // Added for EPUB parsing
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
@@ -1287,8 +1288,11 @@ namespace LinguaReadApi.Controllers
             {
                 return BadRequest("No audio files uploaded.");
             }
+            if (PilotSession && uploadDto.Files.Count > AudioImportLimits.FileCount)
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, "Too many audio tracks in this upload.");
 
             var userId = GetUserId();
+            var cancellationToken = ControllerContext.HttpContext?.RequestAborted ?? CancellationToken.None;
 
             // 1. Verify book exists and belongs to user
             var book = await _context.Books
@@ -1316,6 +1320,7 @@ namespace LinguaReadApi.Controllers
             {
                 foreach (var file in uploadDto.Files)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (file.Length == 0) continue;
 
                     var fileExtension = Path.GetExtension(UploadFileName.Get(file.FileName))?.ToLowerInvariant();
@@ -1336,7 +1341,7 @@ namespace LinguaReadApi.Controllers
                     {
                         // Cleanup owns a path only after this request has created it.
                         savedFilePaths.Add(absoluteFilePath);
-                        await file.CopyToAsync(stream);
+                        await file.CopyToAsync(stream, cancellationToken);
                     }
 
                     var newTrack = new AudiobookTrack
@@ -1355,6 +1360,7 @@ namespace LinguaReadApi.Controllers
                 }
 
                 // 4. Add new tracks to context and save
+                cancellationToken.ThrowIfCancellationRequested();
                 _context.AudiobookTracks.AddRange(addedTracks);
                 await _context.SaveChangesAsync();
 
@@ -2984,7 +2990,7 @@ namespace LinguaReadApi.Controllers
                     if (totalTexts > 0 && finishedTexts >= totalTexts)
                     {
                         book.IsFinished = true;
-                        if (!PilotSession && !wasFinished) book.QueueHardcoverFinish(now);
+                        if (!wasFinished && await MayQueueHardcoverSyncAsync(userId)) book.QueueHardcoverFinish(now);
                         completionPercentage = 100.0;
                     }
                     else
@@ -3058,7 +3064,6 @@ namespace LinguaReadApi.Controllers
             {
                 return BadRequest("Rating must be between 0.5 and 5.0.");
             }
-
             var errorResult = await LessonStudyActivity.AtomicAsync<IActionResult?>(_context, userId, async () =>
             {
                 var book = await _context.Books
@@ -3067,6 +3072,7 @@ namespace LinguaReadApi.Controllers
                     .FirstOrDefaultAsync();
                 if (book == null) return NotFound("Book not found");
 
+                var mayQueueHardcover = await MayQueueHardcoverSyncAsync(userId);
                 var undo = ReadFinishUndo(book);
                 if (!book.IsFinished)
                 {
@@ -3089,10 +3095,10 @@ namespace LinguaReadApi.Controllers
                     }
                     book.LastReadAt = finishedAt;
                     book.IsFinished = true;
-                    if (!PilotSession) book.QueueHardcoverFinish(finishedAt);
+                    if (mayQueueHardcover) book.QueueHardcoverFinish(finishedAt);
                 }
 
-                if (!PilotSession && rating is { } value)
+                if (mayQueueHardcover && rating is { } value)
                 {
                     book.HardcoverPendingRating = Math.Round(value * 2m, MidpointRounding.AwayFromZero) / 2m;
                     book.HardcoverPendingRatingId = Guid.NewGuid();
@@ -3493,7 +3499,7 @@ namespace LinguaReadApi.Controllers
 
         private async Task TriggerHardcoverProgressSyncAsync(Guid userId, int bookId)
         {
-            if (PilotSession) return;
+            if (!await MayQueueHardcoverSyncAsync(userId)) return;
             if (_hardcoverSyncChannel != null)
             {
                 if (!_hardcoverSyncChannel.TryEnqueue(new HardcoverSyncRequest(userId, bookId)))
@@ -3516,6 +3522,22 @@ namespace LinguaReadApi.Controllers
             {
                 _logger.LogWarning(ex, "Hardcover progress sync failed for book {BookId}", bookId);
             }
+        }
+
+        private async Task<bool> MayQueueHardcoverSyncAsync(Guid userId)
+        {
+            if (!PilotSession) return true;
+            var services = HttpContext.RequestServices;
+            if (services.GetService<Microsoft.Extensions.Options.IOptions<ExternalWritesOptions>>()?.Value.Disabled == true)
+                return false;
+            if (services.GetService<AccountRuntime>() is not { IsNewMode: true } runtime)
+                return false;
+
+            var activeOwners = AccountWorkEligibility.ActiveOwners(_context, runtime);
+            var token = await _context.UserSettings.AsNoTracking()
+                .Where(settings => settings.UserId == userId && settings.HardcoverSyncEnabled && activeOwners.Contains(settings.UserId))
+                .Select(settings => settings.HardcoverApiToken).SingleOrDefaultAsync();
+            return !string.IsNullOrWhiteSpace(token);
         }
 
         private sealed class StructuredEpubImportResult

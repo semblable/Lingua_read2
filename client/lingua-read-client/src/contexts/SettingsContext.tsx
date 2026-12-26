@@ -54,6 +54,7 @@ export type Settings = {
   wiktionaryRichDisplay: boolean;
   // Secrets are write-only: the server returns only whether one is configured, never the value.
   hasWiktionaryAccessToken: boolean;
+  hasDeepLApiKey: boolean;
   hasAzureTranslatorKey: boolean;
   azureTranslatorRegion: string;
   hasGoogleTranslateApiKey: boolean;
@@ -154,6 +155,7 @@ const defaultSettings: Settings = {
   wordTranslationProvider: 'deepl',
   wiktionaryRichDisplay: false,
   hasWiktionaryAccessToken: false,
+  hasDeepLApiKey: false,
   hasAzureTranslatorKey: false,
   azureTranslatorRegion: '',
   hasGoogleTranslateApiKey: false,
@@ -275,6 +277,7 @@ export const mergeSettings = (
       d.wordTranslationProvider || base.wordTranslationProvider,
     wiktionaryRichDisplay: d.wiktionaryRichDisplay ?? base.wiktionaryRichDisplay,
     hasWiktionaryAccessToken: d.hasWiktionaryAccessToken ?? base.hasWiktionaryAccessToken,
+    hasDeepLApiKey: d.hasDeepLApiKey ?? base.hasDeepLApiKey,
     hasAzureTranslatorKey: d.hasAzureTranslatorKey ?? base.hasAzureTranslatorKey,
     azureTranslatorRegion: d.azureTranslatorRegion ?? base.azureTranslatorRegion,
     hasGoogleTranslateApiKey: d.hasGoogleTranslateApiKey ?? base.hasGoogleTranslateApiKey,

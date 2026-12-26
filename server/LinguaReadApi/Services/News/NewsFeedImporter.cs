@@ -102,6 +102,7 @@ namespace LinguaReadApi.Services.News
         private readonly ILogger<NewsFeedImporter> _logger;
         private readonly TimeProvider _timeProvider;
         private readonly IWebHostEnvironment? _environment;
+        private readonly Authorization.AccountRuntime? _accountRuntime;
 
         // Same shape as the EPUB import writes (BooksController), so the reader treats both alike.
         private static readonly JsonSerializerOptions StructuredContentJsonOptions = new(JsonSerializerDefaults.Web)
@@ -121,7 +122,8 @@ namespace LinguaReadApi.Services.News
             NewsFeedLocks locks,
             ILogger<NewsFeedImporter> logger,
             TimeProvider? timeProvider = null,
-            IWebHostEnvironment? environment = null)
+            IWebHostEnvironment? environment = null,
+            Authorization.AccountRuntime? accountRuntime = null)
         {
             _context = context;
             _fetcher = fetcher;
@@ -130,6 +132,7 @@ namespace LinguaReadApi.Services.News
             _logger = logger;
             _timeProvider = timeProvider ?? TimeProvider.System;
             _environment = environment;
+            _accountRuntime = accountRuntime;
         }
 
         private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
@@ -141,8 +144,9 @@ namespace LinguaReadApi.Services.News
         /// Loads the feed at <paramref name="url"/>, or, for a web page, the first feed it links to.
         /// Throws <see cref="NewsFetchException"/> with a message for the user when there is none.
         /// </summary>
-        public async Task<FeedDiscovery> DiscoverAsync(Uri url, CancellationToken cancellationToken)
+        public async Task<FeedDiscovery> DiscoverAsync(Uri url, CancellationToken cancellationToken, Guid? owner = null)
         {
+            if (!await CanUseNewsAsync(owner, cancellationToken)) throw new NewsFetchException("News is unavailable for this account.");
             var document = await _fetcher.GetAsync(url, cancellationToken);
             if (FeedParser.TryParse(document.Body, document.FinalUrl, out var feed))
             {
@@ -151,6 +155,7 @@ namespace LinguaReadApi.Services.News
 
             foreach (var link in FeedParser.DiscoverFeedLinks(document.DecodeText(), document.FinalUrl).Take(3))
             {
+                if (!await CanUseNewsAsync(owner, cancellationToken)) throw new NewsFetchException("News is unavailable for this account.");
                 try
                 {
                     var linked = await _fetcher.GetAsync(link, cancellationToken);
@@ -167,17 +172,22 @@ namespace LinguaReadApi.Services.News
             throw new NewsFetchException("That address isn't an RSS or Atom feed, and the page doesn't link to one.");
         }
 
+        internal Task<bool> CanUseNewsAsync(Guid? owner, CancellationToken cancellationToken) =>
+            _accountRuntime?.IsNewMode != true ? Task.FromResult(true) : owner.HasValue
+                ? Authorization.AccountWorkEligibility.IsActiveAsync(_context, _accountRuntime, owner.Value, cancellationToken)
+                : Task.FromResult(false);
+
         /// <summary>Checks one feed now. Never throws for feed or network problems; they end up in the result.</summary>
-        public Task<NewsImportResult> ImportAsync(int newsFeedId, CancellationToken cancellationToken) =>
-            WithFeedLockAsync(newsFeedId, () => ImportLockedAsync(newsFeedId, cancellationToken), cancellationToken);
+        public Task<NewsImportResult> ImportAsync(int newsFeedId, CancellationToken cancellationToken, Guid? owner = null, bool scheduled = false) =>
+            WithFeedLockAsync(newsFeedId, () => ImportLockedAsync(newsFeedId, owner, scheduled, cancellationToken), cancellationToken);
 
         /// <summary>
         /// Imports the entries the user picked (by <see cref="HashKey"/>), newest first, whatever the
         /// daily limit. One skipped before is tried again; one already imported is left alone. Never
         /// throws for feed or network problems; they end up in the result.
         /// </summary>
-        public Task<NewsImportResult> ImportSelectedAsync(int newsFeedId, IReadOnlyCollection<string> keys, CancellationToken cancellationToken) =>
-            WithFeedLockAsync(newsFeedId, () => ImportSelectedLockedAsync(newsFeedId, keys, cancellationToken), cancellationToken);
+        public Task<NewsImportResult> ImportSelectedAsync(int newsFeedId, IReadOnlyCollection<string> keys, CancellationToken cancellationToken, Guid? owner = null) =>
+            WithFeedLockAsync(newsFeedId, () => ImportSelectedLockedAsync(newsFeedId, keys, owner, cancellationToken), cancellationToken);
 
         private async Task<NewsImportResult> WithFeedLockAsync(int newsFeedId, Func<Task<NewsImportResult>> import, CancellationToken cancellationToken)
         {
@@ -201,11 +211,13 @@ namespace LinguaReadApi.Services.News
         /// with what the import made of it, for choosing articles. Changes nothing. Throws
         /// <see cref="NewsFetchException"/> when the feed can't be loaded.
         /// </summary>
-        public async Task<IReadOnlyList<NewsFeedEntryInfo>> BrowseAsync(int newsFeedId, CancellationToken cancellationToken)
+        public async Task<IReadOnlyList<NewsFeedEntryInfo>> BrowseAsync(int newsFeedId, CancellationToken cancellationToken, Guid? owner = null)
         {
-            var feed = await _context.NewsFeeds.AsNoTracking().FirstOrDefaultAsync(f => f.NewsFeedId == newsFeedId, cancellationToken)
+            var feed = await FeedQuery(newsFeedId, owner, scheduled: false).AsNoTracking().SingleOrDefaultAsync(cancellationToken)
                 ?? throw new NewsFetchException("Feed not found.");
             var (parsed, feedUrl) = await LoadFeedAsync(feed, cancellationToken);
+            if (!await CanContinueImportAsync(feed, scheduled: false, cancellationToken))
+                throw new NewsFetchException("This feed is unavailable.");
 
             var entries = Keyed(parsed).Take(MaxBrowseEntries).ToList();
             var keys = entries.Select(x => x.Key).ToList();
@@ -221,7 +233,7 @@ namespace LinguaReadApi.Services.News
                 .ToList();
             var textIdByLink = (await _context.Texts
                     .AsNoTracking()
-                    .Where(t => t.NewsFeedId == feed.NewsFeedId && t.SourceUrl != null && links.Contains(t.SourceUrl))
+                    .Where(t => t.NewsFeedId == feed.NewsFeedId && t.UserId == feed.UserId && t.SourceUrl != null && links.Contains(t.SourceUrl))
                     .Select(t => new { t.TextId, t.SourceUrl })
                     .ToListAsync(cancellationToken))
                 .GroupBy(t => t.SourceUrl!)
@@ -241,9 +253,9 @@ namespace LinguaReadApi.Services.News
                 .ToList();
         }
 
-        private async Task<NewsImportResult> ImportLockedAsync(int newsFeedId, CancellationToken cancellationToken)
+        private async Task<NewsImportResult> ImportLockedAsync(int newsFeedId, Guid? owner, bool scheduled, CancellationToken cancellationToken)
         {
-            var feed = await _context.NewsFeeds.FirstOrDefaultAsync(f => f.NewsFeedId == newsFeedId, cancellationToken);
+            var feed = await FeedQuery(newsFeedId, owner, scheduled).SingleOrDefaultAsync(cancellationToken);
             if (feed == null)
             {
                 return new NewsImportResult(false, 0, 0, "Feed not found.");
@@ -262,10 +274,12 @@ namespace LinguaReadApi.Services.News
             Uri feedUrl;
             try
             {
+                if (!await CanContinueImportAsync(feed, scheduled, cancellationToken)) return Unavailable();
                 (parsed, feedUrl) = await LoadFeedAsync(feed, cancellationToken);
             }
             catch (NewsFetchException ex)
             {
+                if (!await CanContinueImportAsync(feed, scheduled, cancellationToken)) return Unavailable();
                 feed.LastError = Truncate(ex.Message, NewsFeed.MaxErrorLength);
                 feed.ConsecutiveFailures++;
                 await _context.SaveChangesAsync(cancellationToken);
@@ -294,6 +308,7 @@ namespace LinguaReadApi.Services.News
             foreach (var (entry, key) in entries.Where(x => !knownKeys.Contains(x.Key)))
             {
                 if (batch.Imported.Count >= room) break;
+                if (!await CanContinueImportAsync(feed, scheduled, cancellationToken)) return Unavailable();
 
                 var article = ArticleFromFeed(entry, feedUrl);
                 if (article == null && entry.Link != null)
@@ -311,7 +326,7 @@ namespace LinguaReadApi.Services.News
                 }
 
                 var item = new NewsFeedItem { NewsFeedId = feed.NewsFeedId, ItemKey = key, FirstSeenAt = now, LastSeenAt = now };
-                await AddArticleAsync(feed, entry, item, article, now, batch, cancellationToken);
+                await AddArticleAsync(feed, entry, item, article, now, batch, scheduled, cancellationToken);
             }
 
             feed.LastSuccessAt = now;
@@ -325,7 +340,7 @@ namespace LinguaReadApi.Services.News
                 .Where(i => i.NewsFeedId == feed.NewsFeedId && i.LastSeenAt < forgetBefore && !keys.Contains(i.ItemKey))
                 .ToListAsync(cancellationToken));
 
-            await SaveBatchAsync(batch, cancellationToken);
+            if (!await SaveBatchAsync(feed, batch, scheduled, cancellationToken)) return Unavailable();
 
             if (batch.Imported.Count > 0 || batch.Skipped > 0 || batch.Unreachable > 0)
             {
@@ -338,9 +353,9 @@ namespace LinguaReadApi.Services.News
             };
         }
 
-        private async Task<NewsImportResult> ImportSelectedLockedAsync(int newsFeedId, IReadOnlyCollection<string> keys, CancellationToken cancellationToken)
+        private async Task<NewsImportResult> ImportSelectedLockedAsync(int newsFeedId, IReadOnlyCollection<string> keys, Guid? owner, CancellationToken cancellationToken)
         {
-            var feed = await _context.NewsFeeds.FirstOrDefaultAsync(f => f.NewsFeedId == newsFeedId, cancellationToken);
+            var feed = await FeedQuery(newsFeedId, owner, scheduled: false).SingleOrDefaultAsync(cancellationToken);
             if (feed == null)
             {
                 return new NewsImportResult(false, 0, 0, "Feed not found.");
@@ -371,6 +386,7 @@ namespace LinguaReadApi.Services.News
             var importedTexts = new Dictionary<string, Text>();
             foreach (var (entry, key) in entries)
             {
+                if (!await CanContinueImportAsync(feed, scheduled: false, cancellationToken)) return Unavailable();
                 var item = existing.GetValueOrDefault(key);
                 if (item is { Imported: true })
                 {
@@ -402,7 +418,7 @@ namespace LinguaReadApi.Services.News
                     item.FirstSeenAt = now;
                     item.LastSeenAt = now;
                 }
-                if (await AddArticleAsync(feed, entry, item, article, now, batch, cancellationToken) is { } text)
+                if (await AddArticleAsync(feed, entry, item, article, now, batch, scheduled: false, cancellationToken) is { } text)
                 {
                     importedTexts[key] = text;
                 }
@@ -412,7 +428,7 @@ namespace LinguaReadApi.Services.News
                 }
             }
 
-            await SaveBatchAsync(batch, cancellationToken);
+            if (!await SaveBatchAsync(feed, batch, scheduled: false, cancellationToken)) return Unavailable();
 
             outcomes.AddRange(importedTexts.Select(pair => new NewsEntryOutcome(pair.Key, NewsEntryStatus.Imported, pair.Value.TextId)));
             var gone = wanted.Where(key => entries.All(x => x.Key != key)).ToList();
@@ -428,6 +444,29 @@ namespace LinguaReadApi.Services.News
                 Unreachable = batch.Unreachable
             };
         }
+
+        private IQueryable<NewsFeed> FeedQuery(int id, Guid? owner, bool scheduled)
+        {
+            var query = _context.NewsFeeds.Where(feed => feed.NewsFeedId == id);
+            if (owner.HasValue) query = query.Where(feed => feed.UserId == owner.Value);
+            if (_accountRuntime is { IsNewMode: true } runtime)
+            {
+                if (!owner.HasValue) return query.Where(_ => false);
+                var activeOwners = Authorization.AccountWorkEligibility.ActiveOwners(_context, runtime);
+                query = query.Where(feed => activeOwners.Contains(feed.UserId));
+                if (scheduled)
+                    query = query.Where(feed => feed.Enabled && _context.UserSettings.Any(
+                        settings => settings.UserId == feed.UserId && settings.NewsImportEnabled));
+            }
+            return query;
+        }
+
+        private Task<bool> CanContinueImportAsync(NewsFeed feed, bool scheduled, CancellationToken cancellationToken) =>
+            _accountRuntime?.IsNewMode == true
+                ? FeedQuery(feed.NewsFeedId, feed.UserId, scheduled).AnyAsync(cancellationToken)
+                : Task.FromResult(true);
+
+        private static NewsImportResult Unavailable() => new(false, 0, 0, "This feed is unavailable.");
 
         // The feed's document, parsed; throws NewsFetchException (with a message for the user) when it can't be.
         private async Task<(ParsedFeed Feed, Uri Url)> LoadFeedAsync(NewsFeed feed, CancellationToken cancellationToken)
@@ -469,7 +508,7 @@ namespace LinguaReadApi.Services.News
             public List<Text> Imported { get; } = new();
             public List<PendingPhoto> Photos { get; } = new();
             public int Skipped { get; set; }
-            public int? FolderId { get; set; }
+            public Folder? Folder { get; set; }
 
             // Entries whose page couldn't be loaded right now, and why the first one couldn't.
             public int Unreachable { get; set; }
@@ -489,10 +528,10 @@ namespace LinguaReadApi.Services.News
         /// Adds <paramref name="article"/> as a text in the feed's folder, with its lead photo
         /// downloaded, and records the entry as imported; or, when it's missing or too short,
         /// records the entry as skipped. <paramref name="item"/> may be new or already tracked.
-        /// Returns the text, or null when skipped. Nothing is saved except a folder made for it.
+        /// Returns the text, or null when skipped. The batch saves the article and its folder together.
         /// </summary>
         private async Task<Text?> AddArticleAsync(
-            NewsFeed feed, FeedEntry entry, NewsFeedItem item, ExtractedArticle? article, DateTime now, ImportBatch batch, CancellationToken cancellationToken)
+            NewsFeed feed, FeedEntry entry, NewsFeedItem item, ExtractedArticle? article, DateTime now, ImportBatch batch, bool scheduled, CancellationToken cancellationToken)
         {
             if (article == null || article.WordCount < MinArticleWords)
             {
@@ -502,10 +541,7 @@ namespace LinguaReadApi.Services.News
                 return null;
             }
 
-            // The folder first: making it saves, and an imported entry saved before its text
-            // would be lost for good if the check were cancelled before the end (a photo
-            // download, an aborted "Fetch now"), while still counting toward the daily limit.
-            batch.FolderId ??= await EnsureFolderAsync(feed, now, cancellationToken);
+            batch.Folder ??= await EnsureFolderAsync(feed, now, cancellationToken);
             item.Imported = true;
             if (_context.Entry(item).State == EntityState.Detached) _context.NewsFeedItems.Add(item);
             var text = new Text
@@ -516,8 +552,7 @@ namespace LinguaReadApi.Services.News
                 Content = article.Content,
                 LanguageId = feed.LanguageId,
                 UserId = feed.UserId,
-                FolderId = batch.FolderId,
-                SortOrder = await LibrarySortOrder.MaxAsync(_context, feed.UserId, batch.FolderId) + 1,
+                Folder = batch.Folder,
                 CreatedAt = now,
                 LastAccessedAt = null,
                 WordLinkingStatus = "processing",
@@ -530,7 +565,7 @@ namespace LinguaReadApi.Services.News
             // Downloaded now, before anything is saved, so the article appears with its photo:
             // a text's ETag only changes with its stats, and a reader who opened it during a
             // slow download would keep the copy without one.
-            if (await DownloadLeadPhotoAsync(LeadImage.Candidates(article, entry), cancellationToken) is { } photo)
+            if (await DownloadLeadPhotoAsync(feed, LeadImage.Candidates(article, entry), scheduled, cancellationToken) is { } photo)
             {
                 batch.Photos.Add(new PendingPhoto(text, article.Paragraphs, photo));
             }
@@ -541,14 +576,14 @@ namespace LinguaReadApi.Services.News
         /// Puts the batch's texts on top of their folder, saves everything tracked, then stores the
         /// photos and queues the texts for word linking.
         /// </summary>
-        private async Task SaveBatchAsync(ImportBatch batch, CancellationToken cancellationToken)
+        private async Task<bool> SaveBatchAsync(NewsFeed feed, ImportBatch batch, bool scheduled, CancellationToken cancellationToken)
         {
             if (batch.Imported.Count > 0)
             {
                 // Newest on top of the folder in its manual order: a lower SortOrder than everything
                 // already there (the query only sees saved texts), the newest lowest.
                 var sortOrder = await _context.Texts
-                    .Where(t => t.FolderId == batch.FolderId)
+                    .Where(t => t.UserId == feed.UserId && t.FolderId == batch.Folder!.FolderId)
                     .MinAsync(t => (int?)t.SortOrder, cancellationToken) ?? 0;
                 for (var i = batch.Imported.Count - 1; i >= 0; i--)
                 {
@@ -556,6 +591,7 @@ namespace LinguaReadApi.Services.News
                 }
             }
 
+            if (!await CanContinueImportAsync(feed, scheduled, cancellationToken)) return false;
             await _context.SaveChangesAsync(cancellationToken);
 
             // The photo file is named after the text's id, so it's stored once the texts are saved.
@@ -564,8 +600,9 @@ namespace LinguaReadApi.Services.News
             foreach (var text in batch.Imported)
             {
                 await _wordLinkingChannel.Writer.WriteAsync(
-                    new WordLinkingRequest(text.TextId, text.Content, text.LanguageId, text.UserId), cancellationToken);
+                    new WordLinkingRequest(text.TextId, _accountRuntime?.IsNewMode == true ? "" : text.Content, text.LanguageId, text.UserId), cancellationToken);
             }
+            return true;
         }
 
         private static string ResultMessage(ImportBatch batch, int room, int perDay)
@@ -690,10 +727,11 @@ namespace LinguaReadApi.Services.News
         }
 
         // The first candidate that downloads as a real picture of a sensible size.
-        private async Task<LeadPhoto?> DownloadLeadPhotoAsync(IReadOnlyList<ImageCandidate> candidates, CancellationToken cancellationToken)
+        private async Task<LeadPhoto?> DownloadLeadPhotoAsync(NewsFeed feed, IReadOnlyList<ImageCandidate> candidates, bool scheduled, CancellationToken cancellationToken)
         {
             foreach (var candidate in candidates)
             {
+                if (!await CanContinueImportAsync(feed, scheduled, cancellationToken)) return null;
                 try
                 {
                     var image = await _fetcher.GetImageAsync(candidate.Url, LeadImage.MaxBytes, cancellationToken);
@@ -768,12 +806,12 @@ namespace LinguaReadApi.Services.News
         /// The folder the feed's articles go to: its own, else News › &lt;feed title&gt; (made if
         /// missing, reused if the user already has one by that name).
         /// </summary>
-        private async Task<int> EnsureFolderAsync(NewsFeed feed, DateTime now, CancellationToken cancellationToken)
+        private async Task<Folder> EnsureFolderAsync(NewsFeed feed, DateTime now, CancellationToken cancellationToken)
         {
             if (feed.FolderId is int existing &&
-                await _context.Folders.AnyAsync(f => f.FolderId == existing && f.UserId == feed.UserId, cancellationToken))
+                await _context.Folders.SingleOrDefaultAsync(f => f.FolderId == existing && f.UserId == feed.UserId, cancellationToken) is { } ownedFolder)
             {
-                return existing;
+                return ownedFolder;
             }
 
             var root = await _context.Folders
@@ -790,7 +828,6 @@ namespace LinguaReadApi.Services.News
                     CreatedAt = now
                 };
                 _context.Folders.Add(root);
-                await _context.SaveChangesAsync(cancellationToken);
             }
 
             var name = Truncate(feed.Title, NewsFeed.MaxTitleLength);
@@ -803,18 +840,17 @@ namespace LinguaReadApi.Services.News
                 folder = new Folder
                 {
                     Name = name,
-                    ParentFolderId = root.FolderId,
+                    ParentFolder = root,
                     LanguageId = feed.LanguageId,
                     UserId = feed.UserId,
                     SortOrder = await NextFolderSortOrderAsync(feed.UserId, root.FolderId, cancellationToken),
                     CreatedAt = now
                 };
                 _context.Folders.Add(folder);
-                await _context.SaveChangesAsync(cancellationToken);
             }
 
-            feed.FolderId = folder.FolderId;
-            return folder.FolderId;
+            feed.Folder = folder;
+            return folder;
         }
 
         private async Task<int> NextFolderSortOrderAsync(Guid userId, int? parentFolderId, CancellationToken cancellationToken) =>
@@ -829,17 +865,27 @@ namespace LinguaReadApi.Services.News
         /// </summary>
         public async Task<int> DeleteUnopenedArticlesAsync(Guid userId, int days, CancellationToken cancellationToken)
         {
+            days = await CurrentRetentionDaysAsync(userId, days, cancellationToken);
             if (days <= 0) return 0;
             var cutoff = UtcNow.AddDays(-days);
             var stale = await _context.Texts
                 .Where(t => t.UserId == userId && t.NewsFeedId != null && t.LastAccessedAt == null && !t.IsFinished && t.CreatedAt < cutoff)
                 .ToListAsync(cancellationToken);
-            if (stale.Count == 0) return 0;
+            if (stale.Count == 0 || await CurrentRetentionDaysAsync(userId, days, cancellationToken) != days) return 0;
             _context.Texts.RemoveRange(stale);
             await _context.SaveChangesAsync(cancellationToken);
             BookAssetStorage.DeleteNewsImages(userId, stale.Select(t => t.TextId), _logger, WebRoot, _environment);
             _logger.LogInformation("Deleted {Count} unopened news articles older than {Days} days for user {UserId}", stale.Count, days, userId);
             return stale.Count;
+        }
+
+        private Task<int> CurrentRetentionDaysAsync(Guid userId, int days, CancellationToken cancellationToken)
+        {
+            if (_accountRuntime is not { IsNewMode: true } runtime) return Task.FromResult(days);
+            var activeOwners = Authorization.AccountWorkEligibility.ActiveOwners(_context, runtime);
+            return _context.UserSettings
+                .Where(settings => settings.UserId == userId && settings.NewsImportEnabled && activeOwners.Contains(settings.UserId))
+                .Select(settings => settings.NewsDeleteUnreadAfterDays).SingleOrDefaultAsync(cancellationToken);
         }
 
         /// <summary>

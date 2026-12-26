@@ -90,8 +90,16 @@ internal static class PersonalBackupSchema
                 .ToDictionary(name => name, name => Field(type, name), StringComparer.Ordinal);
         internal Task<List<object>> LoadAsync(AppDbContext db, Guid userId, CancellationToken ct) => load(db, userId, ct);
 
-        internal Dictionary<string, JsonElement> Encode(object row) => Fields.ToDictionary(
-            pair => pair.Key, pair => JsonSerializer.SerializeToElement(pair.Value.GetValue(row), pair.Value.PropertyType, Json));
+        internal void WriteEncoded(Utf8JsonWriter writer, object row)
+        {
+            writer.WriteStartObject();
+            foreach (var (name, field) in Fields)
+            {
+                writer.WritePropertyName(name);
+                JsonSerializer.Serialize(writer, field.GetValue(row), field.PropertyType, Json);
+            }
+            writer.WriteEndObject();
+        }
 
         internal object Decode(Dictionary<string, JsonElement> raw, Guid owner)
         {
@@ -103,7 +111,13 @@ internal static class PersonalBackupSchema
                 Check(raw.TryGetValue(name, out var value), $"The {Name} record is missing a required field.");
                 if (value.ValueKind == JsonValueKind.Null && field.PropertyType.IsValueType)
                     Check(Nullable.GetUnderlyingType(field.PropertyType) != null, $"The {Name} record contains an unexpected null.");
-                field.SetValue(row, value.Deserialize(field.PropertyType, Json));
+                var parsed = value.Deserialize(field.PropertyType, Json);
+                if (parsed is DateTime dt)
+                {
+                    Check(dt.Kind != DateTimeKind.Unspecified, $"The {Name} record contains a timestamp without UTC offset.");
+                    parsed = dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt;
+                }
+                field.SetValue(row, parsed);
             }
             Check(Validator.TryValidateObject(row, new ValidationContext(row), null, validateAllProperties: true),
                 $"The backup contains an invalid {Name} record.");
@@ -149,7 +163,7 @@ internal static class PersonalBackupSchema
             rows.Add(table.Type, raw!.Select(row => table.Decode(row, userId)).ToList());
         }
         Check(rows[typeof(UserSettings)].Count <= 1, "The backup contains multiple preference records.");
-        return new Rows(backup, rows);
+        return new Rows(backup with { Study = [] }, rows);
     }
 
     internal static Dictionary<Type, HashSet<long>> Inventory(Rows rows) => Tables.Where(t => t.Id != null)
@@ -282,6 +296,53 @@ internal static class PersonalBackupSchema
                 Check(chain.Add(cursor.Value), "The backup contains a circular folder hierarchy.");
             visited.UnionWith(chain);
         }
+
+        // Cross-entity language consistency and enum bounds.
+        var bookLanguages = rows.Get<Book>().ToDictionary(book => book.BookId, book => book.LanguageId);
+        foreach (var text in rows.Get<Text>())
+            Check(text.BookId == null || bookLanguages[text.BookId.Value] == text.LanguageId,
+                "A chapter's language does not match its book.");
+        var wordLanguages = rows.Get<Word>().ToDictionary(word => word.WordId, word => word.LanguageId);
+        var deckLanguages = rows.Get<SrsNamedDeck>().ToDictionary(deck => deck.SrsNamedDeckId, deck => deck.LanguageId);
+        foreach (var card in rows.Get<SrsCardReview>())
+            Check(card.NamedDeckId == null || deckLanguages[card.NamedDeckId.Value] == wordLanguages[card.WordId],
+                "A card's named deck uses a different language than its word.");
+        foreach (var search in rows.Get<SrsSavedSearch>())
+            Check(search.DeckId is not int deckId || deckId == 0 || deckLanguages[deckId] == search.LanguageId,
+                "A saved search's deck uses a different language than the search.");
+        foreach (var goal in rows.Get<UserGoal>())
+            Check(Enum.IsDefined(goal.GoalType) && Enum.IsDefined(goal.Mode) && Enum.IsDefined(goal.Recurrence),
+                "The backup contains an invalid goal setting.");
+
+        // Composite PK and unique index invariants so malformed backups fail cleanly in preview.
+        CheckUnique(rows.Get<Word>().Select(w => (w.LanguageId, w.Term)), "The backup contains duplicate vocabulary entries.");
+        CheckUnique(rows.Get<WordTranslation>().Select(t => t.WordId), "The backup contains duplicate word translations.");
+        CheckUnique(rows.Get<TextWord>().Select(tw => (tw.TextId, tw.WordId)), "The backup contains duplicate text-word links.");
+        CheckUnique(rows.Get<BookTag>().Select(bt => (bt.BookId, bt.TagId)), "The backup contains duplicate book-tag links.");
+        CheckUnique(rows.Get<UserBookProgress>().Select(p => p.BookId), "The backup contains duplicate audiobook progress records.");
+        CheckUnique(rows.Get<UserAudioLessonProgress>().Select(p => p.TextId), "The backup contains duplicate audio lesson progress records.");
+        CheckUnique(rows.Get<UserSentenceProgress>().Select(p => p.TextId), "The backup contains duplicate sentence progress records.");
+        CheckUnique(rows.Get<TextBookmark>().Select(b => (b.TextId, b.SentenceIndex)), "The backup contains duplicate bookmarks.");
+        CheckUnique(rows.Get<SrsDeckSettings>().Select(s => s.LanguageId), "The backup contains duplicate deck settings.");
+        CheckUnique(rows.Get<UserLanguageStatistics>().Select(s => s.LanguageId), "The backup contains duplicate language statistics.");
+        CheckUnique(rows.Get<UserGoalPeriod>().Select(p => (p.GoalId, p.PeriodEnd)), "The backup contains duplicate goal periods.");
+        CheckUnique(rows.Get<SrsCardReview>().Select(c => c.WordId), "The backup contains duplicate review cards for a word.");
+        CheckUnique(rows.Get<SrsCardReview>().Where(c => c.PortableSourceId != null).Select(c => c.PortableSourceId!),
+            "The backup contains duplicate portable card IDs.");
+        CheckUnique(rows.Get<SrsReviewLog>().Where(r => r.ClientEventId != null).Select(r => r.ClientEventId!),
+            "The backup contains duplicate review event IDs.");
+        CheckUnique(rows.Get<SrsDeckStudyEntry>().Where(e => e.SrsReviewLogId != null).Select(e => e.SrsReviewLogId!.Value),
+            "The backup contains duplicate deck study entries.");
+        CheckUnique(rows.Get<LessonStudyEvent>().Where(e => e.ClientEventId != null).Select(e => e.ClientEventId!),
+            "The backup contains duplicate lesson study event IDs.");
+        CheckUnique(rows.Get<UserActivity>().Where(a => a.ClientEventId != null).Select(a => a.ClientEventId!),
+            "The backup contains duplicate activity event IDs.");
+    }
+
+    private static void CheckUnique<T>(IEnumerable<T> keys, string message)
+    {
+        var seen = new HashSet<T>();
+        foreach (var key in keys) Check(seen.Add(key), message);
     }
 
     internal static void Check(bool allowed, string message)

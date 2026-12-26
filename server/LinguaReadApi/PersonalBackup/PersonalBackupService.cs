@@ -47,31 +47,51 @@ public sealed class PersonalBackupService(
                 await using var live = OpenDatabase();
                 directory = storage.Create($"export-{Guid.NewGuid():N}");
                 archivePath = Path.Combine(directory, Archive);
+                Rows rows;
                 await using (var tx = await live.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct))
                 {
                     await VerifySessionAsync(live, account, lockForCommit: false, ct);
                     var data = await LoadAsync(live, owner, ct);
+                    // Drop empty/whitespace-only legacy translations that cannot pass restore validation.
+                    data[typeof(WordTranslation)].RemoveAll(item => string.IsNullOrWhiteSpace(((WordTranslation)item).Translation));
                     var revisions = data[typeof(Text)].Cast<Text>().ToDictionary(text => text.TextId,
                         text => LessonStudyActivity.Revision(text.Content, text.LanguageId, text.AudioFilePath));
                     var presets = await PersonalBackupDatabase.ReadPresetsAsync(live, ct);
-                    var rows = new Rows(new PortableBackup(PersonalBackupSchema.Version, presets, [], revisions), data);
+                    rows = new Rows(new PortableBackup(PersonalBackupSchema.Version, presets, [], revisions), data);
+                    if (rows.Get<UserSettings>().SingleOrDefault() is { } settings)
+                    {
+                        if (settings.DefaultLanguageId != 0 && !presets.ContainsKey(settings.DefaultLanguageId))
+                            settings.DefaultLanguageId = 0;
+                        if (settings.CurrentAudiobookTrackId is int currentTrackId &&
+                            !rows.Get<AudiobookTrack>().Any(track => track.Id == currentTrackId))
+                        {
+                            settings.CurrentAudiobookTrackId = null;
+                            settings.CurrentAudiobookPosition = null;
+                        }
+                    }
+                    // Clear missing Hardcover covers so accounts with historically purged cache files can still export.
+                    foreach (var book in rows.Get<Book>())
+                    {
+                        if (book.CoverImagePath is { Length: > 0 } cover &&
+                            cover.TrimStart('/').StartsWith("hardcover-covers/", StringComparison.Ordinal))
+                        {
+                            var use = new PersonalBackupMedia.Use("epub_assets", $"epub_assets/{owner:D}/{book.BookId}",
+                                $"hardcover-covers/{owner:N}", BookId: book.BookId);
+                            if (PersonalBackupMedia.TryFindOwnedFile(storage.WebRoot, cover, use) == null)
+                                book.CoverImagePath = null;
+                        }
+                    }
                     var used = ReferencedLanguages(live, rows);
                     Check(used.Count <= 250 && used.All(presets.ContainsKey), "One or more study records use a missing language preset.");
                     foreach (var unused in presets.Keys.Where(id => !used.Contains(id)).ToArray()) presets.Remove(unused);
-                    if (rows.Get<UserSettings>().SingleOrDefault() is { CurrentAudiobookTrackId: int currentTrackId } settings &&
-                        !rows.Get<AudiobookTrack>().Any(track => track.Id == currentTrackId))
-                    {
-                        settings.CurrentAudiobookTrackId = null;
-                        settings.CurrentAudiobookPosition = null;
-                    }
                     ValidateReferences(live, rows);
                     Check(PersonalBackupDatabase.MapLanguages(presets, presets).Blockers.Count == 0,
                         "This account uses ambiguous or unsupported language presets.");
-
-                    await PersonalBackupArchive.ExportAsync(archivePath, rows, storage.WebRoot, owner,
-                        Math.Min(storage.Limit, remainingExportBytes), ct);
                     await tx.CommitAsync(ct);
                 }
+                // Release the RepeatableRead snapshot before potentially multi-GB ZIP I/O.
+                await PersonalBackupArchive.ExportAsync(archivePath, rows, storage.WebRoot, owner,
+                    Math.Min(storage.Limit, remainingExportBytes), ct);
                 await VerifySessionAsync(live, account, lockForCommit: false, ct);
                 transferLease = storage.RegisterExport(owner, directory, new FileInfo(archivePath).Length);
             }
@@ -137,6 +157,8 @@ public sealed class PersonalBackupService(
                 var required = archive.Rows.Manifest.Languages;
                 (_, blockers) = PersonalBackupDatabase.MapLanguages(required, await PersonalBackupDatabase.ReadPresetsAsync(live, ct));
                 AddMediaQuotaBlockers(archive.EpubBytes, archive.AudioBytes, AudioQuotaGiB, blockers);
+                if (await StudyStorageQuotas.DatabaseFullAsync(live, ct))
+                    blockers.Add("The destination database has reached its storage limit. Contact the host before restoring.");
                 await archive.VerifyMediaAsync(ct);
                 if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
                     blockers.Add("This account acquired study data while the backup was being checked.");
@@ -192,9 +214,11 @@ public sealed class PersonalBackupService(
 
     internal static void AddMediaQuotaBlockers(long imageBytes, long audioBytes, int audioQuotaGiB, List<string> blockers)
     {
+        if (audioQuotaGiB < 1)
+            throw new InvalidOperationException("AccountMedia:QuotaGiB must be a positive whole number.");
         if (imageBytes > AccountEpubQuotaBytes)
             blockers.Add("This backup exceeds the 512 MiB image limit for personal restores. Keep the original account and archive.");
-        if (audioQuotaGiB >= 1 && audioBytes > audioQuotaGiB * 1024L * 1024 * 1024)
+        if (audioBytes > audioQuotaGiB * 1024L * 1024 * 1024)
             blockers.Add($"This backup exceeds the destination's {audioQuotaGiB} GiB audio limit. Keep the original account and archive.");
     }
 
@@ -226,6 +250,9 @@ public sealed class PersonalBackupService(
     {
         var owner = account.User.Id;
         var unpacked = Path.Combine(directory, Unpacked);
+        var commitAttempted = false;
+        var committed = false;
+        var invalidatePreview = false;
         try
         {
             if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
@@ -234,6 +261,8 @@ public sealed class PersonalBackupService(
             var required = archive.Rows.Manifest.Languages;
             var (languages, blockers) = PersonalBackupDatabase.MapLanguages(required, await PersonalBackupDatabase.ReadPresetsAsync(live, ct));
             AddMediaQuotaBlockers(archive.EpubBytes, archive.AudioBytes, AudioQuotaGiB, blockers);
+            if (await StudyStorageQuotas.DatabaseFullAsync(live, ct))
+                blockers.Add("The destination database has reached its storage limit. Contact the host before restoring.");
             if (blockers.Count > 0) throw new PersonalBackupConflict(409, string.Join(" ", blockers));
             await archive.ExtractMediaAsync(unpacked, ct);
 
@@ -273,18 +302,34 @@ public sealed class PersonalBackupService(
                 ActorId = owner, TargetId = owner, Action = CompletedAction(id), Result = "completed", At = clock.GetUtcNow()
             });
             await live.SaveChangesAsync(ct);
-            await tx.CommitAsync(ct);
+            commitAttempted = true;
+            await tx.CommitAsync(CancellationToken.None);
+            committed = true;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or DbUpdateException)
+        {
+            invalidatePreview = !commitAttempted;
+            throw;
         }
         finally
         {
-            // On an ambiguous commit result, keep the journal until the database can tell
-            // us whether to retain or remove the installed files.
-            try
+            // On an ambiguous commit outcome, preserve restore.json until the background sweep
+            // or a subsequent retry can verify whether PostgreSQL finished committing.
+            if (commitAttempted && !committed)
             {
-                await using var recoveryDb = OpenDatabase();
-                await RecoverAsync(recoveryDb, id, directory, CancellationToken.None);
+                logger.LogWarning("Personal backup commit outcome was uncertain; leaving recovery journal for deferred sweep.");
             }
-            catch (Exception ex) { logger.LogWarning(ex, "Personal backup staging will be recovered by the next sweep."); }
+            else
+            {
+                try
+                {
+                    await using var recoveryDb = OpenDatabase();
+                    await RecoverAsync(recoveryDb, id, directory, CancellationToken.None);
+                    if (invalidatePreview && !File.Exists(Path.Combine(directory, JournalRecord)))
+                        storage.DeleteDirectory(directory);
+                }
+                catch (Exception ex) { logger.LogWarning(ex, "Personal backup staging will be recovered by the next sweep."); }
+            }
         }
     }
 
@@ -308,7 +353,18 @@ public sealed class PersonalBackupService(
             try
             {
                 if (await RecoverAsync(live, id, directory, ct)) continue;
-                var pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
+                PersonalBackupStorage.Preview? pending;
+                try
+                {
+                    pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
+                {
+                    // No restore.json exists (RecoverAsync checked it above); drop corrupted preview metadata so the slot is reclaimed.
+                    logger.LogWarning(ex, "Removing corrupted personal backup preview directory {Directory}.", name);
+                    storage.DeleteDirectory(directory);
+                    continue;
+                }
                 // Only replace an owner's preview after its rollback journal was handled.
                 if (pending == null || pending.ExpiresAt <= clock.GetUtcNow() || pending.Owner == replaceOwner)
                     storage.DeleteDirectory(directory);

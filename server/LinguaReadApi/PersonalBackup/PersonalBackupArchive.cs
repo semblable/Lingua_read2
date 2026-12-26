@@ -48,26 +48,31 @@ internal sealed class PersonalBackupArchive : IAsyncDisposable
             Check(zip.Entries.Count == entryCount, "The ZIP entry count is inconsistent.");
             long total = 0;
             var all = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+            var seenIgnoreCase = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in zip.Entries)
             {
                 Check(entry.Length >= 0 && entry.Length <= limit - total &&
                     entry.CompressedLength >= 0 && entry.CompressedLength <= stream.Length,
                     "The expanded backup exceeds the size limit.");
                 total += entry.Length;
-                Check(entry.FullName.Length <= 80 && all.TryAdd(entry.FullName, entry),
+                Check(entry.FullName.Length <= 80 && all.TryAdd(entry.FullName, entry) && seenIgnoreCase.Add(entry.FullName),
                     "The backup has an invalid or duplicate ZIP entry.");
             }
             Check(all.Remove(Manifest, out var manifest) && manifest.Length is > 0 and <= ManifestLimit,
                 "The backup manifest is missing or exceeds 64 MiB.");
-            using var jsonStream = new MemoryStream((int)manifest!.Length);
-            await ReadEntryAsync(manifest, jsonStream, ct);
-            jsonStream.Position = 0;
-            var backup = await JsonSerializer.DeserializeAsync<PortableBackup>(jsonStream, Json, ct);
-            Check(backup != null, "The backup manifest is invalid.");
-            var rows = Decode(backup!, userId);
+            Rows rows;
+            using (var jsonStream = new MemoryStream((int)manifest!.Length))
+            {
+                await ReadEntryAsync(manifest, jsonStream, ct);
+                jsonStream.Position = 0;
+                var backup = await JsonSerializer.DeserializeAsync<PortableBackup>(jsonStream, Json, ct);
+                Check(backup != null, "The backup manifest is invalid.");
+                rows = Decode(backup!, userId);
+            }
             ValidateReferences(db, rows);
 
             var entryDestinations = new Dictionary<string, (string Root, int? NewsTextId)>(StringComparer.Ordinal);
+            var exclusiveAudioEntries = new HashSet<string>(StringComparer.Ordinal);
             long epubBytes = 0;
             long audioBytes = 0;
             PersonalBackupMedia.Transform(rows, userId, (entryName, use) =>
@@ -75,6 +80,8 @@ internal sealed class PersonalBackupArchive : IAsyncDisposable
                 PersonalBackupMedia.ValidateEntryName(entryName, use.Folder);
                 Check(all.TryGetValue(entryName, out var entry) && entry.Length > 0,
                     "An attached media entry is missing or empty.");
+                if (use.Folder is "audio_lessons" or "audiobooks")
+                    Check(exclusiveAudioEntries.Add(entryName), "A backup audio entry is referenced by multiple items.");
                 var destination = (use.DestinationRoot, use.NewsTextId);
                 if (entryDestinations.TryGetValue(entryName, out var existing))
                     Check(existing == destination, "A backup media entry is referenced by multiple incompatible items.");
@@ -130,19 +137,41 @@ internal sealed class PersonalBackupArchive : IAsyncDisposable
             return name;
         });
 
-        var manifest = rows.Manifest with
-        {
-            Study = Tables.ToDictionary(table => table.Name, table => rows.Data[table.Type].Select(table.Encode).ToList())
-        };
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, Json);
-        Check(bytes.Length <= ManifestLimit && bytes.Length <= limit - expanded, "This account exceeds the backup data limit.");
+        var manifestBudget = Math.Min(ManifestLimit, limit - expanded);
+        Check(manifestBudget > 0, "This account exceeds the backup data limit.");
 
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
             128 * 1024, FileOptions.Asynchronous);
         await using (var zip = await ZipArchive.CreateAsync(output, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: null, cancellationToken: ct))
         {
             await using (var manifestStream = await zip.CreateEntry(Manifest, CompressionLevel.Fastest).OpenAsync(ct))
-                await manifestStream.WriteAsync(bytes, ct);
+            await using (var bounded = new BoundedWriteStream(manifestStream, manifestBudget))
+            await using (var writer = new Utf8JsonWriter(bounded))
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("version", rows.Manifest.Version);
+                writer.WritePropertyName("languages");
+                JsonSerializer.Serialize(writer, rows.Manifest.Languages, Json);
+                writer.WritePropertyName("study");
+                writer.WriteStartObject();
+                foreach (var table in Tables)
+                {
+                    writer.WritePropertyName(table.Name);
+                    writer.WriteStartArray();
+                    foreach (var row in rows.Data[table.Type])
+                    {
+                        table.WriteEncoded(writer, row);
+                        if (writer.BytesPending >= 64 * 1024)
+                            await writer.FlushAsync(ct);
+                    }
+                    writer.WriteEndArray();
+                }
+                writer.WriteEndObject();
+                writer.WritePropertyName("studyRevisions");
+                JsonSerializer.Serialize(writer, rows.Manifest.StudyRevisions, Json);
+                writer.WriteEndObject();
+                await writer.FlushAsync(ct);
+            }
 
             foreach (var (name, file, size, modified) in files.Values)
             {
@@ -253,5 +282,42 @@ internal sealed class PersonalBackupArchive : IAsyncDisposable
     {
         await _zip.DisposeAsync();
         await _stream.DisposeAsync();
+    }
+
+    private sealed class BoundedWriteStream(Stream inner, long limit) : Stream
+    {
+        private long _written;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _written;
+        public override long Position { get => _written; set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Check(count <= limit - _written, "This account exceeds the backup data limit.");
+            _written += count;
+            inner.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Check(buffer.Length <= limit - _written, "This account exceeds the backup data limit.");
+            _written += buffer.Length;
+            inner.Write(buffer);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Check(buffer.Length <= limit - _written, "This account exceeds the backup data limit.");
+            _written += buffer.Length;
+            return inner.WriteAsync(buffer, cancellationToken);
+        }
     }
 }

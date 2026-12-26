@@ -107,7 +107,7 @@ namespace LinguaReadApi.Controllers
                 ? createWordDto.Status : Math.Max(word!.Status, createWordDto.Status);
             var translation = createWordDto.ReplaceExisting
                 ? NormalizeTranslationEdit(createWordDto.Translation)
-                : string.IsNullOrEmpty(createWordDto.Translation) ? null : createWordDto.Translation;
+                : string.IsNullOrWhiteSpace(createWordDto.Translation) ? null : createWordDto.Translation.Trim();
             if (word == null && createWordDto.ExpectedRevision != null) return NotFound();
             var edit = ResolveWordEdit(word, createWordDto.ExpectedRevision, editedAt, status,
                 !createWordDto.TranslationOnly || isNew || word!.Status == 0,

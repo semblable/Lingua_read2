@@ -75,15 +75,36 @@ internal sealed class PersonalBackupMedia
             Check(Path.GetFileNameWithoutExtension(fileName) == Number(bookId), "A cover belongs to a different book.");
         if (use.NewsTextId is { } textId)
             Check(Path.GetFileNameWithoutExtension(fileName) == Number(textId), "A news image belongs to a different article.");
-        var directory = webRoot;
+        var file = FindSafeFile(webRoot, root, fileName);
+        if (file == null && use.NewsTextId.HasValue && BookAssetStorage.PreviousNewsWebRoot(webRoot) is { } previousRoot)
+            file = FindSafeFile(previousRoot, root, fileName);
+        Check(file != null, "An attached media file is missing or unsafe.");
+        return file!;
+    }
+
+    internal static FileInfo? TryFindOwnedFile(string webRoot, string path, Use use)
+    {
+        var root = use.OriginRoot ?? use.DestinationRoot;
+        var prefix = root + "/";
+        path = path.TrimStart('/');
+        if (!path.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var fileName = path[prefix.Length..];
+        if (!SafeFileName(fileName, use.Folder)) return null;
+        if (use.OriginRoot != null && use.BookId is { } bookId && Path.GetFileNameWithoutExtension(fileName) != Number(bookId))
+            return null;
+        return FindSafeFile(webRoot, root, fileName);
+    }
+
+    private static FileInfo? FindSafeFile(string baseRoot, string root, string fileName)
+    {
+        var directory = baseRoot;
         foreach (var segment in root.Split('/'))
         {
             directory = Path.Combine(directory, segment);
-            Check(Directory.Exists(directory) && !IsLink(directory), "A media folder is missing or unsafe.");
+            if (!Directory.Exists(directory) || IsLink(directory)) return null;
         }
         var file = new FileInfo(Path.Combine(directory, fileName));
-        Check(file.Exists && !IsLink(file.FullName), "An attached media file is missing or unsafe.");
-        return file;
+        return file.Exists && !IsLink(file.FullName) ? file : null;
     }
 
     internal static void ValidateEntryName(string entryName, string folder)

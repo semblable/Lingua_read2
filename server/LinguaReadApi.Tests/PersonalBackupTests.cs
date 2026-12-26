@@ -305,6 +305,101 @@ public sealed class PersonalBackupTests
         Assert.Empty(blockers);
         PersonalBackupService.AddMediaQuotaBlockers(images + 1, audio + 1, 1, blockers);
         Assert.Collection(blockers, message => Assert.Contains("512 MiB", message), message => Assert.Contains("1 GiB", message));
+        Assert.Throws<InvalidOperationException>(() => PersonalBackupService.AddMediaQuotaBlockers(0, 0, 0, []));
+    }
+
+    [PostgresStudyFact]
+    public async Task ExportAndPreview_SanitizeLegacyEdgeCases_AndRejectInvalidKeysTimestampsAndSharedAudio()
+    {
+        await using var shared = await Installation.CreateAsync(AccountMode.SharedLocal, languageId: 271);
+        var sourceAccount = await shared.AddAccountAsync();
+        var destinationAccount = await shared.AddAccountAsync();
+        var owner = sourceAccount.User.Id;
+        var book = new Book
+        {
+            UserId = owner,
+            LanguageId = shared.LanguageId,
+            Title = "Missing Hardcover Cover",
+            CoverImagePath = $"hardcover-covers/{owner:N}/missing.jpg"
+        };
+        var word = new Word { UserId = owner, LanguageId = shared.LanguageId, Term = "hola", Status = 2 };
+        var audioPath = $"audio_lessons/{owner:D}/lesson.mp3";
+        shared.AddFile(audioPath, "audio-bytes"u8.ToArray());
+        var lesson = new Text
+        {
+            UserId = owner, LanguageId = shared.LanguageId, Title = "Lesson", Content = "hola",
+            IsAudioLesson = true, AudioFilePath = audioPath
+        };
+        shared.Db.AddRange(book, word, lesson,
+            new UserSettings { UserId = owner, Theme = "dark", DefaultLanguageId = 99999 },
+            new UserSettings { UserId = destinationAccount.User.Id, Theme = "light" });
+        await shared.Db.SaveChangesAsync();
+        book.CoverImagePath = $"hardcover-covers/{owner:N}/{book.BookId}.jpg";
+        shared.Db.Add(new WordTranslation { WordId = word.WordId, Translation = "   " });
+        await shared.Db.SaveChangesAsync();
+
+        // 1. Export sanitizes dangling DefaultLanguageId, whitespace-only WordTranslation, and missing Hardcover cover.
+        var bytes = await ExportAsync(shared, sourceAccount);
+        var preview = await shared.Service.PreviewAsync(destinationAccount, new MemoryStream(bytes), default);
+        var previewId = Assert.IsType<Guid>(preview.PreviewId);
+        Assert.Empty(preview.Blockers);
+        Assert.True((await shared.Service.RestoreAsync(destinationAccount, previewId, default)).Completed);
+        var restoredSettings = await shared.Db.UserSettings.AsNoTracking().SingleAsync(s => s.UserId == destinationAccount.User.Id);
+        Assert.Equal(0, restoredSettings.DefaultLanguageId);
+        var restoredBook = await shared.Db.Books.AsNoTracking().SingleAsync(b => b.UserId == destinationAccount.User.Id);
+        Assert.Null(restoredBook.CoverImagePath);
+        Assert.Empty(await shared.Db.WordTranslations.AsNoTracking().Where(t => t.Word.UserId == destinationAccount.User.Id).ToListAsync());
+
+        // 2. Preview rejects duplicate Word(LanguageId, Term), Unspecified DateTime, and shared audio lesson entry.
+        var thirdAccount = await shared.AddAccountAsync();
+        shared.Db.Add(new UserSettings { UserId = thirdAccount.User.Id, Theme = "light" });
+        await shared.Db.SaveChangesAsync();
+
+        var duplicateWordZip = MutateManifest(bytes, manifest =>
+        {
+            var study = (Dictionary<string, object?>)manifest["study"]!;
+            var words = ((JsonElement)study["Word"]!).EnumerateArray().Select(e =>
+                JsonSerializer.Deserialize<Dictionary<string, object?>>(e.GetRawText())!).ToList();
+            var clone = new Dictionary<string, object?>(words[0]) { ["WordId"] = 9999 };
+            words.Add(clone);
+            study["Word"] = words;
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            shared.Service.PreviewAsync(thirdAccount, new MemoryStream(duplicateWordZip), default));
+
+        var unspecifiedDateZip = MutateManifest(bytes, manifest =>
+        {
+            var study = (Dictionary<string, object?>)manifest["study"]!;
+            var books = ((JsonElement)study["Book"]!).EnumerateArray().Select(e =>
+                JsonSerializer.Deserialize<Dictionary<string, object?>>(e.GetRawText())!).ToList();
+            books[0]["CreatedAt"] = "2026-12-21T10:00:00";
+            study["Book"] = books;
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            shared.Service.PreviewAsync(thirdAccount, new MemoryStream(unspecifiedDateZip), default));
+
+        var sharedAudioZip = MutateManifest(bytes, manifest =>
+        {
+            var study = (Dictionary<string, object?>)manifest["study"]!;
+            var texts = ((JsonElement)study["Text"]!).EnumerateArray().Select(e =>
+                JsonSerializer.Deserialize<Dictionary<string, object?>>(e.GetRawText())!).ToList();
+            var clone = new Dictionary<string, object?>(texts[0]) { ["TextId"] = 9999, ["Title"] = "Clone" };
+            texts.Add(clone);
+            study["Text"] = texts;
+            var revisions = ((JsonElement)manifest["studyRevisions"]!).EnumerateObject()
+                .ToDictionary(p => p.Name, p => p.Value.GetString()!);
+            revisions["9999"] = revisions.Values.First();
+            manifest["studyRevisions"] = revisions;
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            shared.Service.PreviewAsync(thirdAccount, new MemoryStream(sharedAudioZip), default));
+
+        // 3. Corrupted preview.json without restore.json is swept cleanly rather than wedging a staging slot.
+        var corruptedPreview = await shared.Service.PreviewAsync(thirdAccount, new MemoryStream(bytes), default);
+        var corruptedDir = shared.Storage.Stage(Assert.IsType<Guid>(corruptedPreview.PreviewId));
+        await File.WriteAllTextAsync(Path.Combine(corruptedDir, "preview.json"), "{");
+        await shared.Service.SweepAsync(default);
+        Assert.False(Directory.Exists(corruptedDir));
     }
 
     [PostgresStudyFact]

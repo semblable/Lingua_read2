@@ -49,6 +49,8 @@ test('isolates offline study across an A–B–A profile switch and replays only
   await second.evaluate(async ({ modulePath, identity, secret, imagePath }) => {
     const { session, vault, reads, queue, images } = await import(modulePath);
     session.announceChange();
+    vault.noteVerifiedOfflineAccount(identity);
+    if (localStorage.getItem(vault.offlineLeaseKey) !== null) throw new Error('Stale lease residue remained after account switch');
     session.bindAccount(identity);
     await vault.openVerifiedOfflineVault(secret, true);
     if ((await reads.listAccountOfflineTexts()).length || (await queue.listPending()).length) throw new Error('Cross-account study');

@@ -1,6 +1,7 @@
 import { API_URL } from './client';
 import { authStatus } from './auth';
 import { accountAbortSignal, accountHeaders, accountSession, announceChange, checkSessionResponse, invalidateAccount, isMultiUser, lockedContext, protocol } from '../accountSession';
+import { offlineLeaseKey } from '../offline/accountOffline';
 
 export type Profile = { id: string; displayName: string; isLocked: boolean };
 
@@ -59,7 +60,10 @@ export async function signOutAccount(retry = false): Promise<boolean> {
     }
   }
   unconfirmedContext = context;
-  try { localStorage.setItem(lockedContext, context); } catch { /* keep in-memory fallback */ }
+  try {
+    localStorage.setItem(lockedContext, context);
+    localStorage.removeItem(offlineLeaseKey);
+  } catch { /* keep in-memory fallback */ }
   window.dispatchEvent(new Event('linguaread:signing-out'));
   invalidateAccount();
   announceChange();

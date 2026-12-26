@@ -71,7 +71,7 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
             await file.FlushAsync(ct);
             file.Flush(flushToDisk: true);
         }
-        File.Move(temporary, Path.Combine(directory, name));
+        File.Move(temporary, Path.Combine(directory, name), overwrite: true);
     }
 
     internal string MediaPath(string relativePath, bool create)
@@ -109,7 +109,12 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
     internal void RemoveFiles(Journal journal)
     {
         foreach (var file in journal.Destinations)
-            File.Delete(MediaPath(file, create: false));
+        {
+            var path = MediaPath(file, create: false);
+            if (!File.Exists(path)) continue;
+            Check(!PersonalBackupMedia.IsLink(path), "The media destination is unsafe.");
+            File.Delete(path);
+        }
     }
 
     internal void DeleteDirectory(string path)

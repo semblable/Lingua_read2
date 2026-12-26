@@ -441,17 +441,19 @@ var secretProtectorLogger = app.Services
     .GetRequiredService<ILoggerFactory>()
     .CreateLogger(typeof(UserSettingsSecretProtector).FullName!);
 UserSettingsSecretProtector.Logger = secretProtectorLogger;
-// The static outlives this host's ILoggerFactory, which is disposed with the host. Unhook it once
-// the host has stopped so nothing logs through disposed providers (the Windows EventLog provider
-// throws ObjectDisposedException). Matters when several hosts share a process, as the
-// WebApplicationFactory tests do; leave it alone if a newer host has already replaced it.
-app.Lifetime.ApplicationStopped.Register(() =>
+// The static outlives this host's ILoggerFactory, which is disposed with the host. Unhook it as
+// soon as the host begins stopping so nothing logs through disposed providers (the Windows
+// EventLog provider throws ObjectDisposedException). Matters when several hosts share a process,
+// as the WebApplicationFactory tests do; leave it alone if a newer host has already replaced it.
+void ClearSecretProtectorLogger()
 {
     if (ReferenceEquals(UserSettingsSecretProtector.Logger, secretProtectorLogger))
     {
         UserSettingsSecretProtector.Logger = null;
     }
-});
+}
+app.Lifetime.ApplicationStopping.Register(ClearSecretProtectorLogger);
+app.Lifetime.ApplicationStopped.Register(ClearSecretProtectorLogger);
 
 // Before anything that writes a response body (API JSON and static files alike).
 app.UseResponseCompression();

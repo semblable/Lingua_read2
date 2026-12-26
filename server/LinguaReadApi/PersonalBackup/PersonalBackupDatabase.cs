@@ -115,7 +115,8 @@ internal static class PersonalBackupDatabase
                 }
                 foreach (var (field, target) in refs)
                 {
-                    if (field.GetValue(row) is not int id || (table.Type == typeof(UserSettings) && id == 0)) continue;
+                    if (field.GetValue(row) is not int id ||
+                        ((table.Type == typeof(UserSettings) || table.Type == typeof(SrsSavedSearch)) && id == 0)) continue;
                     field.SetValue(row, target == typeof(Language) ? languages[id] : checked((int)ids[target][id]));
                 }
             }

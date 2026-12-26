@@ -57,10 +57,19 @@ namespace LinguaReadApi.Data
                     // volume wasn't mounted). Surface the secret as unset rather than handing
                     // the ciphertext blob to a provider as an "API key": the user gets a clear
                     // "key not configured" failure and can re-enter it.
-                    Logger?.LogError(ex,
-                        "A protected user-settings secret could not be decrypted. The Data Protection " +
-                        "key ring has likely been lost (check the keys volume / DATA_PROTECTION_KEYS_PATH). " +
-                        "The secret is treated as unset and must be re-entered in Settings.");
+                    try
+                    {
+                        Logger?.LogError(ex,
+                            "A protected user-settings secret could not be decrypted. The Data Protection " +
+                            "key ring has likely been lost (check the keys volume / DATA_PROTECTION_KEYS_PATH). " +
+                            "The secret is treated as unset and must be re-entered in Settings.");
+                    }
+                    catch (Exception logEx) when (logEx is ObjectDisposedException ||
+                        (logEx is AggregateException agg && agg.InnerExceptions.All(e => e is ObjectDisposedException)))
+                    {
+                        // A sibling host in the same process may dispose its logger factory
+                        // while an independent context is decrypting. Never turn that into a failure.
+                    }
                     return null;
                 }
 

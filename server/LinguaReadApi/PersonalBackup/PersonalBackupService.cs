@@ -51,6 +51,12 @@ public sealed class PersonalBackupService(
                 var used = ReferencedLanguages(live, rows);
                 Check(used.Count <= 250 && used.All(presets.ContainsKey), "One or more study records use a missing language preset.");
                 foreach (var unused in presets.Keys.Where(id => !used.Contains(id)).ToArray()) presets.Remove(unused);
+                if (rows.Get<UserSettings>().SingleOrDefault() is { CurrentAudiobookTrackId: int currentTrackId } settings &&
+                    !rows.Get<AudiobookTrack>().Any(track => track.Id == currentTrackId))
+                {
+                    settings.CurrentAudiobookTrackId = null;
+                    settings.CurrentAudiobookPosition = null;
+                }
                 ValidateReferences(live, rows);
                 Check(PersonalBackupDatabase.MapLanguages(presets, presets).Blockers.Count == 0,
                     "This account uses ambiguous or unsupported language presets.");
@@ -145,7 +151,7 @@ public sealed class PersonalBackupService(
             if (pending?.Owner == owner && pending.ExpiresAt > clock.GetUtcNow() &&
                 pending.Generation == account.Installation.Generation && pending.SessionContext == account.Session.Context)
             {
-                await RecoverAsync(live, id, directory, ct);
+                if (await RecoverAsync(live, id, directory, ct)) return new RestoreResponse(true);
                 await RestoreStagedAsync(live, account, id, directory, ct);
                 return new RestoreResponse(true);
             }

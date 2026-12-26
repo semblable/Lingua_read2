@@ -221,7 +221,8 @@ internal static class PersonalBackupSchema
             {
                 foreach (var (field, target) in relations)
                 {
-                    if (field.GetValue(row) is not int id || (table.Type == typeof(UserSettings) && id == 0)) continue;
+                    if (field.GetValue(row) is not int id ||
+                        ((table.Type == typeof(UserSettings) || table.Type == typeof(SrsSavedSearch)) && id == 0)) continue;
                     Check(target == typeof(Language) ? rows.Manifest.Languages.ContainsKey(id) :
                         ids.TryGetValue(target, out var validIds) && validIds.Contains(id),
                         $"A {table.Name} record references missing {target.Name} data.");

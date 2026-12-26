@@ -199,11 +199,14 @@ function assertScope(scope: AccountOfflineScope) {
 }
 
 export function noteVerifiedOfflineAccount(status: AccountStatus) {
+  let hasRaw = false;
+  try { hasRaw = localStorage.getItem(offlineLeaseKey) !== null; } catch { return; }
+  if (!hasRaw) return;
   const record = readLease();
   const identity = identityFor(status);
-  if (record && (!identity || identity.context !== record.lease.context ||
-      namespaceFor(identity) !== namespaceFor(record.lease))) {
-    localStorage.removeItem(offlineLeaseKey);
+  if (!record || !identity || identity.context !== record.lease.context ||
+      namespaceFor(identity) !== namespaceFor(record.lease)) {
+    try { localStorage.removeItem(offlineLeaseKey); } catch { /* ignore */ }
     lockAccountOffline();
   }
 }

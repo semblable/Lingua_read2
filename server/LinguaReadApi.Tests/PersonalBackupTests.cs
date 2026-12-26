@@ -66,10 +66,12 @@ public sealed class PersonalBackupTests
             PartNumber = 2, StructuredContent = JsonSerializer.Serialize(new[] { new ReaderContentBlock { Type = "image", ImageUrl = coverPath } }) };
         var lesson = new Text { UserId = sourceId, LanguageId = language, Title = "Audio lesson", Content = "uno.",
             IsAudioLesson = true, AudioFilePath = audioLessonPath, SrtContent = "1\n00:00:00,000 --> 00:00:01,000\nuno." };
+        var mpvTranscript = new Text { UserId = sourceId, LanguageId = language, Title = "Episode", Content = "uno.",
+            IsAudioLesson = true, AudioFilePath = null, Tag = "mpv", SrtContent = "1\n00:00:00,000 --> 00:00:01,000\nuno." };
         var word = new Word { UserId = sourceId, LanguageId = language, Term = "uno", Status = 3 };
         var deck = new SrsNamedDeck { UserId = sourceId, LanguageId = language, Name = "Practice", NormalizedName = "practice" };
         var track = new AudiobookTrack { BookId = book.BookId, TrackNumber = 1, FilePath = trackPath, Duration = 120 };
-        source.Db.AddRange(chapter, illustrationChapter, lesson, word, deck, track,
+        source.Db.AddRange(chapter, illustrationChapter, lesson, mpvTranscript, word, deck, track,
             new Word { UserId = unrelated.User.Id, LanguageId = language, Term = "unrelated-fixture" });
         var article = new Text { UserId = sourceId, LanguageId = language, Title = "Article", Content = "uno dos." };
         source.Db.Add(article);
@@ -96,6 +98,7 @@ public sealed class PersonalBackupTests
             new WordTranslation { WordId = word.WordId, Translation = "one" },
             new TextWord { TextId = chapter.TextId, WordId = word.WordId, OccurrenceCount = 1 },
             new SrsSavedSearch { UserId = sourceId, LanguageId = language, DeckId = deck.SrsNamedDeckId, Name = "New", FiltersJson = "{}" },
+            new SrsSavedSearch { UserId = sourceId, LanguageId = language, DeckId = 0, Name = "Default deck", FiltersJson = "{}" },
             new UserSettings { UserId = sourceId, Theme = "dark", DefaultLanguageId = language,
                 CurrentAudiobookTrackId = track.Id, CurrentAudiobookPosition = 42, GoogleTranslateApiKey = "source-key" },
             new UserAiProvider { UserId = sourceId, Provider = "openrouter", ApiKey = "source-provider-key" });
@@ -164,14 +167,17 @@ public sealed class PersonalBackupTests
         destination.Db.Remove(interveningWord);
         await destination.Db.SaveChangesAsync();
 
-        // Simulate a process interrupted after placing a file and before publication.
+        // Simulate a process interrupted after placing one file and before creating
+        // subdirectories for remaining journaled media files.
         var staged = destination.Storage.Stage(previewId);
         var uncommitted = $"audio_lessons/{to:D}/personal-backup-{previewId:N}-{Guid.NewGuid():N}.mp3";
+        var uncreated = $"epub_assets/{to:D}/999999/personal-backup-{previewId:N}-{Guid.NewGuid():N}.png";
         destination.AddFile(uncommitted, audio);
         await PersonalBackupStorage.WriteAsync(staged, "restore.json",
-            new PersonalBackupStorage.Journal(to, [uncommitted]), default);
+            new PersonalBackupStorage.Journal(to, [uncommitted, uncreated]), default);
         await destination.Service.SweepAsync(default);
         Assert.False(File.Exists(destination.Storage.MediaPath(uncommitted, create: false)));
+        Assert.False(File.Exists(Path.Combine(staged, "restore.json")));
         Assert.Empty(await destination.Db.Texts.Where(row => row.UserId == to).ToListAsync());
         Assert.True((await destination.Service.RestoreAsync(destinationAccount, previewId, default)).Completed);
         Assert.True((await destination.Service.RestoreAsync(destinationAccount, previewId, default)).Completed);
@@ -181,7 +187,10 @@ public sealed class PersonalBackupTests
         var restoredIllustration = await destination.Db.Texts.SingleAsync(row => row.UserId == to && row.BookId == restoredBook.BookId && row.PartNumber == 2);
         Assert.Empty(restoredIllustration.Content);
         Assert.Contains(restoredBook.CoverImagePath!, restoredIllustration.StructuredContent);
-        var restoredLesson = await destination.Db.Texts.SingleAsync(row => row.UserId == to && row.IsAudioLesson);
+        var restoredLesson = await destination.Db.Texts.SingleAsync(row => row.UserId == to && row.IsAudioLesson && row.AudioFilePath != null);
+        var restoredMpv = await destination.Db.Texts.SingleAsync(row => row.UserId == to && row.IsAudioLesson && row.Tag == "mpv");
+        Assert.Null(restoredMpv.AudioFilePath);
+        Assert.Equal(mpvTranscript.SrtContent, restoredMpv.SrtContent);
         var restoredTrack = await destination.Db.AudiobookTracks.SingleAsync(row => row.BookId == restoredBook.BookId);
         var restoredCard = await destination.Db.SrsCardReviews.SingleAsync(row => row.UserId == to);
         var restoredPhrase = await destination.Db.SrsPhrases.SingleAsync(row => row.UserId == to);
@@ -221,7 +230,9 @@ public sealed class PersonalBackupTests
         Assert.Equal(8, restoredCard.Interval);
         Assert.Equal(820, (await destination.Db.SrsReviewLogs.SingleAsync(row => row.UserId == to)).DurationMs);
         Assert.True(await destination.Db.SrsDeckStudyEntries.AnyAsync(entry => entry.UserId == to && entry.SrsReviewLogId != null));
-        Assert.Equal(restoredCard.NamedDeckId, (await destination.Db.SrsSavedSearches.SingleAsync(row => row.UserId == to)).DeckId);
+        var restoredSearches = await destination.Db.SrsSavedSearches.Where(row => row.UserId == to).ToDictionaryAsync(row => row.Name, row => row.DeckId);
+        Assert.Equal(restoredCard.NamedDeckId, restoredSearches["New"]);
+        Assert.Equal(0, restoredSearches["Default deck"]);
         var settings = await destination.Db.UserSettings.SingleAsync(row => row.UserId == to);
         Assert.Equal("dark", settings.Theme);
         Assert.Equal(destination.LanguageId, settings.DefaultLanguageId);
@@ -240,6 +251,35 @@ public sealed class PersonalBackupTests
             destination.Service.RestoreAsync(destinationAccount, previewId, default))).Status);
         Assert.Equal(401, (await Assert.ThrowsAsync<PersonalBackupConflict>(() =>
             destination.Service.ExportAsync(destinationAccount, default))).Status);
+    }
+
+    [PostgresStudyFact]
+    public async Task Export_ClearsDanglingAudiobookTrackReferenceAndAllowsRestore()
+    {
+        await using var shared = await Installation.CreateAsync(AccountMode.SharedLocal, languageId: 271);
+        var sourceAccount = await shared.AddAccountAsync();
+        var destinationAccount = await shared.AddAccountAsync();
+        shared.Db.Add(new UserSettings
+        {
+            UserId = sourceAccount.User.Id,
+            Theme = "dark",
+            DefaultLanguageId = shared.LanguageId,
+            CurrentAudiobookTrackId = 99999,
+            CurrentAudiobookPosition = 123
+        });
+        shared.Db.Add(new UserSettings { UserId = destinationAccount.User.Id, Theme = "light" });
+        await shared.Db.SaveChangesAsync();
+
+        var bytes = await ExportAsync(shared, sourceAccount);
+        var preview = await shared.Service.PreviewAsync(destinationAccount, new MemoryStream(bytes), default);
+        var previewId = Assert.IsType<Guid>(preview.PreviewId);
+        Assert.Empty(preview.Blockers);
+        Assert.True((await shared.Service.RestoreAsync(destinationAccount, previewId, default)).Completed);
+
+        var restoredSettings = await shared.Db.UserSettings.AsNoTracking().SingleAsync(row => row.UserId == destinationAccount.User.Id);
+        Assert.Equal("dark", restoredSettings.Theme);
+        Assert.Null(restoredSettings.CurrentAudiobookTrackId);
+        Assert.Null(restoredSettings.CurrentAudiobookPosition);
     }
 
     private static async Task<byte[]> ExportAsync(Installation source, VerifiedAccountSession account)

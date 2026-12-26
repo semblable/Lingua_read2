@@ -28,7 +28,8 @@ internal sealed class PersonalBackupMedia
 
         foreach (var text in rows.Get<Text>())
         {
-            Check(text.IsAudioLesson == !string.IsNullOrEmpty(text.AudioFilePath), "A lesson has inconsistent audio data.");
+            Check(!string.IsNullOrEmpty(text.AudioFilePath) ? text.IsAudioLesson : (!text.IsAudioLesson || text.Tag == "mpv"),
+                "A lesson has inconsistent audio data.");
             if (text.AudioFilePath is { Length: > 0 } audio)
                 text.AudioFilePath = replace(audio, new Use("audio_lessons", $"audio_lessons/{owner}"));
 

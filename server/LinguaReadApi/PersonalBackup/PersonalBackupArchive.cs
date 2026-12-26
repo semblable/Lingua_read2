@@ -17,17 +17,22 @@ internal sealed class PersonalBackupArchive : IAsyncDisposable
     private readonly Dictionary<string, ZipArchiveEntry> _media;
     private readonly FileStream _stream;
 
-    private PersonalBackupArchive(FileStream stream, ZipArchive zip, Rows rows, Dictionary<string, ZipArchiveEntry> media)
+    private PersonalBackupArchive(FileStream stream, ZipArchive zip, Rows rows, Dictionary<string, ZipArchiveEntry> media,
+        long epubBytes, long audioBytes)
     {
         _stream = stream;
         _zip = zip;
         _media = media;
         Rows = rows;
+        EpubBytes = epubBytes;
+        AudioBytes = audioBytes;
     }
 
     internal Rows Rows { get; }
     internal int MediaCount => _media.Count;
     internal long MediaBytes => _media.Values.Sum(entry => entry.Length);
+    internal long EpubBytes { get; }
+    internal long AudioBytes { get; }
 
     internal static async Task<PersonalBackupArchive> OpenAsync(
         AppDbContext db, string path, Guid userId, long limit, CancellationToken ct)
@@ -62,17 +67,27 @@ internal sealed class PersonalBackupArchive : IAsyncDisposable
             var rows = Decode(backup!, userId);
             ValidateReferences(db, rows);
 
-            var referenced = new HashSet<string>(StringComparer.Ordinal);
+            var entryDestinations = new Dictionary<string, (string Root, int? NewsTextId)>(StringComparer.Ordinal);
+            long epubBytes = 0;
+            long audioBytes = 0;
             PersonalBackupMedia.Transform(rows, userId, (entryName, use) =>
             {
                 PersonalBackupMedia.ValidateEntryName(entryName, use.Folder);
                 Check(all.TryGetValue(entryName, out var entry) && entry.Length > 0,
                     "An attached media entry is missing or empty.");
-                referenced.Add(entryName);
+                var destination = (use.DestinationRoot, use.NewsTextId);
+                if (entryDestinations.TryGetValue(entryName, out var existing))
+                    Check(existing == destination, "A backup media entry is referenced by multiple incompatible items.");
+                else
+                {
+                    entryDestinations.Add(entryName, destination);
+                    if (use.Folder == "epub_assets") epubBytes += entry!.Length;
+                    else if (use.Folder is "audio_lessons" or "audiobooks") audioBytes += entry!.Length;
+                }
                 return entryName;
             });
-            Check(all.Count == referenced.Count, "The backup contains unreferenced files.");
-            return new PersonalBackupArchive(stream, zip, rows, all);
+            Check(all.Count == entryDestinations.Count, "The backup contains unreferenced files.");
+            return new PersonalBackupArchive(stream, zip, rows, all, epubBytes, audioBytes);
         }
         catch
         {

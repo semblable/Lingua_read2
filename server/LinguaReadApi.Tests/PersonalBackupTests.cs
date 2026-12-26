@@ -167,16 +167,23 @@ public sealed class PersonalBackupTests
         destination.Db.Remove(interveningWord);
         await destination.Db.SaveChangesAsync();
 
-        // Simulate a process interrupted after placing one file and before creating
-        // subdirectories for remaining journaled media files.
+        // Simulate a process interrupted after placing files into newly created
+        // per-book folders and before creating subdirectories for remaining files.
         var staged = destination.Storage.Stage(previewId);
         var uncommitted = $"audio_lessons/{to:D}/personal-backup-{previewId:N}-{Guid.NewGuid():N}.mp3";
+        var uncommittedBookCover = $"epub_assets/{to:D}/888888/personal-backup-{previewId:N}-{Guid.NewGuid():N}.png";
+        var uncommittedTrack = $"audiobooks/888888/personal-backup-{previewId:N}-{Guid.NewGuid():N}.m4b";
         var uncreated = $"epub_assets/{to:D}/999999/personal-backup-{previewId:N}-{Guid.NewGuid():N}.png";
         destination.AddFile(uncommitted, audio);
+        destination.AddFile(uncommittedBookCover, media);
+        destination.AddFile(uncommittedTrack, trackBytes);
         await PersonalBackupStorage.WriteAsync(staged, "restore.json",
-            new PersonalBackupStorage.Journal(to, [uncommitted, uncreated]), default);
+            new PersonalBackupStorage.Journal(to, [uncommitted, uncommittedBookCover, uncommittedTrack, uncreated]), default);
         await destination.Service.SweepAsync(default);
         Assert.False(File.Exists(destination.Storage.MediaPath(uncommitted, create: false)));
+        Assert.False(File.Exists(destination.Storage.MediaPath(uncommittedBookCover, create: false)));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(destination.Storage.MediaPath(uncommittedBookCover, create: false))));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(destination.Storage.MediaPath(uncommittedTrack, create: false))));
         Assert.False(File.Exists(Path.Combine(staged, "restore.json")));
         Assert.Empty(await destination.Db.Texts.Where(row => row.UserId == to).ToListAsync());
         Assert.True((await destination.Service.RestoreAsync(destinationAccount, previewId, default)).Completed);
@@ -280,6 +287,128 @@ public sealed class PersonalBackupTests
         Assert.Equal("dark", restoredSettings.Theme);
         Assert.Null(restoredSettings.CurrentAudiobookTrackId);
         Assert.Null(restoredSettings.CurrentAudiobookPosition);
+    }
+
+    [PostgresStudyFact]
+    public async Task Preview_RejectsForgedTagsMediaFanOutAndInvalidZeroIds_AndOpenExportDoesNotBlockOtherUsers()
+    {
+        await using var shared = await Installation.CreateAsync(AccountMode.SharedLocal, languageId: 271);
+        var sourceAccount = await shared.AddAccountAsync();
+        var otherAccount = await shared.AddAccountAsync();
+        var destinationAccount = await shared.AddAccountAsync();
+        var cover = $"epub_assets/{sourceAccount.User.Id:D}/1/cover.png";
+        var book = new Book { UserId = sourceAccount.User.Id, LanguageId = shared.LanguageId, Title = "Seed", CoverImagePath = cover };
+        shared.Db.Add(book);
+        await shared.Db.SaveChangesAsync();
+        cover = $"epub_assets/{sourceAccount.User.Id:D}/{book.BookId}/cover.png";
+        book.CoverImagePath = cover;
+        shared.AddFile(cover, "png-bytes"u8.ToArray());
+        shared.Db.AddRange(
+            new UserSettings { UserId = sourceAccount.User.Id, DefaultLanguageId = shared.LanguageId },
+            new UserSettings { UserId = otherAccount.User.Id, DefaultLanguageId = shared.LanguageId },
+            new UserSettings { UserId = destinationAccount.User.Id, DefaultLanguageId = shared.LanguageId });
+        await shared.Db.SaveChangesAsync();
+
+        var validBytes = await ExportAsync(shared, sourceAccount);
+
+        // 1. Forged Tag.NormalizedName collision must be rejected so startup preflight cannot be bricked.
+        var forgedTagsZip = MutateManifest(validBytes, manifest =>
+        {
+            var study = (Dictionary<string, object?>)manifest["study"]!;
+            study["Tag"] = new object[]
+            {
+                new Dictionary<string, object?> { ["tagId"] = 1, ["name"] = "Fiction", ["normalizedName"] = "a" },
+                new Dictionary<string, object?> { ["tagId"] = 2, ["name"] = "fiction", ["normalizedName"] = "b" }
+            };
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            shared.Service.PreviewAsync(destinationAccount, new MemoryStream(forgedTagsZip), default));
+
+        // 2. Media entry fan-out across distinct books must be rejected to prevent disk amplification.
+        var fanOutZip = MutateManifest(validBytes, manifest =>
+        {
+            var study = (Dictionary<string, object?>)manifest["study"]!;
+            var books = ((JsonElement)study["Book"]!).EnumerateArray().Select(e =>
+                JsonSerializer.Deserialize<Dictionary<string, object?>>(e.GetRawText())!).ToList();
+            var clone = new Dictionary<string, object?>(books[0]) { ["bookId"] = 999, ["title"] = "Clone" };
+            books.Add(clone);
+            study["Book"] = books;
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            shared.Service.PreviewAsync(destinationAccount, new MemoryStream(fanOutZip), default));
+
+        // 3. Non-sentinel zero IDs (UserSettings.CurrentAudiobookTrackId = 0, SrsSavedSearch.LanguageId = 0) must be rejected.
+        var zeroTrackZip = MutateManifest(validBytes, manifest =>
+        {
+            var study = (Dictionary<string, object?>)manifest["study"]!;
+            var settingsList = ((JsonElement)study["UserSettings"]!).EnumerateArray().Select(e =>
+                JsonSerializer.Deserialize<Dictionary<string, object?>>(e.GetRawText())!).ToList();
+            settingsList[0]["currentAudiobookTrackId"] = 0;
+            study["UserSettings"] = settingsList;
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            shared.Service.PreviewAsync(destinationAccount, new MemoryStream(zeroTrackZip), default));
+
+        var zeroSearchLangZip = MutateManifest(validBytes, manifest =>
+        {
+            var study = (Dictionary<string, object?>)manifest["study"]!;
+            study["SrsSavedSearch"] = new object[]
+            {
+                new Dictionary<string, object?>
+                {
+                    ["srsSavedSearchId"] = 1, ["languageId"] = 0, ["deckId"] = 0, ["name"] = "Bad", ["filtersJson"] = "{}"
+                }
+            };
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            shared.Service.PreviewAsync(destinationAccount, new MemoryStream(zeroSearchLangZip), default));
+
+        // 4. Holding an open export download stream must not block another user's export, preview, or sweep.
+        var openDownload = await shared.Service.ExportAsync(sourceAccount, default);
+        try
+        {
+            var otherBytes = await ExportAsync(shared, otherAccount);
+            Assert.NotEmpty(otherBytes);
+            await shared.Service.SweepAsync(default);
+            // Active export stream remains readable after sweep.
+            using var buffer = new MemoryStream();
+            await openDownload.Stream.CopyToAsync(buffer);
+            Assert.NotEmpty(buffer.ToArray());
+        }
+        finally
+        {
+            await openDownload.Stream.DisposeAsync();
+            openDownload.Lease.Dispose();
+        }
+    }
+
+    private static byte[] MutateManifest(byte[] zipBytes, Action<Dictionary<string, object?>> mutate)
+    {
+        using var output = new MemoryStream();
+        using (var source = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read))
+        using (var target = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var entry in source.Entries)
+            {
+                using var destStream = target.CreateEntry(entry.FullName, CompressionLevel.NoCompression).Open();
+                if (entry.FullName == "manifest.json")
+                {
+                    using var reader = new StreamReader(entry.Open());
+                    var root = JsonSerializer.Deserialize<Dictionary<string, object?>>(reader.ReadToEnd())!;
+                    var studyElement = (JsonElement)root["study"]!;
+                    var study = JsonSerializer.Deserialize<Dictionary<string, object?>>(studyElement.GetRawText())!;
+                    root["study"] = study;
+                    mutate(root);
+                    JsonSerializer.Serialize(destStream, root);
+                }
+                else
+                {
+                    using var srcStream = entry.Open();
+                    srcStream.CopyTo(destStream);
+                }
+            }
+        }
+        return output.ToArray();
     }
 
     private static async Task<byte[]> ExportAsync(Installation source, VerifiedAccountSession account)

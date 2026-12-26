@@ -17,15 +17,22 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
     internal sealed record Journal(Guid Owner, List<string> Destinations);
     internal sealed record Publication(string Entry, string Destination);
 
+    internal const int MaxRecordBytes = 8 * 1024 * 1024;
+    internal const int MaxActiveExports = 4;
+    internal const int MaxActiveUploads = 4;
+
     private readonly SemaphoreSlim _slot = new(1, 1);
+    private readonly object _transfersGate = new();
+    private readonly Dictionary<string, (Guid Owner, long Bytes)> _activeExports = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Guid> _activeUploads = new(StringComparer.Ordinal);
     internal string WebRoot { get; } = Path.GetFullPath(BookAssetStorage.ResolveWebRoot(environment: host));
     internal string Root { get; } = Path.GetFullPath(options.Value.StagingPath is { Length: > 0 } custom
         ? custom : Path.Combine(host.ContentRootPath, ".personal-backup"));
     internal long Limit => options.Value.MaxBytes;
 
-    internal async Task<Lease> EnterAsync(CancellationToken ct)
+    internal async Task<Lease> EnterAsync(CancellationToken ct, TimeSpan? wait = null)
     {
-        if (!await _slot.WaitAsync(0, ct))
+        if (!await _slot.WaitAsync(wait ?? TimeSpan.Zero, ct))
             throw new PersonalBackupConflict(429, "Another backup operation is running. Try again shortly.");
         try
         {
@@ -40,6 +47,66 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
             _slot.Release();
             throw;
         }
+    }
+
+    internal long CheckExportCapacity(Guid owner)
+    {
+        lock (_transfersGate)
+        {
+            if (_activeExports.Values.Any(entry => entry.Owner == owner))
+                throw new PersonalBackupConflict(429, "A backup download is already in progress for this account.");
+            var used = _activeExports.Values.Sum(entry => entry.Bytes);
+            if (_activeExports.Count >= MaxActiveExports || used >= Limit)
+                throw new PersonalBackupConflict(429, "Backup downloads are busy. Try again shortly.");
+            return Limit - used;
+        }
+    }
+
+    internal IDisposable RegisterExport(Guid owner, string directory, long bytes)
+    {
+        var name = Path.GetFileName(directory);
+        lock (_transfersGate)
+        {
+            if (_activeExports.Values.Any(entry => entry.Owner == owner) ||
+                _activeExports.Count >= MaxActiveExports ||
+                _activeExports.Values.Sum(entry => entry.Bytes) + bytes > Limit)
+                throw new PersonalBackupConflict(429, "Backup downloads are busy. Try again shortly.");
+            _activeExports.Add(name, (owner, bytes));
+        }
+        return new TransferLease(() =>
+        {
+            try { DeleteDirectory(directory); }
+            finally { lock (_transfersGate) _activeExports.Remove(name); }
+        });
+    }
+
+    internal (string Directory, IDisposable Lease) BeginUpload(Guid owner, Guid id, int stagedCount, int pendingLimit)
+    {
+        var name = $"upload-{id:N}";
+        lock (_transfersGate)
+        {
+            if (_activeUploads.Values.Contains(owner))
+                throw new PersonalBackupConflict(429, "A backup upload is already in progress for this account.");
+            if (_activeUploads.Count >= MaxActiveUploads || stagedCount + _activeUploads.Count >= pendingLimit)
+                throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
+            _activeUploads.Add(name, owner);
+        }
+        try
+        {
+            var directory = Create(name);
+            return (directory, new TransferLease(() => { lock (_transfersGate) _activeUploads.Remove(name); }));
+        }
+        catch
+        {
+            lock (_transfersGate) _activeUploads.Remove(name);
+            throw;
+        }
+    }
+
+    internal bool IsActiveTransfer(string directory)
+    {
+        var name = Path.GetFileName(directory);
+        lock (_transfersGate) return _activeExports.ContainsKey(name) || _activeUploads.ContainsKey(name);
     }
 
     internal string Create(string name)
@@ -57,17 +124,19 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
         var path = Path.Combine(directory, name);
         if (!File.Exists(path)) return null;
         await using var file = File.OpenRead(path);
-        Check(file.Length <= 8 * 1024 * 1024, "Invalid personal backup staging record.");
+        Check(file.Length <= MaxRecordBytes, "Invalid personal backup staging record.");
         return await JsonSerializer.DeserializeAsync<T>(file, Json, ct);
     }
 
     internal static async Task WriteAsync<T>(string directory, string name, T record, CancellationToken ct)
     {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(record, Json);
+        Check(bytes.Length <= MaxRecordBytes, "The personal backup staging record exceeds the size limit.");
         var temporary = Path.Combine(directory, $"{name}.tmp");
         await using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None,
             4096, FileOptions.Asynchronous | FileOptions.WriteThrough))
         {
-            await JsonSerializer.SerializeAsync(file, record, Json, ct);
+            await file.WriteAsync(bytes, ct);
             await file.FlushAsync(ct);
             file.Flush(flushToDisk: true);
         }
@@ -108,12 +177,34 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
 
     internal void RemoveFiles(Journal journal)
     {
+        var candidateDirectories = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var file in journal.Destinations)
         {
             var path = MediaPath(file, create: false);
-            if (!File.Exists(path)) continue;
-            Check(!PersonalBackupMedia.IsLink(path), "The media destination is unsafe.");
-            File.Delete(path);
+            if (File.Exists(path))
+            {
+                Check(!PersonalBackupMedia.IsLink(path), "The media destination is unsafe.");
+                File.Delete(path);
+            }
+            var parts = file.Split('/');
+            if ((parts.Length == 3 && parts[0] == "audiobooks") ||
+                (parts.Length == 4 && parts[0] == "epub_assets" && parts[2] != BookAssetStorage.NewsImageFolder))
+            {
+                if (Path.GetDirectoryName(path) is { Length: > 0 } dir)
+                    candidateDirectories.Add(dir);
+            }
+        }
+        foreach (var dir in candidateDirectories)
+        {
+            try
+            {
+                if (Directory.Exists(dir) && !PersonalBackupMedia.IsLink(dir) &&
+                    !Directory.EnumerateFileSystemEntries(dir).Any())
+                    Directory.Delete(dir);
+            }
+            catch (IOException ex) { logger.LogWarning(ex, "Could not remove empty restore media directory."); }
+            catch (UnauthorizedAccessException ex) { logger.LogWarning(ex, "Could not remove empty restore media directory."); }
         }
     }
 
@@ -151,6 +242,17 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
             if (Interlocked.Exchange(ref _released, 1) != 0) return;
             try { Cleanup?.Invoke(); }
             finally { semaphore.Release(); }
+        }
+    }
+
+    internal sealed class TransferLease(Action cleanup) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0) return;
+            cleanup();
         }
     }
 }

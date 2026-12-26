@@ -99,13 +99,31 @@ internal sealed class PersonalBackupMedia
     }
 
     internal static async Task CopyBoundedAsync(Stream source, Stream destination, long limit, CancellationToken ct,
-        long? expectedBytes = null)
+        long? expectedBytes = null, TimeSpan? readTimeout = null)
     {
         var buffer = new byte[128 * 1024];
         long count = 0;
-        int length;
-        while ((length = await source.ReadAsync(buffer, ct)) != 0)
+        while (true)
         {
+            int length;
+            if (readTimeout is { } timeout)
+            {
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(timeout);
+                try
+                {
+                    length = await source.ReadAsync(buffer, readCts.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && readCts.IsCancellationRequested)
+                {
+                    throw new PersonalBackupConflict(408, "The backup upload stalled. Try uploading again.");
+                }
+            }
+            else
+            {
+                length = await source.ReadAsync(buffer, ct);
+            }
+            if (length == 0) break;
             count += length;
             Check(count <= limit, "The backup or one of its files exceeds the size limit.");
             await destination.WriteAsync(buffer.AsMemory(0, length), ct);

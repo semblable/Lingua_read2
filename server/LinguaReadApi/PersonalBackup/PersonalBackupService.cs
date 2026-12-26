@@ -16,16 +16,19 @@ public sealed class PersonalBackupService(
     PersonalBackupStorage storage,
     IDataProtectionProvider protection,
     TimeProvider clock,
-    ILogger<PersonalBackupService> logger)
+    ILogger<PersonalBackupService> logger,
+    IConfiguration? configuration = null)
 {
     private const string PreviewRecord = "preview.json";
     private const string JournalRecord = "restore.json";
     private const string Archive = "backup.zip";
     private const string Unpacked = "files";
     private const int PendingLimit = 4;
+    private const long AccountEpubQuotaBytes = 512L * 1024 * 1024;
     private static readonly TimeSpan PreviewLifetime = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan UploadReadTimeout = TimeSpan.FromSeconds(60);
 
-    internal sealed record Download(FileStream Stream, PersonalBackupStorage.Lease Lease);
+    internal sealed record Download(FileStream Stream, IDisposable Lease);
     internal sealed record PreviewResponse(Guid? PreviewId, DateTimeOffset? ExpiresAt,
         Dictionary<string, int> Counts, string[] Languages, int MediaFiles, long MediaBytes, string[] Blockers);
     internal sealed record RestoreResponse(bool Completed);
@@ -33,44 +36,52 @@ public sealed class PersonalBackupService(
     internal async Task<Download> ExportAsync(VerifiedAccountSession account, CancellationToken ct)
     {
         var owner = account.User.Id;
-        var lease = await storage.EnterAsync(ct);
+        string? directory = null;
+        IDisposable? transferLease = null;
         try
         {
-            await using var live = OpenDatabase();
-            var directory = storage.Create($"export-{Guid.NewGuid():N}");
-            lease.Cleanup = () => storage.DeleteDirectory(directory);
-            var archivePath = Path.Combine(directory, Archive);
-            await using (var tx = await live.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct))
+            string archivePath;
+            using (var lease = await storage.EnterAsync(ct))
             {
-                await VerifySessionAsync(live, account, lockForCommit: false, ct);
-                var data = await LoadAsync(live, owner, ct);
-                var revisions = data[typeof(Text)].Cast<Text>().ToDictionary(text => text.TextId,
-                    text => LessonStudyActivity.Revision(text.Content, text.LanguageId, text.AudioFilePath));
-                var presets = await PersonalBackupDatabase.ReadPresetsAsync(live, ct);
-                var rows = new Rows(new PortableBackup(PersonalBackupSchema.Version, presets, [], revisions), data);
-                var used = ReferencedLanguages(live, rows);
-                Check(used.Count <= 250 && used.All(presets.ContainsKey), "One or more study records use a missing language preset.");
-                foreach (var unused in presets.Keys.Where(id => !used.Contains(id)).ToArray()) presets.Remove(unused);
-                if (rows.Get<UserSettings>().SingleOrDefault() is { CurrentAudiobookTrackId: int currentTrackId } settings &&
-                    !rows.Get<AudiobookTrack>().Any(track => track.Id == currentTrackId))
+                var remainingExportBytes = storage.CheckExportCapacity(owner);
+                await using var live = OpenDatabase();
+                directory = storage.Create($"export-{Guid.NewGuid():N}");
+                archivePath = Path.Combine(directory, Archive);
+                await using (var tx = await live.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct))
                 {
-                    settings.CurrentAudiobookTrackId = null;
-                    settings.CurrentAudiobookPosition = null;
-                }
-                ValidateReferences(live, rows);
-                Check(PersonalBackupDatabase.MapLanguages(presets, presets).Blockers.Count == 0,
-                    "This account uses ambiguous or unsupported language presets.");
+                    await VerifySessionAsync(live, account, lockForCommit: false, ct);
+                    var data = await LoadAsync(live, owner, ct);
+                    var revisions = data[typeof(Text)].Cast<Text>().ToDictionary(text => text.TextId,
+                        text => LessonStudyActivity.Revision(text.Content, text.LanguageId, text.AudioFilePath));
+                    var presets = await PersonalBackupDatabase.ReadPresetsAsync(live, ct);
+                    var rows = new Rows(new PortableBackup(PersonalBackupSchema.Version, presets, [], revisions), data);
+                    var used = ReferencedLanguages(live, rows);
+                    Check(used.Count <= 250 && used.All(presets.ContainsKey), "One or more study records use a missing language preset.");
+                    foreach (var unused in presets.Keys.Where(id => !used.Contains(id)).ToArray()) presets.Remove(unused);
+                    if (rows.Get<UserSettings>().SingleOrDefault() is { CurrentAudiobookTrackId: int currentTrackId } settings &&
+                        !rows.Get<AudiobookTrack>().Any(track => track.Id == currentTrackId))
+                    {
+                        settings.CurrentAudiobookTrackId = null;
+                        settings.CurrentAudiobookPosition = null;
+                    }
+                    ValidateReferences(live, rows);
+                    Check(PersonalBackupDatabase.MapLanguages(presets, presets).Blockers.Count == 0,
+                        "This account uses ambiguous or unsupported language presets.");
 
-                await PersonalBackupArchive.ExportAsync(archivePath, rows, storage.WebRoot, owner, storage.Limit, ct);
-                await tx.CommitAsync(ct);
+                    await PersonalBackupArchive.ExportAsync(archivePath, rows, storage.WebRoot, owner,
+                        Math.Min(storage.Limit, remainingExportBytes), ct);
+                    await tx.CommitAsync(ct);
+                }
+                await VerifySessionAsync(live, account, lockForCommit: false, ct);
+                transferLease = storage.RegisterExport(owner, directory, new FileInfo(archivePath).Length);
             }
-            await VerifySessionAsync(live, account, lockForCommit: false, ct);
             return new Download(new FileStream(archivePath, FileMode.Open, FileAccess.Read,
-                FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan), lease);
+                FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan), transferLease);
         }
         catch
         {
-            lease.Dispose();
+            if (transferLease != null) transferLease.Dispose();
+            else if (directory != null) storage.DeleteDirectory(directory);
             throw;
         }
     }
@@ -78,61 +89,126 @@ public sealed class PersonalBackupService(
     internal async Task<PreviewResponse> PreviewAsync(VerifiedAccountSession account, Stream upload, CancellationToken ct)
     {
         var owner = account.User.Id;
-        using var lease = await storage.EnterAsync(ct);
-        await using var live = OpenDatabase();
-        await VerifySessionAsync(live, account, lockForCommit: false, ct);
-        await SweepLockedAsync(live, ct);
-        if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
-            throw new PersonalBackupConflict(409, "Restore is available for an empty account. Choose a new profile and try again.");
+        var id = Guid.NewGuid();
+        string uploadDirectory;
+        IDisposable uploadLease;
+        long uploadBudget;
+        using (var lease = await storage.EnterAsync(ct))
+        {
+            await using var live = OpenDatabase();
+            await VerifySessionAsync(live, account, lockForCommit: false, ct);
+            await SweepLockedAsync(live, ct);
+            if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
+                throw new PersonalBackupConflict(409, "Restore is available for an empty account. Choose a new profile and try again.");
+            var (storedCount, storedBytes) = await CountStagedPreviewsAsync(owner, removeOwnerPreviews: true, ct);
+            if (storedCount >= PendingLimit || storedBytes >= storage.Limit)
+                throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
+            (uploadDirectory, uploadLease) = storage.BeginUpload(owner, id, storedCount, PendingLimit);
+            uploadBudget = storage.Limit - storedBytes;
+        }
+
+        var uploadArchivePath = Path.Combine(uploadDirectory, Archive);
+        var promoted = false;
+        try
+        {
+            // Stream the request body without holding the global staging semaphore so a slow
+            // client cannot block other users' backups or background staging cleanup.
+            await using (var file = new FileStream(uploadArchivePath, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 128 * 1024, FileOptions.Asynchronous))
+                await PersonalBackupMedia.CopyBoundedAsync(upload, file, uploadBudget, ct, readTimeout: UploadReadTimeout);
+
+            using var lease = await storage.EnterAsync(ct, TimeSpan.FromSeconds(10));
+            await using var live = OpenDatabase();
+            await VerifySessionAsync(live, account, lockForCommit: false, ct);
+            await SweepLockedAsync(live, ct);
+            var (storedCount, storedBytes) = await CountStagedPreviewsAsync(owner, removeOwnerPreviews: true, ct);
+            var uploadedLength = new FileInfo(uploadArchivePath).Length;
+            if (storedCount >= PendingLimit || uploadedLength > storage.Limit - storedBytes)
+                throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
+
+            Dictionary<string, int> counts;
+            string[] languageCodes;
+            int mediaCount;
+            long mediaBytes;
+            List<string> blockers;
+            await using (var archive = await PersonalBackupArchive.OpenAsync(live, uploadArchivePath, owner, storage.Limit, ct))
+            {
+                var required = archive.Rows.Manifest.Languages;
+                (_, blockers) = PersonalBackupDatabase.MapLanguages(required, await PersonalBackupDatabase.ReadPresetsAsync(live, ct));
+                AddMediaQuotaBlockers(archive, blockers);
+                await archive.VerifyMediaAsync(ct);
+                if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
+                    blockers.Add("This account acquired study data while the backup was being checked.");
+                counts = archive.Rows.Counts();
+                languageCodes = required.Values.Select(language => language.Code).Order(StringComparer.Ordinal).ToArray();
+                mediaCount = archive.MediaCount;
+                mediaBytes = archive.MediaBytes;
+            }
+
+            var expires = clock.GetUtcNow() + PreviewLifetime;
+            if (blockers.Count == 0)
+            {
+                await VerifySessionAsync(live, account, lockForCommit: false, ct);
+                var previewDirectory = storage.Stage(id);
+                Directory.Move(uploadDirectory, previewDirectory);
+                promoted = true;
+                try
+                {
+                    await PersonalBackupStorage.WriteAsync(previewDirectory, PreviewRecord, new PersonalBackupStorage.Preview(
+                        owner, account.Installation.Generation, account.Session.Context, expires), ct);
+                }
+                catch
+                {
+                    storage.DeleteDirectory(previewDirectory);
+                    throw;
+                }
+            }
+            return new PreviewResponse(promoted ? id : null, promoted ? expires : null, counts,
+                languageCodes, mediaCount, mediaBytes, [.. blockers]);
+        }
+        finally
+        {
+            try { if (!promoted) storage.DeleteDirectory(uploadDirectory); }
+            finally { uploadLease.Dispose(); }
+        }
+    }
+
+    private async Task<(int Count, long Bytes)> CountStagedPreviewsAsync(Guid owner, bool removeOwnerPreviews, CancellationToken ct)
+    {
         long storedBytes = 0;
         var storedCount = 0;
         foreach (var directory in Directory.EnumerateDirectories(storage.Root, "preview-*"))
         {
-            var pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
-            if (pending?.Owner == owner)
+            if (removeOwnerPreviews)
             {
-                storage.DeleteDirectory(directory);
-                if (!Directory.Exists(directory)) continue;
+                try
+                {
+                    var pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
+                    if (pending?.Owner == owner)
+                    {
+                        storage.DeleteDirectory(directory);
+                        if (!Directory.Exists(directory)) continue;
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or IOException)
+                {
+                    logger.LogWarning(ex, "Skipping unreadable preview record in personal backup staging.");
+                }
             }
             var file = new FileInfo(Path.Combine(directory, Archive));
             if (file.Exists) storedBytes += file.Length;
             storedCount++;
         }
-        if (storedCount >= PendingLimit || storedBytes >= storage.Limit)
-            throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
+        return (storedCount, storedBytes);
+    }
 
-        var id = Guid.NewGuid();
-        var directoryPath = storage.Create($"preview-{id:N}");
-        var archivePath = Path.Combine(directoryPath, Archive);
-        var retained = false;
-        try
-        {
-            await using (var file = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write,
-                FileShare.None, 128 * 1024, FileOptions.Asynchronous))
-                await PersonalBackupMedia.CopyBoundedAsync(upload, file, storage.Limit - storedBytes, ct);
-
-            await using var archive = await PersonalBackupArchive.OpenAsync(live, archivePath, owner, storage.Limit, ct);
-            var required = archive.Rows.Manifest.Languages;
-            var (_, blockers) = PersonalBackupDatabase.MapLanguages(required, await PersonalBackupDatabase.ReadPresetsAsync(live, ct));
-            await archive.VerifyMediaAsync(ct);
-            if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
-                blockers.Add("This account acquired study data while the backup was being checked.");
-            var expires = clock.GetUtcNow() + PreviewLifetime;
-            if (blockers.Count == 0)
-            {
-                await VerifySessionAsync(live, account, lockForCommit: false, ct);
-                await PersonalBackupStorage.WriteAsync(directoryPath, PreviewRecord, new PersonalBackupStorage.Preview(
-                    owner, account.Installation.Generation, account.Session.Context, expires), ct);
-                retained = true;
-            }
-            return new PreviewResponse(retained ? id : null, retained ? expires : null, archive.Rows.Counts(),
-                required.Values.Select(language => language.Code).Order(StringComparer.Ordinal).ToArray(),
-                archive.MediaCount, archive.MediaBytes, [.. blockers]);
-        }
-        finally
-        {
-            if (!retained) storage.DeleteDirectory(directoryPath);
-        }
+    private void AddMediaQuotaBlockers(PersonalBackupArchive archive, List<string> blockers)
+    {
+        if (archive.EpubBytes > AccountEpubQuotaBytes)
+            blockers.Add("This backup exceeds the account image storage limit.");
+        var audioQuotaGiB = configuration?.GetValue("AccountMedia:QuotaGiB", 16) ?? 16;
+        if (audioQuotaGiB >= 1 && archive.AudioBytes > audioQuotaGiB * 1024L * 1024 * 1024)
+            blockers.Add("This backup exceeds the account audio storage limit.");
     }
 
     internal async Task<RestoreResponse> RestoreAsync(VerifiedAccountSession account, Guid id, CancellationToken ct)
@@ -170,6 +246,7 @@ public sealed class PersonalBackupService(
             await using var archive = await PersonalBackupArchive.OpenAsync(live, Path.Combine(directory, Archive), owner, storage.Limit, ct);
             var required = archive.Rows.Manifest.Languages;
             var (languages, blockers) = PersonalBackupDatabase.MapLanguages(required, await PersonalBackupDatabase.ReadPresetsAsync(live, ct));
+            AddMediaQuotaBlockers(archive, blockers);
             if (blockers.Count > 0) throw new PersonalBackupConflict(409, string.Join(" ", blockers));
             await archive.ExtractMediaAsync(unpacked, ct);
 
@@ -233,14 +310,24 @@ public sealed class PersonalBackupService(
 
     private async Task SweepLockedAsync(AppDbContext live, CancellationToken ct)
     {
-        foreach (var export in Directory.EnumerateDirectories(storage.Root, "export-*")) storage.DeleteDirectory(export);
+        foreach (var export in Directory.EnumerateDirectories(storage.Root, "export-*"))
+            if (!storage.IsActiveTransfer(export)) storage.DeleteDirectory(export);
+        foreach (var upload in Directory.EnumerateDirectories(storage.Root, "upload-*"))
+            if (!storage.IsActiveTransfer(upload)) storage.DeleteDirectory(upload);
         foreach (var directory in Directory.EnumerateDirectories(storage.Root, "preview-*"))
         {
             var name = Path.GetFileName(directory);
             if (!Guid.TryParseExact(name["preview-".Length..], "N", out var id) || PersonalBackupMedia.IsLink(directory)) continue;
-            if (await RecoverAsync(live, id, directory, ct)) continue;
-            var pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
-            if (pending == null || pending.ExpiresAt <= clock.GetUtcNow()) storage.DeleteDirectory(directory);
+            try
+            {
+                if (await RecoverAsync(live, id, directory, ct)) continue;
+                var pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
+                if (pending == null || pending.ExpiresAt <= clock.GetUtcNow()) storage.DeleteDirectory(directory);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or IOException)
+            {
+                logger.LogWarning(ex, "Could not inspect or recover personal backup preview directory {Directory}.", name);
+            }
         }
     }
 

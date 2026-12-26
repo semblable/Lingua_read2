@@ -211,6 +211,11 @@ internal static class PersonalBackupSchema
         return coverage;
     }
 
+    internal static bool IsSentinelZero(Table table, PropertyInfo field, int id) =>
+        id == 0 && (
+            (table.Type == typeof(UserSettings) && field.Name == nameof(UserSettings.DefaultLanguageId)) ||
+            (table.Type == typeof(SrsSavedSearch) && field.Name == nameof(SrsSavedSearch.DeckId)));
+
     internal static void ValidateReferences(AppDbContext db, Rows rows)
     {
         var ids = Inventory(rows);
@@ -221,13 +226,32 @@ internal static class PersonalBackupSchema
             {
                 foreach (var (field, target) in relations)
                 {
-                    if (field.GetValue(row) is not int id ||
-                        ((table.Type == typeof(UserSettings) || table.Type == typeof(SrsSavedSearch)) && id == 0)) continue;
+                    if (field.GetValue(row) is not int id || IsSentinelZero(table, field, id)) continue;
                     Check(target == typeof(Language) ? rows.Manifest.Languages.ContainsKey(id) :
                         ids.TryGetValue(target, out var validIds) && validIds.Contains(id),
                         $"A {table.Name} record references missing {target.Name} data.");
                 }
             }
+        }
+
+        var seenTags = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var tag in rows.Get<Tag>())
+        {
+            var normalized = Tag.NormalizeName(tag.Name);
+            Check(normalized.Length is > 0 and <= 50 &&
+                string.Equals(tag.NormalizedName, normalized, StringComparison.Ordinal) &&
+                seenTags.Add(normalized),
+                "The backup contains invalid or duplicate book tags.");
+        }
+
+        var seenDecks = new HashSet<(int LanguageId, string NormalizedName)>();
+        foreach (var deck in rows.Get<SrsNamedDeck>())
+        {
+            var normalized = (deck.Name ?? string.Empty).Trim().ToLowerInvariant();
+            Check(normalized.Length is > 0 and <= 80 && normalized != "default" &&
+                string.Equals(deck.NormalizedName, normalized, StringComparison.Ordinal) &&
+                seenDecks.Add((deck.LanguageId, normalized)),
+                "The backup contains invalid or duplicate named decks.");
         }
 
         Check(ReferencedLanguages(db, rows).SetEquals(rows.Manifest.Languages.Keys),

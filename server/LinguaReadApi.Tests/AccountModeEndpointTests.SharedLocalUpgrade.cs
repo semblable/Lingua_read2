@@ -22,7 +22,7 @@ public partial class AccountModeEndpointTests
         var profiles = new[] { (Name: "First reader", Secret: (string?)null), (Name: "Second reader", Secret: Password) };
         var books = new List<(Book Book, Tag Tag, string? Secret)>();
 
-        await using var db = target.Context();
+        await using var db = target.PreviousContext();
         var french = await db.Languages.SingleAsync(x => x.Code == "fr");
         foreach (var (name, secret) in profiles)
         {

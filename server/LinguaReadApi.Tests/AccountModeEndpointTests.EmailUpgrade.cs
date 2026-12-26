@@ -30,7 +30,7 @@ public partial class AccountModeEndpointTests
         var deadline = now.AddHours(1);
         Guid operatorId, canceledId;
         string reset, invite, change, expiredProof;
-        await using (var db = target.Context())
+        await using (var db = target.PreviousContext())
         {
             var installation = await db.AccountInstallations.AsNoTracking().Select(x => new AccountInstallation
             {
@@ -85,7 +85,9 @@ public partial class AccountModeEndpointTests
                 """);
             var failure = await Assert.ThrowsAsync<DbUpdateException>(() => target.StartAsync(configuration, new AccountRuntime()));
             Assert.Equal("Interrupted before replacing old email claims", Assert.IsType<PostgresException>(failure.InnerException).MessageText);
-            Assert.Equal(AccountEmailUpgrade.SchemaMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            var applied = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+            Assert.Contains(AccountEmailUpgrade.SchemaMigration, applied);
+            Assert.Equal(db.Database.GetMigrations(), applied);
             Assert.Equal(0, (await db.AccountInstallations.AsNoTracking().SingleAsync()).EmailNormalizationVersion);
             Assert.Equal(oldOperatorAddress, (await db.Users.AsNoTracking().SingleAsync()).Email);
             Assert.Equal(oldOperatorAddress, (await db.AccountAccess.AsNoTracking().SingleAsync()).DisplayName);
@@ -173,7 +175,7 @@ public partial class AccountModeEndpointTests
     {
         await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
         await SetUpPreviousAccountSchemaAsync(target);
-        await using var db = target.Context();
+        await using var db = target.PreviousContext();
         var now = DateTimeOffset.UtcNow;
         var accountId = AddVerifiedAddress(db, email, now);
         var pendingId = pending == null ? (Guid?)null : AddPreviousEnrollment(db, pending, now.AddHours(1)).Id;

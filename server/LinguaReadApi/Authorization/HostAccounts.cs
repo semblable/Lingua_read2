@@ -188,8 +188,17 @@ internal static class HostAccounts
                 UserId = ownerId, Mode = mode, Role = local ? AccountAccess.Profile : AccountAccess.Operator,
                 DisplayName = display, NormalizedProfileName = normalized, Enabled = local
             });
-            if (!await db.UserSettings.AnyAsync(x => x.UserId == ownerId, ct))
+            var settings = await db.UserSettings.SingleOrDefaultAsync(x => x.UserId == ownerId, ct);
+            if (settings == null)
                 db.UserSettings.Add(ManualStudySettings.Create(ownerId, now));
+            else
+            {
+                // Preserve credentials and schedules but require fresh consent before
+                // the new installation sends reports, syncs books or imports feeds.
+                settings.DiscordWeeklyReportEnabled = false;
+                settings.HardcoverSyncEnabled = false;
+                settings.NewsImportEnabled = false;
+            }
             installation.Mode = mode;
             installation.EmailNormalizationVersion = AccountEmailUpgrade.CurrentVersion;
             installation.Generation = Guid.NewGuid();

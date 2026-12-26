@@ -232,6 +232,27 @@ public sealed class InstallationStartupTests
         public AppDbContext Context() =>
             new(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(_connection).Options);
 
+        // Seed an actual pre-upgrade database without referencing columns that
+        // are introduced after PreviousAccountSchema. Production still uses
+        // the complete model for the startup and retry under test.
+        public AppDbContext PreviousContext() => PreviousContext(_connection);
+
+        internal static AppDbContext PreviousContext(string connection)
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection);
+            using var seed = new PreviousAccountContext(options.Options);
+            return new AppDbContext(options.UseModel(seed.Model).Options);
+        }
+
+        private sealed class PreviousAccountContext(DbContextOptions<AppDbContext> options) : AppDbContext(options)
+        {
+            protected override void OnModelCreating(ModelBuilder builder)
+            {
+                base.OnModelCreating(builder);
+                builder.Entity<LinguaReadApi.Models.UserSettings>().Ignore(x => x.DeepLApiKey);
+            }
+        }
+
         public IConfiguration Configuration(string intent, string? mode, string? recordFile = null) =>
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {

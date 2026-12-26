@@ -396,6 +396,23 @@ public partial class AccountModeEndpointTests
             return output.ToString().Trim();
         }
 
+        await using (var seed = target.Context())
+        {
+            var settings = await seed.UserSettings.SingleOrDefaultAsync();
+            if (settings == null)
+            {
+                settings = ManualStudySettings.Create(LocalMode.OwnerId, clock.GetUtcNow());
+                seed.UserSettings.Add(settings);
+            }
+            settings.Theme = "dark";
+            settings.NewsImportEnabled = settings.HardcoverSyncEnabled = settings.DiscordWeeklyReportEnabled = true;
+            settings.HardcoverApiToken = "synthetic-token";
+            var language = await seed.Languages.SingleAsync(x => x.Code == "fr");
+            var book = new Book { UserId = LocalMode.OwnerId, Language = language, Title = "Personal library" };
+            seed.Texts.Add(new Text { UserId = LocalMode.OwnerId, Language = language, Book = book, Title = "Converted",
+                Content = "Bonjour", IsAudioLesson = true, AudioFilePath = $"audio_lessons/{owner}/example.mp3" });
+            await seed.SaveChangesAsync();
+        }
         await Host("convert", id, owner, AccountMode.Online, "verified-fixture");
         var migrated = InstallationStartup.ReadRecord(target.RecordFile)!;
         using var fixture = new Fixture(AccountMode.Online, target.ConnectionString, existing: migrated);
@@ -426,7 +443,18 @@ public partial class AccountModeEndpointTests
         await target.StartAsync(online, new AccountRuntime());
         await using var db = target.Context();
         Assert.Equal("replacement@example.test", (await db.Users.SingleAsync()).Email);
-        Assert.Equal(LocalMode.OwnerId, (await db.UserSettings.SingleAsync()).UserId);
+        var retained = await db.UserSettings.SingleAsync();
+        Assert.Equal(LocalMode.OwnerId, retained.UserId);
+        Assert.Equal("dark", retained.Theme);
+        Assert.Equal("synthetic-token", retained.HardcoverApiToken);
+        Assert.False(retained.NewsImportEnabled);
+        Assert.False(retained.HardcoverSyncEnabled);
+        Assert.False(retained.DiscordWeeklyReportEnabled);
+        var text = await db.Texts.Include(t => t.Book).SingleAsync(t => t.Title == "Converted");
+        Assert.Equal(LocalMode.OwnerId, text.UserId);
+        Assert.Equal(LocalMode.OwnerId, text.Book!.UserId);
+        Assert.Equal("Personal library", text.Book.Title);
+        Assert.Equal($"audio_lessons/{owner}/example.mp3", text.AudioFilePath);
         Assert.Equal(LocalMode.OwnerId, (await db.AccountEmailClaims.SingleAsync()).HolderId);
     }
 

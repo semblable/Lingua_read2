@@ -887,7 +887,7 @@ public sealed class LegacyBackupImportTests
 
                 await using (var staged = await LegacyBackupStager.StageAndUpgradeAsync(adminConn, config, aclDumpPath, NullLogger.Instance, CancellationToken.None))
                 {
-                    Assert.Equal("20261213202634_UpgradeAccountKeysAndTags", staged.Fixups.LatestSourceMigration);
+                    Assert.Equal(srcDb.Database.GetMigrations().Last(), staged.Fixups.LatestSourceMigration);
                 }
                 Assert.Equal(0, await CountLeakedStageResourcesAsync(adminConn));
 

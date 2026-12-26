@@ -112,7 +112,7 @@ public sealed class DriveDisasterRecoveryTests
         var runtime = await source.StartAsync("initialize");
         var archive = Path.Combine(source.Directory, "preupgrade-pending.backup");
         Guid installId;
-        await using (var srcDb = source.Context())
+        await using (var srcDb = InstallationStartupTests.IsolatedTarget.PreviousContext(source.ConnectionString))
         {
             await srcDb.GetService<IMigrator>().MigrateAsync("20261212202735_AddAccountModes");
             installId = await srcDb.AccountInstallations.AsNoTracking().Select(x => x.Id).SingleAsync();
@@ -174,7 +174,7 @@ public sealed class DriveDisasterRecoveryTests
 
         // Part 2: Colliding VERIFIED claims in pre-upgrade archive fail preflight AND clean up temporary stage DB.
         var badArchive = Path.Combine(source.Directory, "verified-collision.backup");
-        await using (var srcDb = source.Context())
+        await using (var srcDb = InstallationStartupTests.IsolatedTarget.PreviousContext(source.ConnectionString))
         {
             await srcDb.AccountEmailClaims.Where(c => c.Purpose != AccountEmailClaim.Verified).ExecuteDeleteAsync();
             var op2Id = Guid.NewGuid();

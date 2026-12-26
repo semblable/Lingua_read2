@@ -24,7 +24,8 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
     private readonly SemaphoreSlim _slot = new(1, 1);
     private readonly object _transfersGate = new();
     private readonly Dictionary<string, (Guid Owner, long Bytes)> _activeExports = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Guid> _activeUploads = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (Guid Owner, long Bytes)> _activeUploads = new(StringComparer.Ordinal);
+    private long _stagedBytes;
     internal string WebRoot { get; } = Path.GetFullPath(BookAssetStorage.ResolveWebRoot(environment: host));
     internal string Root { get; } = Path.GetFullPath(options.Value.StagingPath is { Length: > 0 } custom
         ? custom : Path.Combine(host.ContentRootPath, ".personal-backup"));
@@ -80,16 +81,19 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
         });
     }
 
-    internal (string Directory, IDisposable Lease) BeginUpload(Guid owner, Guid id, int stagedCount, int pendingLimit)
+    internal (string Directory, IDisposable Lease) BeginUpload(Guid owner, Guid id, int stagedCount, int pendingLimit, long stagedBytes)
     {
         var name = $"upload-{id:N}";
         lock (_transfersGate)
         {
-            if (_activeUploads.Values.Contains(owner))
+            if (_activeUploads.Values.Any(upload => upload.Owner == owner))
                 throw new PersonalBackupConflict(429, "A backup upload is already in progress for this account.");
             if (_activeUploads.Count >= MaxActiveUploads || stagedCount + _activeUploads.Count >= pendingLimit)
                 throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
-            _activeUploads.Add(name, owner);
+            // The staging semaphore protects the disk census and promotion. HTTP
+            // streams share only this short lock and reserve each chunk before I/O.
+            _stagedBytes = stagedBytes;
+            _activeUploads.Add(name, (owner, 0));
         }
         try
         {
@@ -100,6 +104,28 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
         {
             lock (_transfersGate) _activeUploads.Remove(name);
             throw;
+        }
+    }
+
+    internal void ReserveUploadBytes(string directory, int bytes)
+    {
+        var name = Path.GetFileName(directory);
+        lock (_transfersGate)
+        {
+            if (bytes > Limit - _stagedBytes - _activeUploads.Values.Sum(upload => upload.Bytes))
+                throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
+            var upload = _activeUploads[name];
+            _activeUploads[name] = (upload.Owner, upload.Bytes + bytes);
+        }
+    }
+
+    internal void MarkUploadStaged(string directory)
+    {
+        lock (_transfersGate)
+        {
+            // Keep the reservation charged to the preview after the transfer ends.
+            if (_activeUploads.Remove(Path.GetFileName(directory), out var upload))
+                _stagedBytes += upload.Bytes;
         }
     }
 
@@ -125,7 +151,8 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
         if (!File.Exists(path)) return null;
         await using var file = File.OpenRead(path);
         Check(file.Length <= MaxRecordBytes, "Invalid personal backup staging record.");
-        return await JsonSerializer.DeserializeAsync<T>(file, Json, ct);
+        return await JsonSerializer.DeserializeAsync<T>(file, Json, ct)
+            ?? throw new InvalidDataException("Invalid personal backup staging record.");
     }
 
     internal static async Task WriteAsync<T>(string directory, string name, T record, CancellationToken ct)

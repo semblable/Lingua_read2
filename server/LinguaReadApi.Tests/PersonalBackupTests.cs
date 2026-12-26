@@ -67,7 +67,8 @@ public sealed class PersonalBackupTests
         var lesson = new Text { UserId = sourceId, LanguageId = language, Title = "Audio lesson", Content = "uno.",
             IsAudioLesson = true, AudioFilePath = audioLessonPath, SrtContent = "1\n00:00:00,000 --> 00:00:01,000\nuno." };
         var mpvTranscript = new Text { UserId = sourceId, LanguageId = language, Title = "Episode", Content = "uno.",
-            IsAudioLesson = true, AudioFilePath = null, Tag = "mpv", SrtContent = "1\n00:00:00,000 --> 00:00:01,000\nuno." };
+            IsAudioLesson = true, AudioFilePath = null, Tag = sourceAccount.Access.Mode == AccountMode.Online ? "Finished" : "mpv",
+            SrtContent = "1\n00:00:00,000 --> 00:00:01,000\nuno." };
         var word = new Word { UserId = sourceId, LanguageId = language, Term = "uno", Status = 3 };
         var deck = new SrsNamedDeck { UserId = sourceId, LanguageId = language, Name = "Practice", NormalizedName = "practice" };
         var track = new AudiobookTrack { BookId = book.BookId, TrackNumber = 1, FilePath = trackPath, Duration = 120 };
@@ -195,7 +196,7 @@ public sealed class PersonalBackupTests
         Assert.Empty(restoredIllustration.Content);
         Assert.Contains(restoredBook.CoverImagePath!, restoredIllustration.StructuredContent);
         var restoredLesson = await destination.Db.Texts.SingleAsync(row => row.UserId == to && row.IsAudioLesson && row.AudioFilePath != null);
-        var restoredMpv = await destination.Db.Texts.SingleAsync(row => row.UserId == to && row.IsAudioLesson && row.Tag == "mpv");
+        var restoredMpv = await destination.Db.Texts.SingleAsync(row => row.UserId == to && row.IsAudioLesson && row.Tag == mpvTranscript.Tag);
         Assert.Null(restoredMpv.AudioFilePath);
         Assert.Equal(mpvTranscript.SrtContent, restoredMpv.SrtContent);
         var restoredTrack = await destination.Db.AudiobookTracks.SingleAsync(row => row.BookId == restoredBook.BookId);
@@ -258,6 +259,77 @@ public sealed class PersonalBackupTests
             destination.Service.RestoreAsync(destinationAccount, previewId, default))).Status);
         Assert.Equal(401, (await Assert.ThrowsAsync<PersonalBackupConflict>(() =>
             destination.Service.ExportAsync(destinationAccount, default))).Status);
+    }
+
+    [Fact]
+    public async Task ConcurrentUploads_ReserveBeforeWritingAndKeepPromotedPreviewCharged()
+    {
+        var root = Directory.CreateTempSubdirectory("lingua-upload-tests-");
+        try
+        {
+            var storage = new PersonalBackupStorage(new TestHost(root.FullName),
+                Options.Create(new PersonalBackupOptions { MaxBytes = 10 }), NullLogger<PersonalBackupStorage>.Instance);
+            using var slot = await storage.EnterAsync(default);
+            var first = storage.BeginUpload(Guid.NewGuid(), Guid.NewGuid(), 1, 4, stagedBytes: 2);
+            using var firstLease = first.Lease;
+            var second = storage.BeginUpload(Guid.NewGuid(), Guid.NewGuid(), 1, 4, stagedBytes: 2);
+            using var secondLease = second.Lease;
+            using var output = new MemoryStream();
+            Task WriteAsync(string directory, int bytes) => PersonalBackupMedia.CopyBoundedAsync(
+                new MemoryStream(new byte[bytes]), output, storage.Limit, default,
+                reserveBytes: length => storage.ReserveUploadBytes(directory, length));
+
+            await WriteAsync(first.Directory, 5);
+            Assert.Equal(429, (await Assert.ThrowsAsync<PersonalBackupConflict>(() => WriteAsync(second.Directory, 4))).Status);
+            Assert.Equal(5, output.Length);
+            storage.MarkUploadStaged(first.Directory);
+            firstLease.Dispose();
+            await WriteAsync(second.Directory, 3);
+            await Assert.ThrowsAsync<PersonalBackupConflict>(() => WriteAsync(second.Directory, 1));
+            Assert.Equal(8, output.Length);
+            secondLease.Dispose();
+            var retry = storage.BeginUpload(Guid.NewGuid(), Guid.NewGuid(), 2, 4, stagedBytes: 7);
+            using var retryLease = retry.Lease;
+            await WriteAsync(retry.Directory, 3);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void PersonalRestore_AllowsExactQuotaAndReportsEachExceededLimit()
+    {
+        const long images = 512L * 1024 * 1024;
+        const long audio = 1024L * 1024 * 1024;
+        var blockers = new List<string>();
+        PersonalBackupService.AddMediaQuotaBlockers(images, audio, 1, blockers);
+        Assert.Empty(blockers);
+        PersonalBackupService.AddMediaQuotaBlockers(images + 1, audio + 1, 1, blockers);
+        Assert.Collection(blockers, message => Assert.Contains("512 MiB", message), message => Assert.Contains("1 GiB", message));
+    }
+
+    [PostgresStudyFact]
+    public async Task ReplacementPreview_PreservesUnrecoverableJournalUntilCleanupSucceeds()
+    {
+        await using var shared = await Installation.CreateAsync(AccountMode.SharedLocal, languageId: 271);
+        var source = await shared.AddAccountAsync();
+        var destination = await shared.AddAccountAsync();
+        shared.Db.Add(new UserSettings { UserId = source.User.Id, DefaultLanguageId = shared.LanguageId });
+        await shared.Db.SaveChangesAsync();
+        var bytes = await ExportAsync(shared, source);
+        async Task<string> PreviewAsync() => shared.Storage.Stage(Assert.IsType<Guid>(
+            (await shared.Service.PreviewAsync(destination, new MemoryStream(bytes), default)).PreviewId));
+        var original = await PreviewAsync();
+        var journal = Path.Combine(original, "restore.json");
+        await File.WriteAllTextAsync(journal, "{");
+        var replacement = await PreviewAsync();
+        Assert.Equal("{", await File.ReadAllTextAsync(journal));
+        Assert.True(Directory.Exists(replacement));
+
+        await PersonalBackupStorage.WriteAsync(original, "restore.json",
+            new PersonalBackupStorage.Journal(destination.User.Id, []), default);
+        await PreviewAsync();
+        Assert.False(Directory.Exists(original));
+        Assert.False(Directory.Exists(replacement));
     }
 
     [PostgresStudyFact]

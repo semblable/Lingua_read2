@@ -97,13 +97,13 @@ public sealed class PersonalBackupService(
         {
             await using var live = OpenDatabase();
             await VerifySessionAsync(live, account, lockForCommit: false, ct);
-            await SweepLockedAsync(live, ct);
             if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
                 throw new PersonalBackupConflict(409, "Restore is available for an empty account. Choose a new profile and try again.");
-            var (storedCount, storedBytes) = await CountStagedPreviewsAsync(owner, removeOwnerPreviews: true, ct);
+            await SweepLockedAsync(live, ct, replaceOwner: owner);
+            var (storedCount, storedBytes) = CountStagedPreviews();
             if (storedCount >= PendingLimit || storedBytes >= storage.Limit)
                 throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
-            (uploadDirectory, uploadLease) = storage.BeginUpload(owner, id, storedCount, PendingLimit);
+            (uploadDirectory, uploadLease) = storage.BeginUpload(owner, id, storedCount, PendingLimit, storedBytes);
             uploadBudget = storage.Limit - storedBytes;
         }
 
@@ -115,13 +115,14 @@ public sealed class PersonalBackupService(
             // client cannot block other users' backups or background staging cleanup.
             await using (var file = new FileStream(uploadArchivePath, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 128 * 1024, FileOptions.Asynchronous))
-                await PersonalBackupMedia.CopyBoundedAsync(upload, file, uploadBudget, ct, readTimeout: UploadReadTimeout);
+                await PersonalBackupMedia.CopyBoundedAsync(upload, file, uploadBudget, ct, readTimeout: UploadReadTimeout,
+                    reserveBytes: bytes => storage.ReserveUploadBytes(uploadDirectory, bytes));
 
             using var lease = await storage.EnterAsync(ct, TimeSpan.FromSeconds(10));
             await using var live = OpenDatabase();
             await VerifySessionAsync(live, account, lockForCommit: false, ct);
             await SweepLockedAsync(live, ct);
-            var (storedCount, storedBytes) = await CountStagedPreviewsAsync(owner, removeOwnerPreviews: true, ct);
+            var (storedCount, storedBytes) = CountStagedPreviews();
             var uploadedLength = new FileInfo(uploadArchivePath).Length;
             if (storedCount >= PendingLimit || uploadedLength > storage.Limit - storedBytes)
                 throw new PersonalBackupConflict(429, "Backup staging is busy. Try again after other previews expire.");
@@ -135,7 +136,7 @@ public sealed class PersonalBackupService(
             {
                 var required = archive.Rows.Manifest.Languages;
                 (_, blockers) = PersonalBackupDatabase.MapLanguages(required, await PersonalBackupDatabase.ReadPresetsAsync(live, ct));
-                AddMediaQuotaBlockers(archive, blockers);
+                AddMediaQuotaBlockers(archive.EpubBytes, archive.AudioBytes, AudioQuotaGiB, blockers);
                 await archive.VerifyMediaAsync(ct);
                 if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
                     blockers.Add("This account acquired study data while the backup was being checked.");
@@ -152,6 +153,7 @@ public sealed class PersonalBackupService(
                 var previewDirectory = storage.Stage(id);
                 Directory.Move(uploadDirectory, previewDirectory);
                 promoted = true;
+                storage.MarkUploadStaged(uploadDirectory);
                 try
                 {
                     await PersonalBackupStorage.WriteAsync(previewDirectory, PreviewRecord, new PersonalBackupStorage.Preview(
@@ -173,28 +175,12 @@ public sealed class PersonalBackupService(
         }
     }
 
-    private async Task<(int Count, long Bytes)> CountStagedPreviewsAsync(Guid owner, bool removeOwnerPreviews, CancellationToken ct)
+    private (int Count, long Bytes) CountStagedPreviews()
     {
         long storedBytes = 0;
         var storedCount = 0;
         foreach (var directory in Directory.EnumerateDirectories(storage.Root, "preview-*"))
         {
-            if (removeOwnerPreviews)
-            {
-                try
-                {
-                    var pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
-                    if (pending?.Owner == owner)
-                    {
-                        storage.DeleteDirectory(directory);
-                        if (!Directory.Exists(directory)) continue;
-                    }
-                }
-                catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or IOException)
-                {
-                    logger.LogWarning(ex, "Skipping unreadable preview record in personal backup staging.");
-                }
-            }
             var file = new FileInfo(Path.Combine(directory, Archive));
             if (file.Exists) storedBytes += file.Length;
             storedCount++;
@@ -202,13 +188,14 @@ public sealed class PersonalBackupService(
         return (storedCount, storedBytes);
     }
 
-    private void AddMediaQuotaBlockers(PersonalBackupArchive archive, List<string> blockers)
+    private int AudioQuotaGiB => configuration?.GetValue("AccountMedia:QuotaGiB", 16) ?? 16;
+
+    internal static void AddMediaQuotaBlockers(long imageBytes, long audioBytes, int audioQuotaGiB, List<string> blockers)
     {
-        if (archive.EpubBytes > AccountEpubQuotaBytes)
-            blockers.Add("This backup exceeds the account image storage limit.");
-        var audioQuotaGiB = configuration?.GetValue("AccountMedia:QuotaGiB", 16) ?? 16;
-        if (audioQuotaGiB >= 1 && archive.AudioBytes > audioQuotaGiB * 1024L * 1024 * 1024)
-            blockers.Add("This backup exceeds the account audio storage limit.");
+        if (imageBytes > AccountEpubQuotaBytes)
+            blockers.Add("This backup exceeds the 512 MiB image limit for personal restores. Keep the original account and archive.");
+        if (audioQuotaGiB >= 1 && audioBytes > audioQuotaGiB * 1024L * 1024 * 1024)
+            blockers.Add($"This backup exceeds the destination's {audioQuotaGiB} GiB audio limit. Keep the original account and archive.");
     }
 
     internal async Task<RestoreResponse> RestoreAsync(VerifiedAccountSession account, Guid id, CancellationToken ct)
@@ -246,7 +233,7 @@ public sealed class PersonalBackupService(
             await using var archive = await PersonalBackupArchive.OpenAsync(live, Path.Combine(directory, Archive), owner, storage.Limit, ct);
             var required = archive.Rows.Manifest.Languages;
             var (languages, blockers) = PersonalBackupDatabase.MapLanguages(required, await PersonalBackupDatabase.ReadPresetsAsync(live, ct));
-            AddMediaQuotaBlockers(archive, blockers);
+            AddMediaQuotaBlockers(archive.EpubBytes, archive.AudioBytes, AudioQuotaGiB, blockers);
             if (blockers.Count > 0) throw new PersonalBackupConflict(409, string.Join(" ", blockers));
             await archive.ExtractMediaAsync(unpacked, ct);
 
@@ -308,7 +295,7 @@ public sealed class PersonalBackupService(
         await SweepLockedAsync(live, ct);
     }
 
-    private async Task SweepLockedAsync(AppDbContext live, CancellationToken ct)
+    private async Task SweepLockedAsync(AppDbContext live, CancellationToken ct, Guid? replaceOwner = null)
     {
         foreach (var export in Directory.EnumerateDirectories(storage.Root, "export-*"))
             if (!storage.IsActiveTransfer(export)) storage.DeleteDirectory(export);
@@ -322,7 +309,9 @@ public sealed class PersonalBackupService(
             {
                 if (await RecoverAsync(live, id, directory, ct)) continue;
                 var pending = await PersonalBackupStorage.ReadAsync<PersonalBackupStorage.Preview>(directory, PreviewRecord, ct);
-                if (pending == null || pending.ExpiresAt <= clock.GetUtcNow()) storage.DeleteDirectory(directory);
+                // Only replace an owner's preview after its rollback journal was handled.
+                if (pending == null || pending.ExpiresAt <= clock.GetUtcNow() || pending.Owner == replaceOwner)
+                    storage.DeleteDirectory(directory);
             }
             catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or IOException)
             {

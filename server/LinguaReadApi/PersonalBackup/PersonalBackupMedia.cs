@@ -28,10 +28,13 @@ internal sealed class PersonalBackupMedia
 
         foreach (var text in rows.Get<Text>())
         {
-            Check(!string.IsNullOrEmpty(text.AudioFilePath) ? text.IsAudioLesson : (!text.IsAudioLesson || text.Tag == "mpv"),
-                "A lesson has inconsistent audio data.");
+            // MPV transcripts have no uploaded audio. Their tag can be edited or
+            // replaced automatically when the lesson is finished.
             if (text.AudioFilePath is { Length: > 0 } audio)
+            {
+                Check(text.IsAudioLesson, "A lesson has inconsistent audio data.");
                 text.AudioFilePath = replace(audio, new Use("audio_lessons", $"audio_lessons/{owner}"));
+            }
 
             var lead = text.ImagePath;
             if (!string.IsNullOrEmpty(lead))
@@ -99,7 +102,7 @@ internal sealed class PersonalBackupMedia
     }
 
     internal static async Task CopyBoundedAsync(Stream source, Stream destination, long limit, CancellationToken ct,
-        long? expectedBytes = null, TimeSpan? readTimeout = null)
+        long? expectedBytes = null, TimeSpan? readTimeout = null, Action<int>? reserveBytes = null)
     {
         var buffer = new byte[128 * 1024];
         long count = 0;
@@ -126,6 +129,7 @@ internal sealed class PersonalBackupMedia
             if (length == 0) break;
             count += length;
             Check(count <= limit, "The backup or one of its files exceeds the size limit.");
+            reserveBytes?.Invoke(length);
             await destination.WriteAsync(buffer.AsMemory(0, length), ct);
         }
         Check(expectedBytes == null || count == expectedBytes, "A backup file changed or is truncated.");

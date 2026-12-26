@@ -147,6 +147,8 @@ export default function PersonalBackupSettings() {
     </p>
     <p className="text-muted small mb-2">
       Archives can be up to 8 GiB, subject to your server’s limit.
+      {' '}Restores also require at most 512 MiB of images and enough audio quota on the destination.
+      Keep your original account until you’ve verified the restore.
       {!savePicker && ' Use Chrome or Edge for direct-to-disk downloads of 2 GiB or more.'}
     </p>
     {offline && <Alert variant="info">Reconnect and sign in to use personal backups.</Alert>}

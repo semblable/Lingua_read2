@@ -111,7 +111,11 @@ export function BrowserPreparation() {
   }
   return <section className="mb-4">
     <h3 className="h5">Prepare this browser for multiple users</h3>
-    <p>Check each browser before the host converts this library. Offline study, audio, integrations and in-app recovery will be unavailable after conversion.</p>
+    <p>Sync every browser before conversion. Verify your bookmarks, recent edits and listening positions online.
+      Keep this browser’s data intact if anything is missing.</p>
+    <p>After conversion, your library and audio stay with your account. Enable offline study on each device
+      and download lessons again. Review your integrations before restarting scheduled tasks.
+      Use personal backups in Settings. Only the host can restore the whole installation.</p>
     <Button disabled={busy} onClick={() => void check(false)}>Check this browser</Button>{' '}
     <Button variant="outline-primary" disabled={busy} onClick={() => void check(true)}>Sync and check again</Button>
     {report && <Alert role="status" className="mt-2">{report}</Alert>}

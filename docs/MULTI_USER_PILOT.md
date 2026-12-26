@@ -99,6 +99,12 @@ Whole-installation backup and restore are host operations. Standalone bookmark
 import and global text maintenance are blocked in account modes. See the
 [route inventory](../server/LinguaReadApi.Tests/AccountRoutes.txt).
 
+Enable **Settings → Offline study** on each device while connected. Use a
+separate passphrase and unlock again online every 24 hours. Open texts and
+start reviews while connected to save them. Download audio lessons again
+from the reader after conversion. Account downloads are limited to 128 MiB
+per lesson. Preserve the old browser until all pending work is accounted for.
+
 ## Fresh shared-local installation
 
 Use a separate checkout with a private `.env` copied from `.env.example`.

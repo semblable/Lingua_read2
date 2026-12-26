@@ -36,12 +36,19 @@ const pendingQueue = page => readRecords(page, 'lingua-read-offline', 'pending-o
 const recoveryCopies = page => readRecords(page, 'lingua-read-legacy-recovery', 'snapshots');
 
 async function checkLegacyWorker(page, entryScript) {
-  await expect.poll(() => page.evaluate(async entryScript => ({
-    controller: navigator.serviceWorker.controller?.scriptURL,
-    active: (await navigator.serviceWorker.getRegistration('/'))?.active?.state,
-    precached: !!await caches.match(entryScript, { ignoreSearch: true })
-  }), entryScript), { timeout: 20_000 })
-    .toEqual({ controller: baseURL + '/lingua-read-sw.js', active: 'activated', precached: true });
+  await expect.poll(() => page.evaluate(async entryScript => {
+    const controller = navigator.serviceWorker.controller;
+    const active = (await navigator.serviceWorker.getRegistration('/'))?.active;
+    return {
+      // The pinned previous release uses sw.js. Later rollback releases can
+      // use the current name. In either case verify the controlling worker.
+      controlling: !!controller && controller.scriptURL === active?.scriptURL &&
+        [location.origin + '/sw.js', location.origin + '/lingua-read-sw.js'].includes(controller.scriptURL),
+      active: active?.state,
+      precached: !!await caches.match(entryScript, { ignoreSearch: true })
+    };
+  }, entryScript), { timeout: 20_000 })
+    .toEqual({ controlling: true, active: 'activated', precached: true });
 }
 
 try {

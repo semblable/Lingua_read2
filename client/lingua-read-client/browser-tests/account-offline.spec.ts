@@ -1,7 +1,7 @@
-import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
-const source = '/@fs/' + fileURLToPath(new URL('../src/utils/', import.meta.url)).replace(/\\/g, '/');
+// Use Vite's canonical module URLs so dependencies share the same account session.
+const source = '/src/utils/';
 const fixture = '/account-offline-fixture';
 
 test.beforeEach(async ({ context }) => {

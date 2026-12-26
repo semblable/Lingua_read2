@@ -8,6 +8,10 @@ namespace LinguaReadApi.Authorization;
 
 internal static class AccountMpv
 {
+    internal static bool IsDevice(ClaimsPrincipal? user) =>
+        user?.Identity?.AuthenticationType == AccountSessions.Scheme && user.HasClaim("scope", "mpv");
+
+
     // Match the routes used by scripts/mpv/linguaread.lua. No browser cookie,
     // implicit access to future mpv endpoints or general study permissions.
     internal static bool Allows(string method, RouteEndpoint? endpoint) =>

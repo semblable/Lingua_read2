@@ -2,6 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using LinguaReadApi.Authorization;
+using LinguaReadApi.Data;
+using LinguaReadApi.Models;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace LinguaReadApi.Tests;
@@ -33,6 +36,22 @@ public partial class AccountModeEndpointTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(client, HttpMethod.Get, "/api/mpv/languages", session: browser)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(client, HttpMethod.Get, "/api/mpv/languages", configure:
             req => req.Headers.Add("Authorization", "Bearer " + browser.Cookie.Split('=')[1]))).StatusCode);
+        var source = new Text { Title = "Private lesson", Content = "term", UserId = owner.Id,
+            Language = new Language { Name = "synthetic", Code = "en" }, IsAudioLesson = true };
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Texts.Add(source);
+            await db.SaveChangesAsync();
+        }
+        void SendBearer(HttpRequestMessage req) => req.Headers.Add("Authorization", "Bearer " + token);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(client, HttpMethod.Post, "/api/words",
+            new { textId = source.TextId, term = "term", status = 1 }, configure: SendBearer)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(client, HttpMethod.Put, "/api/activity/audiolessonprogress",
+            new { textId = source.TextId, currentPosition = 3 }, configure: SendBearer)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(client, HttpMethod.Put, "/api/activity/audiolessonprogress",
+            new { textId = source.TextId, currentPosition = 3 }, session: browser)).StatusCode);
+
         var revoked = await Send(client, HttpMethod.Post, "/api/auth/mpv-token/revoke", new { }, browser);
         Assert.Equal(HttpStatusCode.OK, revoked.StatusCode);
         var refreshed = browser with { Cookie = Assert.Single(revoked.Headers.GetValues("Set-Cookie")).Split(';')[0] };

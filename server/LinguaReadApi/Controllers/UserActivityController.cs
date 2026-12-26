@@ -77,6 +77,12 @@ public async Task<IActionResult> LogListeningActivity([FromBody] LogListeningReq
          _logger.LogWarning("Could not parse UserId from token for NameIdentifier claim.");
          return Unauthorized("User ID not found in token.");
     }
+    var isMpv = LinguaReadApi.Authorization.AccountMpv.IsDevice(User);
+    if (isMpv && request.Lesson is { } source &&
+        !await _context.Texts.AnyAsync(t => t.TextId == source.TextId && t.UserId == userId &&
+            t.LanguageId == request.LanguageId && t.IsAudioLesson && t.Tag == "mpv"))
+        return NotFound("Companion lesson was not found.");
+
     _logger.LogInformation("Attempting to log activity for UserId: {UserId}", userId);
 
     if (AccountSession && (request.DurationSeconds > 86400 ||
@@ -135,7 +141,7 @@ public async Task<IActionResult> LogListeningActivity([FromBody] LogListeningReq
         if (request.Lesson is { } lesson)
         {
             var text = await _context.Texts.SingleOrDefaultAsync(t => t.TextId == lesson.TextId && t.UserId == userId
-                && t.LanguageId == request.LanguageId && t.IsAudioLesson);
+                && t.LanguageId == request.LanguageId && t.IsAudioLesson && (!isMpv || t.Tag == "mpv"));
             // Old offline playback still earns its elapsed time after a lesson
             // edit/deletion, but must not credit a different source revision.
             if (text != null && lesson.SourceRevision == LessonStudyActivity.Revision(text.Content, text.LanguageId, text.AudioFilePath))
@@ -1058,8 +1064,9 @@ private DateTime CalculateStartDate(string period)
 
             // --- Validate that the Text exists and belongs to the user ---
             var accountSession = AccountSession;
+            var isMpv = LinguaReadApi.Authorization.AccountMpv.IsDevice(User);
             var textExists = await _context.Texts.AnyAsync(t => t.TextId == request.TextId && t.UserId == userId &&
-                (!accountSession || t.IsAudioLesson));
+                (!accountSession || t.IsAudioLesson) && (!isMpv || t.Tag == "mpv"));
             if (!textExists)
             {
                 _logger.LogWarning("TextId {TextId} not found or doesn't belong to UserId {UserId} for UpdateAudioLessonProgress.", request.TextId, userId);

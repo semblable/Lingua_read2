@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Models;
 using LinguaReadApi.Services;
@@ -26,6 +27,9 @@ namespace LinguaReadApi.Controllers
     public class MpvController : ControllerBase
     {
         private const int MaxCuesPerSession = 5000;
+        private const int MaxAccountCueBytes = 32 * 1024;
+        private const int MaxAccountTranscriptBytes = 4 * 1024 * 1024;
+        private const int MaxAccountAutoTranslateTerms = 200;
         private const int MaxTermLength = 100;
         private const int WiktionaryMaxBatchLookups = 200;
 
@@ -122,9 +126,23 @@ namespace LinguaReadApi.Controllers
                 return BadRequest(new { message = $"Language with ID {request.LanguageId} not found." });
             }
 
+            var isDevice = AccountMpv.IsDevice(User);
             var validCues = new List<MpvValidCue>(request.Cues.Count);
+            var totalCueBytes = 0;
             foreach (var cue in request.Cues)
             {
+                if (isDevice && cue?.Text is { } rawText)
+                {
+                    var cueBytes = Encoding.UTF8.GetByteCount(rawText);
+                    if (cueBytes > MaxAccountCueBytes || (totalCueBytes += cueBytes) > MaxAccountTranscriptBytes - validCues.Count)
+                    {
+                        return StatusCode(StatusCodes.Status413PayloadTooLarge, new
+                        {
+                            message = $"Subtitle cues can contain at most {MaxAccountCueBytes} UTF-8 bytes each and {MaxAccountTranscriptBytes} bytes per session."
+                        });
+                    }
+                }
+
                 if (cue == null || string.IsNullOrWhiteSpace(cue.Text)) continue;
                 if (!double.IsFinite(cue.StartSeconds) || cue.StartSeconds < 0) continue;
                 if (!double.IsFinite(cue.EndSeconds) || cue.EndSeconds < cue.StartSeconds) continue;
@@ -176,9 +194,8 @@ namespace LinguaReadApi.Controllers
                 }
 
                 var resolvedFolderId = mpvFolder.FolderId;
-                var existingText = await _context.Texts
-                    .Where(t => t.UserId == userId
-                             && t.FolderId == resolvedFolderId
+                var existingText = await SessionTexts(userId, isDevice)
+                    .Where(t => t.FolderId == resolvedFolderId
                              && t.LanguageId == language.LanguageId
                              && t.BookId == null
                              && t.Title == normalizedTitle)
@@ -299,8 +316,13 @@ namespace LinguaReadApi.Controllers
                 .AsNoTracking()
                 .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
 
+            var isDevice = AccountMpv.IsDevice(User);
+            var sessionTexts = SessionTexts(userId, isDevice);
             if (!request.Force && !(settings?.AutoTranslateOnOpen ?? false))
             {
+                if (isDevice && !await sessionTexts.AnyAsync(t => t.TextId == request.TextId, cancellationToken))
+                    return NotFound(new { message = "Text not found." });
+
                 return Ok(new MpvAutoTranslateResponseDto
                 {
                     Skipped = true,
@@ -311,13 +333,21 @@ namespace LinguaReadApi.Controllers
                 });
             }
 
-            var text = await _context.Texts
+            var text = await sessionTexts
                 .AsNoTracking()
                 .Include(t => t.Language)
-                .FirstOrDefaultAsync(t => t.TextId == request.TextId && t.UserId == userId, cancellationToken);
+                .FirstOrDefaultAsync(t => t.TextId == request.TextId, cancellationToken);
             if (text == null)
             {
                 return NotFound(new { message = "Text not found." });
+            }
+
+            if (isDevice && Encoding.UTF8.GetByteCount(text.Content) > MaxAccountTranscriptBytes)
+            {
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, new
+                {
+                    message = "Subtitle transcript exceeds the auto-translate limit."
+                });
             }
 
             var effectiveLanguage = Tokenizer.ForTextProfile(text.Language, text.SegmentationProfile);
@@ -331,6 +361,7 @@ namespace LinguaReadApi.Controllers
 
             var seenKeys = new HashSet<string>(StringComparer.Ordinal);
             var candidateTerms = new List<string>();
+            var capped = false;
             foreach (var raw in ExtractAutoTranslateTokens(text.Content, effectiveLanguage))
             {
                 var key = Tokenizer.NormalizeKey(raw, effectiveLanguage);
@@ -353,6 +384,11 @@ namespace LinguaReadApi.Controllers
 
                 if (saved == null || (saved.Status <= 2 && string.IsNullOrWhiteSpace(saved.Translation?.Translation)))
                 {
+                    if (isDevice && candidateTerms.Count == MaxAccountAutoTranslateTerms)
+                    {
+                        capped = true;
+                        break;
+                    }
                     candidateTerms.Add(targetKey);
                 }
             }
@@ -372,9 +408,9 @@ namespace LinguaReadApi.Controllers
                 ? "EN"
                 : settings.TranslationTargetLanguageCode;
             var wordTranslationService = await _wordTranslationServiceFactory.GetServiceForUserAsync(userId);
-            var capped = (wordTranslationService is WiktionaryTranslationService ||
-                          string.Equals(settings?.WordTranslationProvider?.Trim(), "wiktionary", StringComparison.OrdinalIgnoreCase))
-                         && candidateTerms.Count > WiktionaryMaxBatchLookups;
+            capped |= (wordTranslationService is WiktionaryTranslationService ||
+                       string.Equals(settings?.WordTranslationProvider?.Trim(), "wiktionary", StringComparison.OrdinalIgnoreCase))
+                      && candidateTerms.Count > WiktionaryMaxBatchLookups;
 
             Dictionary<string, string> translations;
             try
@@ -429,9 +465,9 @@ namespace LinguaReadApi.Controllers
             var newWordStatus = Math.Clamp(settings?.AutoTranslateWordStatus ?? 5, 1, 5);
             var savedWords = await LessonStudyActivity.AtomicAsync(_context, userId, async () =>
             {
-                var trackedText = await _context.Texts
+                var trackedText = await sessionTexts
                     .Include(t => t.Language)
-                    .FirstOrDefaultAsync(t => t.TextId == text.TextId && t.UserId == userId, cancellationToken);
+                    .FirstOrDefaultAsync(t => t.TextId == text.TextId, cancellationToken);
                 if (trackedText == null)
                 {
                     return (List<MpvAutoTranslatedWordDto>?)null;
@@ -628,6 +664,13 @@ namespace LinguaReadApi.Controllers
                 return BadRequest(new { message = $"LanguageId and a Term (1..{MaxTermLength} chars) are required." });
             }
 
+            if (AccountMpv.IsDevice(User) && request.TextId is int textId &&
+                !await SessionTexts(userId, isDevice: true)
+                    .AnyAsync(t => t.TextId == textId && t.LanguageId == request.LanguageId, cancellationToken))
+            {
+                return NotFound(new { message = "Text not found." });
+            }
+
             var language = await _context.Languages
                 .AsNoTracking()
                 .FirstOrDefaultAsync(l => l.LanguageId == request.LanguageId, cancellationToken);
@@ -759,6 +802,12 @@ namespace LinguaReadApi.Controllers
                 Provider = provider,
                 SentenceTranslation = sentenceTranslation
             });
+        }
+
+        private IQueryable<Text> SessionTexts(Guid userId, bool isDevice)
+        {
+            var texts = _context.Texts.Where(t => t.UserId == userId);
+            return isDevice ? texts.Where(t => t.IsAudioLesson && t.Tag == "mpv") : texts;
         }
 
         private bool TryGetUserId(out Guid userId)
@@ -1228,6 +1277,7 @@ namespace LinguaReadApi.Controllers
 
     public class MpvLookupRequestDto
     {
+        public int? TextId { get; set; }
         public int LanguageId { get; set; }
         public string Term { get; set; } = string.Empty;
         public string? SentenceContext { get; set; }

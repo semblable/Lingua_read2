@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
 using LinguaReadApi.Utilities;
@@ -32,7 +33,11 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
     private static bool IsAudioImportRoute(string? route) =>
         route is "api/books/{bookid}/audiobook" or "api/texts/audio" or "api/texts/audio/batch";
 
+    private static bool IsMpvSessionImport(HttpContext http, string? route) =>
+        HttpMethods.IsPost(http.Request.Method) && route == "api/mpv/session";
+
     private static bool IsStudyImportRoute(HttpContext http, string? route) =>
+        IsMpvSessionImport(http, route) ||
         (HttpMethods.IsGet(http.Request.Method) && route == "api/newsfeeds/{id}/entries") ||
         (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method)) &&
         (IsAudioImportRoute(route) || route is ("api/books" or "api/books/upload" or "api/books/preview-split" or
@@ -44,9 +49,14 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
         var http = context.HttpContext;
-        var session = VerifiedAccountSession.Get(http);
         var route = context.ActionDescriptor.AttributeRouteInfo?.Template?.Trim('/').ToLowerInvariant();
-        if (session == null || !IsStudyImportRoute(http, route))
+        var mpvSession = IsMpvSessionImport(http, route);
+        var accountId = VerifiedAccountSession.Get(http)?.User.Id;
+        if (mpvSession && AccountMpv.IsDevice(http.User) &&
+            Guid.TryParse(http.User.FindFirstValue(ClaimTypes.NameIdentifier), out var deviceOwner))
+            accountId = deviceOwner;
+
+        if (accountId is not Guid owner || !IsStudyImportRoute(http, route))
         {
             await next();
             return;
@@ -62,7 +72,6 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
             context.Result = Failure(413, "File exceeds the study import limit.");
             return;
         }
-        var owner = session.User.Id;
         // Acquire the global concurrency slot before model binding/buffering and before
         // throttle accounting so invalid payloads cannot bypass limits and slot contention
         // never burns throttle budget.
@@ -98,8 +107,9 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
                 : terms
                 ? await db.Words.CountAsync(w => w.UserId == owner, ct) >= 500_000
                 : (!isTextPut && await db.Texts.Where(t => t.UserId == owner).SumAsync(t => (long)t.Content.Length, ct) >= 100_000_000) ||
-                  MediaFull(owner);
-            if (databaseFull || userFull)
+                  (!mpvSession && MediaFull(owner));
+            if (databaseFull || userFull ||
+                (mpvSession && await db.Words.CountAsync(w => w.UserId == owner, ct) >= 500_000))
             {
                 context.Result = Failure(409, "Study storage limit reached. Contact the host before importing more.");
                 return;

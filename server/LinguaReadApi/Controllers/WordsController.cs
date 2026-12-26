@@ -72,10 +72,11 @@ namespace LinguaReadApi.Controllers
         {
             var userId = GetUserId();
 
-            // Check if the text exists and belongs to the user
+            var isMpv = LinguaReadApi.Authorization.AccountMpv.IsDevice(ControllerContext.HttpContext?.User);
             var text = await _context.Texts
                 .Include(t => t.Language)
-                .FirstOrDefaultAsync(t => t.TextId == createWordDto.TextId && t.UserId == userId);
+                .FirstOrDefaultAsync(t => t.TextId == createWordDto.TextId && t.UserId == userId &&
+                    (!isMpv || t.IsAudioLesson && t.Tag == "mpv"));
 
             if (text == null)
             {

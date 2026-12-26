@@ -23,12 +23,13 @@ namespace LinguaReadApi.Data
             IDataProtectionProvider? dataProtectionProvider = null)
             : base(options)
         {
+            SecretsProvider = dataProtectionProvider;
             _secretsProtector = dataProtectionProvider?.CreateProtector(UserSettingsSecretProtector.Purpose);
         }
 
-        // Lets the model cache tell apart the encrypting and non-encrypting model variants so the
-        // two constructors above never share a cached model within one process.
-        internal bool SecretsEncryptionEnabled => _secretsProtector != null;
+        // Value converters capture their provider. Different host/key-ring instances
+        // in one process must never reuse each other's encrypted model.
+        internal IDataProtectionProvider? SecretsProvider { get; }
 
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
         {
@@ -713,14 +714,12 @@ namespace LinguaReadApi.Data
     }
 
     /// <summary>
-    /// Keys the EF model cache on whether secret-column encryption is active, so a context built
-    /// with a Data Protection provider and one built without (options-only, e.g. tests) get
-    /// distinct cached models instead of whichever was compiled first.
+    /// Keeps raw models and models compiled for different Data Protection providers separate.
     /// </summary>
     internal sealed class SecretsAwareModelCacheKeyFactory : IModelCacheKeyFactory
     {
         public object Create(DbContext context, bool designTime) =>
-            (context.GetType(), (context as AppDbContext)?.SecretsEncryptionEnabled ?? false, designTime);
+            (context.GetType(), (context as AppDbContext)?.SecretsProvider, designTime);
 
         public object Create(DbContext context) => Create(context, false);
     }

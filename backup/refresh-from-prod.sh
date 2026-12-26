@@ -49,10 +49,10 @@ LEGACY_OWNER="a1a1a1a1-b2b2-c3c3-d4d4-e5e5e5e5e5e5"
 # The UserSettings columns AppDbContext encrypts with Data Protection. RefreshFromProdScriptTests
 # fails when this list and the model drift apart. The only other encrypted column,
 # "UserAiProviders"."ApiKey" (AI provider keys), is handled in step 4 by name.
-SECRET_COLUMNS="AzureTranslatorKey GoogleTranslateApiKey WiktionaryAccessToken HardcoverApiToken DiscordWebhookUrl"
+SECRET_COLUMNS="AzureTranslatorKey GoogleTranslateApiKey DeepLApiKey WiktionaryAccessToken HardcoverApiToken DiscordWebhookUrl"
 # The subset staging keeps its own values for: lookup-only providers, no writes to user accounts.
 # Staging keeps its own AI provider keys too.
-KEEP_SECRET_COLUMNS="AzureTranslatorKey GoogleTranslateApiKey WiktionaryAccessToken"
+KEEP_SECRET_COLUMNS="AzureTranslatorKey GoogleTranslateApiKey DeepLApiKey WiktionaryAccessToken"
 # Encrypted UserSettings columns of older schemas, cleared when production still has them.
 LEGACY_SECRET_COLUMNS="OpenRouterApiKey"
 # Match the PostgreSQL endpoint configured for the Compose API.

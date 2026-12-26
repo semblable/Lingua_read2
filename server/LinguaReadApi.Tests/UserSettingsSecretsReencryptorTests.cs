@@ -40,6 +40,7 @@ public class UserSettingsSecretsReencryptorTests
             seed.UserSettings.Add(new UserSettings
             {
                 UserId = userId,
+                DeepLApiKey = "deepl-legacy-plaintext",
                 GoogleTranslateApiKey = "google-legacy-plaintext",
                 DiscordWebhookUrl = "https://discord.com/api/webhooks/legacy",
                 CreatedAt = DateTime.UtcNow
@@ -57,6 +58,7 @@ public class UserSettingsSecretsReencryptorTests
         using (var raw = new AppDbContext(options))
         {
             var s = await raw.UserSettings.SingleAsync();
+            Assert.StartsWith("CfDJ8", s.DeepLApiKey);
             Assert.StartsWith("CfDJ8", s.GoogleTranslateApiKey);
             Assert.StartsWith("CfDJ8", s.DiscordWebhookUrl);
             Assert.StartsWith("CfDJ8", (await raw.UserAiProviders.SingleAsync()).ApiKey);
@@ -66,9 +68,16 @@ public class UserSettingsSecretsReencryptorTests
         using (var protectedCtx = new AppDbContext(options, dataProtection))
         {
             var s = await protectedCtx.UserSettings.SingleAsync();
+            Assert.Equal("deepl-legacy-plaintext", s.DeepLApiKey);
             Assert.Equal("google-legacy-plaintext", s.GoogleTranslateApiKey);
             Assert.Equal("https://discord.com/api/webhooks/legacy", s.DiscordWebhookUrl);
             Assert.Equal("sk-or-legacy-plaintext", (await protectedCtx.UserAiProviders.SingleAsync()).ApiKey);
+        }
+
+        // Another host in the same process must not borrow this model's protector.
+        using (var independent = new AppDbContext(options, new EphemeralDataProtectionProvider()))
+        {
+            Assert.Null((await independent.UserSettings.SingleAsync()).DeepLApiKey);
         }
 
         // Second pass must be a no-op: an already-protected value is left exactly as-is (a re-encrypt

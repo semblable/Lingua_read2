@@ -8,7 +8,7 @@ import { getDownloadedLesson, saveDownloadedLesson, type DownloadedLesson } from
 import { subscribeOfflineEvent } from '../../utils/offline/events';
 import { parseSrtContent } from '../../utils/srtParser';
 import { normalizeAuthUserId, useAuthStore, verifySyncSession } from '../../utils/store';
-import { isMultiUser } from '../../utils/accountSession';
+import { checkSessionResponse, isMultiUser } from '../../utils/accountSession';
 import { offlineDownloadOwner } from '../../utils/offline/accountOffline';
 import { useOfflineVaultRevision } from '../../hooks/useOfflineVaultRevision';
 import './DownloadForOfflineButton.css';
@@ -30,6 +30,11 @@ async function downloadAudio(
   if (response.status === 401) {
     handleUnauthorized();
     throw new ApiError('Authentication required', 401);
+  }
+  if (response.status === 409) {
+    const body = await response.json().catch(() => undefined);
+    checkSessionResponse(response.status, body);
+    throw new ApiError('Session expired', 409, body);
   }
   const type = (response.headers.get('Content-Type') ?? '').trim();
   if (response.status !== 200 || response.headers.has('Content-Range') ||

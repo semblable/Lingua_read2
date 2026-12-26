@@ -1,4 +1,4 @@
-import { safeLocalStorageSetItem } from '../utils/storage';
+import storage, { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useRef, useCallback, useContext } from 'react';
 import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar, Tooltip, ButtonGroup, ToggleButton } from 'react-bootstrap';
 import { OverlayTrigger } from '../components/SessionPortals';
@@ -35,7 +35,7 @@ const SrsStoryReview = () => {
   // Setup state
   const [languages, setLanguages] = useState<Language[]>([]);
   const [selectedLanguage, setSelectedLanguage] = useState(() =>
-    localStorage.getItem('srsSelectedLanguage') || ''
+    storage.getItem('srsSelectedLanguage') || ''
   );
   const [statusFilter, setStatusFilter] = useState<number[]>([1, 2, 3, 4, 5]);
   const [cardType, setCardType] = useState('all');

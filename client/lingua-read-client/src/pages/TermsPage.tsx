@@ -500,6 +500,7 @@ const TermsPage = () => {
                     >
                         {importLoading ? <Spinner as="span" animation="border" size="sm" role="status" aria-hidden="true" /> : 'Import CSV'}
                     </Button>
+                    </>}
                     <Form.Select aria-label="Export format" value={exportFormat}
                         onChange={e => setExportFormat(e.target.value as typeof exportFormat)}
                         disabled={loading || importLoading} style={{ width: 'auto', maxWidth: '100%' }}>
@@ -507,7 +508,6 @@ const TermsPage = () => {
                         <option value="context">Context CSV</option>
                         <option value="anki">Anki notes (.txt)</option>
                     </Form.Select>
-                    </>}
                     <DropdownButton
                         id="export-dropdown"
                         title={exportFormat === 'anki' ? 'Export Anki' : 'Export CSV'}

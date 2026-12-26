@@ -4,6 +4,7 @@ import { BrowserPreparation } from '../components/BrowserPreparation';
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
 import { Container, Form, Button, Alert, Spinner } from 'react-bootstrap';
+import { Link } from 'react-router-dom';
 import {
   getUserSettings, updateUserSettings, getAllLanguages,
   backupDatabase, restoreDatabase, resetUserStatistics, sendDiscordReport, getAudioStorageSize,
@@ -1041,13 +1042,13 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
 
           <SettingsSection id="account">
             {isMultiUser()
-              ? <a href="/settings">Manage your account, sign-in and offline devices</a>
+              ? <Link to="/settings">Manage your account, sign-in and offline devices</Link>
               : <PasswordSettings />}
           </SettingsSection>
 
           <SettingsSection id="data">
             {isMultiUser() && can('personal-backup') && <PersonalBackupSettings />}
-            <BrowserPreparation />
+            {!isMultiUser() && <BrowserPreparation />}
             <DataManagementSettings
               audioStorage={audioStorage}
               loadingStorage={loadingStorage}

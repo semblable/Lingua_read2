@@ -2,6 +2,7 @@ import type { SrtEntry } from '../srtParser';
 import { readOfflineAccount } from '../storage';
 import { legacyOfflineRetired } from '../accountSession';
 import { captureAccountOffline, readVaultBytes, readVaultJson, withVaultLock, writeVaultRecords } from './accountOffline';
+import { clearAccountLessonPosition } from './syncQueue';
 
 const DB_NAME = 'lingua-read-downloads';
 const STORE = 'audio-lessons';
@@ -135,6 +136,7 @@ export function removeDownloadedLesson(owner: string, textId: number): Promise<u
     return withVaultLock(scope, accountGroup, async () => {
       const entries = (await accountIndex(scope)).filter(entry => entry.textId !== textId);
       await writeVaultRecords(scope, accountGroup, [[String(textId), undefined], [indexId, encoder.encode(JSON.stringify(entries))]]);
+      await clearAccountLessonPosition(owner, textId).catch(() => undefined);
       return undefined;
     });
   }

@@ -10,7 +10,7 @@ import type { SentenceReadSegment } from '../sentenceProgress';
 import { getConflictingWord, notifyWordReplay, offlineSessionRevision, type ConflictingWord } from './events';
 import { acknowledgeDownloadPosition } from './downloadProgress';
 import { acknowledgeSyncedAudioPosition } from '../legacyAudioPositions';
-import { captureAccountOffline, noteVerifiedOfflineAccount, readVaultJson, withVaultLock, writeVaultJson } from './accountOffline';
+import { captureAccountOffline, noteVerifiedOfflineAccount, readVaultJson, withVaultLock, writeVaultJson, writeVaultRecords } from './accountOffline';
 
 const DB_NAME = 'lingua-read-offline';
 const DB_VERSION = 1;
@@ -30,11 +30,24 @@ export async function readAccountLessonPosition(owner: string, textId: number) {
   if (scope === captureAccountOffline()) return lessonPositions?.[textId];
 }
 
+export async function clearAccountLessonPosition(owner: string, textId: number) {
+  const scope = captureAccountOffline();
+  if (scope?.identity.owner !== owner) return;
+  await changeAccountQueue(scope, queue => {
+    if (queue.lessonPositions) delete queue.lessonPositions[textId];
+  });
+}
+
 const changeAccountQueue = <T>(scope: VaultScope, changeQueue: (queue: AccountQueue) => T) =>
   withVaultLock(scope, accountQueueGroup, async () => {
     const queue = await readAccountQueue(scope);
     const result = changeQueue(queue);
-    await writeVaultJson(scope, accountQueueGroup, 'queue', queue);
+    const hasPositions = !!queue.lessonPositions && Object.keys(queue.lessonPositions).length > 0;
+    if (queue.ops.length === 0 && !hasPositions) {
+      await writeVaultRecords(scope, accountQueueGroup, [['queue', undefined]]);
+    } else {
+      await writeVaultJson(scope, accountQueueGroup, 'queue', queue);
+    }
     return result;
   });
 
@@ -93,6 +106,7 @@ export type SyncResult = {
   authRequired?: boolean;
   scheduleChanged?: number;
   cardRemoved?: number;
+  rejected?: number;
 };
 
 export interface SyncHandlers {
@@ -398,7 +412,15 @@ export async function removePending(match: (op: StoredPendingOp) => boolean): Pr
 }
 
 async function deleteOp(id: number, scope?: VaultScope): Promise<void> {
-  if (scope) return changeAccountQueue(scope, queue => { queue.ops = queue.ops.filter(op => op.id !== id); });
+  if (scope) return changeAccountQueue(scope, queue => {
+    const removed = queue.ops.find(op => op.id === id);
+    queue.ops = queue.ops.filter(op => op.id !== id);
+    if (removed?.type === 'audioLessonProgress' && queue.lessonPositions) {
+      const key = String(removed.payload.textId);
+      const stillQueued = queue.ops.some(op => op.type === 'audioLessonProgress' && String(op.payload.textId) === key);
+      if (!stillQueued) delete queue.lessonPositions[key];
+    }
+  });
   const db = await openDb();
   if (legacyOfflineRetired()) return;
   return new Promise<void>((resolve, reject) => {
@@ -445,6 +467,12 @@ function classifyError(err: unknown): ErrorKind {
     if (typeof status === 'number') {
       if (status === 401) return 'auth-stop';
       if (status === 408 || status === 429) return 'retryable';
+      if (status === 403) {
+        const body = 'body' in err ? (err as { body?: unknown }).body : undefined;
+        const hasApiError = typeof body === 'object' && body !== null &&
+          ('code' in body || 'message' in body || 'title' in body);
+        if (!hasApiError) return 'retryable';
+      }
       if (status >= 400 && status < 500) return 'terminal';
     }
   }
@@ -474,6 +502,7 @@ async function drainOnce(handlers: SyncHandlers, scope?: VaultScope): Promise<Sy
   let authRequired = false;
   let scheduleChanged = 0;
   let cardRemoved = 0;
+  let rejected = 0;
 
   for (const op of ops) {
     // An undo, deletion, or newer coalesced edit may have removed an operation
@@ -557,11 +586,13 @@ async function drainOnce(handlers: SyncHandlers, scope?: VaultScope): Promise<Sy
         // Permanent server-side rejection. Drop the op so the queue can
         // eventually drain instead of looping on the same bad payload.
         try { await deleteOp(op.id, scope); } catch { /* swallow */ }
-        if (op.type === 'srsReview' && typeof err === 'object' && err !== null && 'body' in err &&
-          typeof err.body === 'object' && err.body !== null && 'code' in err.body) {
-          if (err.body.code === 'card_schedule_changed') scheduleChanged++;
-          if (err.body.code === 'card_removed') cardRemoved++;
-        }
+        const code = typeof err === 'object' && err !== null && 'body' in err &&
+          typeof err.body === 'object' && err.body !== null && 'code' in err.body
+          ? err.body.code
+          : undefined;
+        if (op.type === 'srsReview' && code === 'card_schedule_changed') scheduleChanged++;
+        else if (op.type === 'srsReview' && code === 'card_removed') cardRemoved++;
+        else rejected++;
         if (!scope && op.type === 'audioLessonProgress' && op.payload.owner) {
           acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
         }
@@ -575,7 +606,8 @@ async function drainOnce(handlers: SyncHandlers, scope?: VaultScope): Promise<Sy
   }
 
   return { attempted, succeeded, failed, ...(authRequired ? { authRequired } : {}),
-    ...(scheduleChanged > 0 ? { scheduleChanged } : {}), ...(cardRemoved > 0 ? { cardRemoved } : {}) };
+    ...(scheduleChanged > 0 ? { scheduleChanged } : {}), ...(cardRemoved > 0 ? { cardRemoved } : {}),
+    ...(rejected > 0 ? { rejected } : {}) };
 }
 
 export async function drain(handlers: SyncHandlers): Promise<SyncResult> {

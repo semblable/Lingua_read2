@@ -5,6 +5,8 @@ import { SettingsContext } from '../../contexts/SettingsContext';
 import { accountAbortSignal, accountHeaders, checkSessionResponse, isOfflineAccountSession } from '../../utils/accountSession';
 import { API_URL } from '../../utils/api/client';
 import { subscribeOfflineEvent } from '../../utils/offline/events';
+import { captureAccountOffline, hasLockedAccountOfflinePending } from '../../utils/offline/accountOffline';
+import { useOfflineVaultRevision } from '../../hooks/useOfflineVaultRevision';
 import { pending } from '../../utils/offline/syncQueue';
 
 type Preview = {
@@ -78,8 +80,10 @@ async function saveDownload() {
 
 export default function PersonalBackupSettings() {
   const { refetchSettings } = useContext(SettingsContext);
+  const vaultRevision = useOfflineVaultRevision();
   const [file, setFile] = useState<File>();
   const [queued, setQueued] = useState(0);
+  const [lockedPending, setLockedPending] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState<'download' | 'preview' | 'restore'>();
@@ -91,12 +95,18 @@ export default function PersonalBackupSettings() {
   useEffect(() => {
     let active = true;
     const readQueue = () => {
-      void pending().then(count => { if (active) setQueued(count); }, () => undefined);
+      if (captureAccountOffline()) {
+        if (active) setLockedPending(false);
+        void pending().then(count => { if (active) setQueued(count); }, () => undefined);
+      } else {
+        if (active) setQueued(0);
+        void hasLockedAccountOfflinePending().then(value => { if (active) setLockedPending(value); }, () => undefined);
+      }
     };
     readQueue();
     const unsubscribe = subscribeOfflineEvent('sync-complete', readQueue);
     return () => { active = false; unsubscribe(); };
-  }, []);
+  }, [vaultRevision]);
 
   const download = async () => {
     setBusy('download');
@@ -143,7 +153,8 @@ export default function PersonalBackupSettings() {
     <h3 id="personal-backup-heading" className="settings-subheading mb-2">Personal backup</h3>
     <p className="text-muted small mb-2">
       A ZIP archive includes your synced library and its media, vocabulary, reviews, reading and listening progress, and study preferences.
-      Sync pending work on your devices before backing up. Configure your provider credentials again after restoring.
+      RSS news feed subscriptions, Hardcover links, and AI/translation provider keys and settings are excluded — configure them again after restoring.
+      Sync pending work on your devices before backing up.
     </p>
     <p className="text-muted small mb-2">
       Archives can be up to 8 GiB, subject to your server’s limit.
@@ -154,6 +165,9 @@ export default function PersonalBackupSettings() {
     {offline && <Alert variant="info">Reconnect and sign in to use personal backups.</Alert>}
     {queued > 0 && <Alert variant="warning">
       {queued === 1 ? 'One change is' : `${queued} changes are`} waiting to sync in this browser.
+    </Alert>}
+    {lockedPending && <Alert variant="warning">
+      Offline study is locked and has unsynced changes in this browser. Unlock offline study in Account settings before backing up.
     </Alert>}
     {error && <Alert variant="danger">{error}</Alert>}
     {restored && <Alert variant="success">Your personal backup was restored into this account.</Alert>}

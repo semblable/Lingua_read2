@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Form } from 'react-bootstrap';
+import { Link, useInRouterContext } from 'react-router-dom';
 import { Modal } from '../SessionPortals';
 import { authLogin, authStatus, ensureLoginSucceeded, LoginError } from '../../utils/api/auth';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
@@ -19,7 +20,7 @@ import {
 import { pendingDownloadPositions } from '../../utils/offline/downloadProgress';
 import { updateAudioLessonProgress } from '../../utils/api/audiobook';
 import { isMultiUser, isOfflineAccountSession } from '../../utils/accountSession';
-import { captureAccountOffline } from '../../utils/offline/accountOffline';
+import { captureAccountOffline, hasLockedAccountOfflinePending } from '../../utils/offline/accountOffline';
 import { useOfflineVaultRevision } from '../../hooks/useOfflineVaultRevision';
 
 interface OfflineIndicatorProps {
@@ -40,9 +41,11 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   verifySession,
 }) => {
   const vaultRevision = useOfflineVaultRevision();
+  const inRouter = useInRouterContext();
   const accountMode = isMultiUser();
   const localOnly = isOfflineAccountSession();
   const [pendingCount, setPendingCount] = useState(0);
+  const [lockedPending, setLockedPending] = useState(false);
   const [draining, setDraining] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
@@ -56,6 +59,8 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   const [showWordConflicts, setShowWordConflicts] = useState(false);
   const [skippedReviews, setSkippedReviews] = useState(0);
   const [showSkippedReviews, setShowSkippedReviews] = useState(false);
+  const [rejectedEdits, setRejectedEdits] = useState(0);
+  const [showRejectedEdits, setShowRejectedEdits] = useState(false);
   const [resolvingConflict, setResolvingConflict] = useState(false);
   const [conflictError, setConflictError] = useState('');
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -98,6 +103,16 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   const refreshCount = useCallback(async () => {
     try {
       const session = offlineSessionRevision();
+      if (accountMode && !captureAccountOffline()) {
+        const hasPending = await hasLockedAccountOfflinePending();
+        if (session !== offlineSessionRevision()) return;
+        setLockedPending(hasPending);
+        setPendingCount(0);
+        setWordConflicts([]);
+        setShowWordConflicts(false);
+        return;
+      }
+      setLockedPending(false);
       const [count, conflicts] = await Promise.all([pending(), listWordConflicts()]);
       if (session !== offlineSessionRevision()) return;
       const owner = !accountMode && verifySession && normalizeAuthUserId(useAuthStore.getState().user?.id);
@@ -132,6 +147,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       const result = await drain(handlers);
       const skipped = (result.scheduleChanged ?? 0) + (result.cardRemoved ?? 0);
       if (skipped > 0) setSkippedReviews(total => total + skipped);
+      if (result.rejected && result.rejected > 0) setRejectedEdits(total => total + result.rejected!);
       if (result?.succeeded && result.succeeded > 0) {
         clearLanguageVocabularyCache();
       }
@@ -253,9 +269,15 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     }
   };
 
-  if (accountMode && !captureAccountOffline()) return null;
+  if (accountMode && !captureAccountOffline()) {
+    if (!lockedPending) return null;
+    const badge = <Badge bg="warning" text="dark" pill>Unlock offline study to sync</Badge>;
+    return inRouter
+      ? <Link to="/settings" className="ms-2 align-baseline text-decoration-none" data-testid="offline-locked-pending">{badge}</Link>
+      : <a href="/settings" className="ms-2 align-baseline text-decoration-none" data-testid="offline-locked-pending">{badge}</a>;
+  }
   const showSync = localOnly || !online || pendingCount > 0 || authRequired;
-  if (!showSync && wordConflicts.length === 0 && skippedReviews === 0) return null;
+  if (!showSync && wordConflicts.length === 0 && skippedReviews === 0 && rejectedEdits === 0) return null;
 
   const label = localOnly || !online
     ? `Offline${pendingCount > 0 ? ` · ${pendingCount} queued` : ''}`
@@ -273,10 +295,20 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         Skipped offline reviews ({skippedReviews})
       </Button>
     )}
+    {rejectedEdits > 0 && (
+      <Button variant="outline-danger" size="sm" className="ms-2" onClick={() => setShowRejectedEdits(true)}>
+        Unsaved offline changes ({rejectedEdits})
+      </Button>
+    )}
     <Modal show={showSkippedReviews} onHide={() => setShowSkippedReviews(false)}>
       <Modal.Header closeButton><Modal.Title>Skipped offline reviews</Modal.Title></Modal.Header>
       <Modal.Body>{skippedReviews} queued {skippedReviews === 1 ? 'review was' : 'reviews were'} skipped because the cards were removed or their schedules changed before sync.</Modal.Body>
       <Modal.Footer><Button onClick={() => { setSkippedReviews(0); setShowSkippedReviews(false); }}>Dismiss</Button></Modal.Footer>
+    </Modal>
+    <Modal show={showRejectedEdits} onHide={() => setShowRejectedEdits(false)}>
+      <Modal.Header closeButton><Modal.Title>Unsaved offline changes</Modal.Title></Modal.Header>
+      <Modal.Body>{rejectedEdits} queued offline {rejectedEdits === 1 ? 'change could' : 'changes could'} not be applied because the server rejected {rejectedEdits === 1 ? 'it' : 'them'} (for example, the item was deleted or changed). Check your recent study progress.</Modal.Body>
+      <Modal.Footer><Button onClick={() => { setRejectedEdits(0); setShowRejectedEdits(false); }}>Dismiss</Button></Modal.Footer>
     </Modal>
     {showSync && <button
       type="button"

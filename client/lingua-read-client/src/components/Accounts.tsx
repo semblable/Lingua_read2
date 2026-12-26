@@ -1,5 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
+import { Link } from 'react-router-dom';
 import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
 import { authStatus, AuthStatusUnavailable, serverNow } from '../utils/api/auth';
@@ -415,7 +416,7 @@ export function AccountPreferences() {
   };
   return <main className="container py-4" style={{maxWidth: 680}}>
     <h1 className="h3">{accountSession()?.displayName}</h1>
-    <p><a href="/settings/preferences">Reading, appearance, providers and integrations</a></p>
+    <p><Link to="/settings/preferences">Reading, appearance, providers and integrations</Link></p>
     {result && <Alert role="status">{result}</Alert>}
     <Form onSubmit={save} key={settings.defaultLanguageId + '-' + settings.textSize + '-' + languages.length}>
       <label className="d-block mb-3">Study language

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Container, Spinner } from 'react-bootstrap';
+import { can, isMultiUser } from '../utils/accountSession';
 import ManualEntryModal from '../components/ManualEntryModal';
 import ActivityCharts from '../components/statistics/ActivityCharts';
 import ActivityHeatmap from '../components/statistics/ActivityHeatmap';
@@ -241,9 +242,11 @@ const Statistics = () => {
               <Alert variant="info" className="mb-4">
                 <Alert.Heading>No Statistics Available</Alert.Heading>
                 <p>Add a text or book in any language to start tracking your progress.</p>
-                <Link to="/settings/languages" className="btn btn-outline-secondary btn-sm">
-                  Manage languages
-                </Link>
+                {(!isMultiUser() || can('manage-presets')) && (
+                  <Link to="/settings/languages" className="btn btn-outline-secondary btn-sm">
+                    Manage languages
+                  </Link>
+                )}
               </Alert>
             )}
 

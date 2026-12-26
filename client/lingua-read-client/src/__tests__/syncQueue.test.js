@@ -619,7 +619,7 @@ describe('syncQueue', () => {
     });
 
     const result = await drain(handlers);
-    expect(result).toEqual({ attempted: 2, succeeded: 1, failed: 1 });
+    expect(result).toEqual({ attempted: 2, succeeded: 1, failed: 1, rejected: 1 });
     expect(handlers.srsReview).toHaveBeenCalledTimes(2);
     expect(await pending()).toBe(0);
   });

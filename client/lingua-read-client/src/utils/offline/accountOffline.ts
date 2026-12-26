@@ -1,7 +1,7 @@
 import {
-  accountSession, bindOfflineAccount, can, credentialsChangedEvent, invalidateAccount, isAccountMode, isAccountSessionOpen,
-  isMultiUser, isOfflineAccountSession, legacyOfflineRetired, lockedContext, modeKey, sessionEvent,
-  subscribeAccountEvents, type AccountStatus,
+  accountSession, announceVaultLocked, bindOfflineAccount, can, credentialsChangedEvent, invalidateAccount, isAccountMode,
+  isAccountSessionOpen, isMultiUser, isOfflineAccountSession, legacyOfflineRetired, lockedContext, modeKey, sessionEvent,
+  subscribeAccountEvents, subscribeVaultLock, vaultLockedEvent, type AccountStatus,
 } from '../accountSession';
 import { notifyOfflineEvent } from './events';
 
@@ -10,6 +10,7 @@ const storeName = 'encrypted-records';
 export const offlineLeaseKey = 'linguaReadOfflineLeaseV1';
 const keyChanged = 'linguaread:offline-key-changed';
 const leaseLength = 24 * 60 * 60 * 1000;
+const clockSkewGraceMs = 60 * 1000;
 const disconnectedIdleLimit = 5 * 60 * 1000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -98,7 +99,7 @@ function readLease(): { lease: Lease; proof: number[]; iv: number[] } | undefine
     const now = Date.now();
     if (!lease || !isAccountMode(mode) || mode !== lease.mode || typeof lease.owner !== 'string' ||
         typeof lease.installation !== 'string' || typeof lease.context !== 'string' ||
-        !Number.isFinite(lease.issuedAt) || !Number.isFinite(lease.expiresAt) || now < lease.issuedAt ||
+        !Number.isFinite(lease.issuedAt) || !Number.isFinite(lease.expiresAt) || now + clockSkewGraceMs < lease.issuedAt ||
         now >= lease.expiresAt || lease.expiresAt - lease.issuedAt !== leaseLength ||
         lease.sessionMarker !== localStorage.getItem(sessionEvent) || lease.credentialsMarker !== localStorage.getItem(credentialsChangedEvent) ||
         !Array.isArray(record.proof) ||
@@ -120,8 +121,12 @@ export function subscribeOfflineVault(listener: () => void) {
   return () => window.removeEventListener(keyChanged, listener);
 }
 
-export function lockAccountOffline() {
+export function lockAccountOffline(broadcast = true) {
   const previous = current;
+  if (previous) {
+    // Allow mounted media hooks to flush progress synchronously before the key clears.
+    try { window.dispatchEvent(new Event('linguaread:before-vault-lock')); } catch { /* ignore */ }
+  }
   current = undefined;
   detach?.();
   detach = undefined;
@@ -129,15 +134,22 @@ export function lockAccountOffline() {
   clearTimeout(idleTimer);
   if (!previous) return;
   previous.controller.abort();
-  notifyOfflineEvent('session-ended');
+  if (broadcast) announceVaultLocked();
+  if (isOfflineAccountSession()) notifyOfflineEvent('session-ended');
   announceKeyChange();
   if (isOfflineAccountSession()) invalidateAccount();
 }
 
+function hasActiveMediaPlayback() {
+  if (typeof document === 'undefined') return false;
+  return Array.from(document.querySelectorAll<HTMLMediaElement>('audio, video'))
+    .some(media => !media.paused && !media.ended && media.readyState > 0);
+}
+
 function installScope(identity: Identity, key: CryptoKey, lease: Lease) {
   const previous = current;
-  if (previous) lockAccountOffline();
-  const remaining = lease.expiresAt - Date.now();
+  if (previous) lockAccountOffline(false);
+  const remaining = Math.max(0, lease.expiresAt - Date.now());
   const scope: AccountOfflineScope = {
     identity, namespace: namespaceFor(identity), key, lease, controller: new AbortController(),
     monotonicDeadline: performance.now() + remaining,
@@ -145,18 +157,29 @@ function installScope(identity: Identity, key: CryptoKey, lease: Lease) {
   current = scope;
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === sessionEvent || event.key === lockedContext ||
-        event.key === modeKey || event.key === credentialsChangedEvent) lockAccountOffline();
-    if (event.key === offlineLeaseKey && scope !== captureAccountOffline()) lockAccountOffline();
+        event.key === modeKey || event.key === credentialsChangedEvent || event.key === vaultLockedEvent) {
+      lockAccountOffline(false);
+      return;
+    }
+    if (event.key === offlineLeaseKey && scope !== captureAccountOffline()) lockAccountOffline(false);
   };
-  const onChange = () => lockAccountOffline();
+  const onChange = () => lockAccountOffline(false);
   const stop = subscribeAccountEvents(onChange);
-  const onPageHide = () => lockAccountOffline();
+  const stopVaultLock = subscribeVaultLock(onChange);
+  const onPageHide = () => lockAccountOffline(false);
+  const onIdleTimeout = () => {
+    if (hasActiveMediaPlayback()) {
+      idleTimer = setTimeout(onIdleTimeout, disconnectedIdleLimit);
+      return;
+    }
+    lockAccountOffline(true);
+  };
   const onActivity = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(lockAccountOffline, disconnectedIdleLimit);
+    idleTimer = setTimeout(onIdleTimeout, disconnectedIdleLimit);
   };
   const onVisibility = () => {
-    if (document.hidden && identity.mode === 'shared-local') lockAccountOffline();
+    if (document.hidden && identity.mode === 'shared-local') lockAccountOffline(true);
   };
   if (isOfflineAccountSession()) {
     window.addEventListener('pointerdown', onActivity);
@@ -169,6 +192,7 @@ function installScope(identity: Identity, key: CryptoKey, lease: Lease) {
   window.addEventListener('pagehide', onPageHide);
   detach = () => {
     stop();
+    stopVaultLock();
     window.removeEventListener('storage', onStorage);
     window.removeEventListener('linguaread:locked', onChange);
     window.removeEventListener('pagehide', onPageHide);
@@ -176,7 +200,7 @@ function installScope(identity: Identity, key: CryptoKey, lease: Lease) {
     window.removeEventListener('keydown', onActivity);
     document.removeEventListener('visibilitychange', onVisibility);
   };
-  expiryTimer = setTimeout(lockAccountOffline, remaining);
+  expiryTimer = setTimeout(() => lockAccountOffline(false), remaining);
   announceKeyChange();
 }
 
@@ -215,6 +239,44 @@ export async function accountOfflineIsEnrolled(): Promise<boolean> {
   const identity = identityFor(accountSession());
   if (!identity || !offlineVaultSupported() || isOfflineAccountSession()) return false;
   return !!await transact('readonly', store => store.get(idFor(namespaceFor(identity), 'enrollment', 'v1')));
+}
+
+export async function hasLockedAccountOfflinePending(): Promise<boolean> {
+  if (captureAccountOffline()) return false;
+  const identity = identityFor(accountSession());
+  if (!identity || !offlineVaultSupported() || isOfflineAccountSession()) return false;
+  const key = await transact<IDBValidKey | undefined>('readonly',
+    store => store.getKey(idFor(namespaceFor(identity), 'pending-study', 'queue')));
+  return key !== undefined;
+}
+
+export async function resetAccountOfflineVault(): Promise<void> {
+  const identity = identityFor(accountSession());
+  if (!identity || !isAccountSessionOpen() || isOfflineAccountSession() || !offlineVaultSupported())
+    throw new Error('Sign in before resetting offline study on this device.');
+  const namespace = namespaceFor(identity);
+  lockAccountOffline(true);
+  await navigator.locks.request(idFor(namespace, 'lock', 'enrollment'), async () => {
+    const keys = await transact<IDBValidKey[]>('readonly', store => store.getAllKeys());
+    const ownedKeys = keys.filter(key => {
+      if (typeof key !== 'string') return false;
+      try {
+        const parsed = JSON.parse(key) as unknown;
+        return Array.isArray(parsed) && parsed[0] === namespace;
+      } catch { return false; }
+    });
+    if (ownedKeys.length > 0) {
+      await transact('readwrite', store => {
+        const requests = ownedKeys.map(key => store.delete(key));
+        return requests[requests.length - 1];
+      });
+    }
+    try {
+      const record = readLease();
+      if (record && namespaceFor(record.lease) === namespace) localStorage.removeItem(offlineLeaseKey);
+    } catch { /* ignore */ }
+  });
+  announceKeyChange();
 }
 
 async function unlockKey(namespace: string, passphrase: string, enrolling: boolean): Promise<CryptoKey> {

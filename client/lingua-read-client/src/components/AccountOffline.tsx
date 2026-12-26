@@ -9,7 +9,7 @@ import { useOfflineVaultRevision } from '../hooks/useOfflineVaultRevision';
 import { pending } from '../utils/offline/syncQueue';
 import {
   accountOfflineIsEnrolled, captureAccountOffline, lockAccountOffline, noteVerifiedOfflineAccount,
-  offlineVaultSupported, openVerifiedOfflineVault, subscribeOfflineVault,
+  offlineVaultSupported, openVerifiedOfflineVault, resetAccountOfflineVault, subscribeOfflineVault,
 } from '../utils/offline/accountOffline';
 import { unlockDisconnectedAccount } from '../utils/store';
 
@@ -50,6 +50,9 @@ export function AccountOfflineSettings() {
   const [enrolled, setEnrolled] = useState<boolean>();
   const [failed, setFailed] = useState(false);
   const [queued, setQueued] = useState(0);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState('');
   useEffect(() => {
     let active = true;
     void accountOfflineIsEnrolled().then(value => { if (active) setEnrolled(value); }, () => { if (active) setFailed(true); });
@@ -57,12 +60,27 @@ export function AccountOfflineSettings() {
     return () => { active = false; };
   }, [opened, revision]);
 
+  const resetLocalVault = async () => {
+    setResetting(true);
+    setResetError('');
+    try {
+      await resetAccountOfflineVault();
+      setEnrolled(false);
+      setQueued(0);
+      setConfirmReset(false);
+    } catch (failure) {
+      setResetError(failure instanceof Error ? failure.message : 'Could not reset offline data on this device.');
+    } finally {
+      setResetting(false);
+    }
+  };
+
   return <section className="mt-4 border-top pt-3" aria-labelledby="offline-settings-heading">
     <h2 className="h5" id="offline-settings-heading">Offline study</h2>
     {!offlineVaultSupported() || failed ? <p>This browser cannot open secure offline storage.</p> : opened ? <>
       <p>Offline study is unlocked. Open a text or start a review while connected to save it for offline use. Audio lessons can be downloaded from the reader.</p>
       {queued > 0 && <p>{queued} {queued === 1 ? 'change' : 'changes'} waiting to sync.</p>}
-      <Button variant="outline-secondary" onClick={lockAccountOffline}>Lock offline study</Button>
+      <Button variant="outline-secondary" onClick={() => lockAccountOffline()}>Lock offline study</Button>
       <Link to="/downloads" className="ms-3">Open downloads</Link>
     </> : enrolled !== undefined && <>
       <p>{enrolled ? 'Enter your offline passphrase to access saved study and sync queued changes.' :
@@ -78,7 +96,24 @@ export function AccountOfflineSettings() {
         bindAccount(account);
         await openVerifiedOfflineVault(passphrase, !enrolled);
         setEnrolled(true);
+        setConfirmReset(false);
       }} />
+      {enrolled && <div className="mt-3 pt-3 border-top">
+        {resetError && <Alert variant="warning">{resetError}</Alert>}
+        {confirmReset ? <>
+          <p className="small text-muted mb-2">
+            Resetting offline study erases only this account’s saved downloads and any unsynced offline edits on this device, then lets you set a new offline passphrase.
+          </p>
+          <Button size="sm" variant="danger" disabled={resetting} onClick={() => void resetLocalVault()}>
+            {resetting ? 'Resetting…' : 'Confirm reset offline data'}
+          </Button>{' '}
+          <Button size="sm" variant="outline-secondary" disabled={resetting} onClick={() => setConfirmReset(false)}>
+            Cancel
+          </Button>
+        </> : <Button size="sm" variant="outline-danger" onClick={() => setConfirmReset(true)}>
+          Forgot passphrase? Reset offline data on this device
+        </Button>}
+      </div>}
     </>}
   </section>;
 }
@@ -119,7 +154,7 @@ export function AccountOfflineSession({ children }: { children: React.ReactNode 
           <Link to="/downloads">Downloads</Link>
           <Link to="/srs">Reviews</Link>
           <Button size="sm" variant="outline-primary" onClick={() => location.reload()}>Reconnect and sync</Button>
-          <Button size="sm" variant="outline-secondary" onClick={lockAccountOffline}>Lock</Button>
+          <Button size="sm" variant="outline-secondary" onClick={() => lockAccountOffline()}>Lock</Button>
         </nav>
         {children}
       </div>

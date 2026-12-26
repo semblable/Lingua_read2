@@ -1,4 +1,5 @@
 import storage from '../utils/storage';
+import { can, isMultiUser, isOfflineAccountSession } from '../utils/accountSession';
 import { hasModalKeyboardOwner, isInteractiveKeyboardTarget } from '../utils/keyboard';
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { Container, Card, Button, Spinner, Alert, Form, Row, Col, Badge, ProgressBar } from 'react-bootstrap';
@@ -1408,15 +1409,19 @@ const SrsReview = () => {
             <Form.Group className="mb-3" controlId="srs-review-language">
               <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-1">
                 <Form.Label className="mb-0">Language</Form.Label>
-                <div className="d-flex align-items-center gap-2">
-                  <Link
-                    to={selectedLanguage ? `/srs/decks/${selectedLanguage}${reviewDeckId == null ? '' : `?deckId=${reviewDeckId}`}` : '/srs/decks'}
-                    className="btn btn-outline-secondary btn-sm"
-                  >
-                    Browse cards
-                  </Link>
-                  <SrsDeckOptions language={selectedDeck} onSaved={loadStats} />
-                </div>
+                {!isOfflineAccountSession() && (
+                  <div className="d-flex align-items-center gap-2">
+                    {(!isMultiUser() || can('decks')) && (
+                      <Link
+                        to={selectedLanguage ? `/srs/decks/${selectedLanguage}${reviewDeckId == null ? '' : `?deckId=${reviewDeckId}`}` : '/srs/decks'}
+                        className="btn btn-outline-secondary btn-sm"
+                      >
+                        Browse cards
+                      </Link>
+                    )}
+                    <SrsDeckOptions language={selectedDeck} onSaved={loadStats} />
+                  </div>
+                )}
               </div>
               <Form.Select value={selectedLanguage} onChange={handleLanguageChange}>
                 <option value="">-- Select Language --</option>
@@ -1493,22 +1498,26 @@ const SrsReview = () => {
               >
                 {loading ? <><Spinner size="sm" className="me-2" />Loading...</> : 'Start Review'}
               </Button>
-              <Button
-                variant="outline-info"
-                size="lg"
-                onClick={() => navigate('/srs/story')}
-                title="Generate a story with your due words"
-              >
-                Story Mode
-              </Button>
-              <Button
-                variant="outline-secondary"
-                size="lg"
-                onClick={openSettingsModal}
-                aria-label="Shared SRS options"
-              >
-                ⚙️ Options
-              </Button>
+              {!isOfflineAccountSession() && (!isMultiUser() || can('decks')) && (
+                <Button
+                  variant="outline-info"
+                  size="lg"
+                  onClick={() => navigate('/srs/story')}
+                  title="Generate a story with your due words"
+                >
+                  Story Mode
+                </Button>
+              )}
+              {!isOfflineAccountSession() && (
+                <Button
+                  variant="outline-secondary"
+                  size="lg"
+                  onClick={openSettingsModal}
+                  aria-label="Shared SRS options"
+                >
+                  ⚙️ Options
+                </Button>
+              )}
             </div>
           </Card.Body>
         </Card>

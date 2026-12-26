@@ -18,6 +18,7 @@ export type AccountStatus = {
 export const protocol = { 'X-LinguaRead-Protocol': '1' };
 export const sessionEvent = 'linguaReadSessionChanged';
 export const credentialsChangedEvent = 'linguaReadCredentialsChanged';
+export const vaultLockedEvent = 'linguaReadOfflineVaultLocked';
 export const lockedContext = 'linguaReadUnconfirmedLogout';
 export const modeKey = 'linguaReadAccountMode';
 const accountChannelName = 'lingua-read:account-events';
@@ -102,6 +103,21 @@ export function announceChange() {
 export function announceCredentialsChanged() {
   try { localStorage.setItem(credentialsChangedEvent, crypto.randomUUID()); } catch { /* fallback to BroadcastChannel */ }
   try { getAccountChannel()?.postMessage({ type: 'credentials-changed' }); } catch { /* ignore */ }
+}
+
+export function announceVaultLocked() {
+  try { localStorage.setItem(vaultLockedEvent, crypto.randomUUID()); } catch { /* fallback to BroadcastChannel */ }
+  try { getAccountChannel()?.postMessage({ type: 'vault-locked' }); } catch { /* ignore */ }
+}
+
+export function subscribeVaultLock(onLocked: () => void): () => void {
+  const ch = getAccountChannel();
+  if (!ch) return () => {};
+  const handler = (event: MessageEvent<{ type?: unknown }>) => {
+    if (event.data?.type === 'vault-locked') onLocked();
+  };
+  ch.addEventListener('message', handler);
+  return () => ch.removeEventListener('message', handler);
 }
 
 export function subscribeAccountEvents(onEvent: (type: 'session-changed' | 'credentials-changed') => void): () => void {

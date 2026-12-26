@@ -1,6 +1,7 @@
 import { isMultiUser } from '../../utils/accountSession';
 import React from 'react';
 import { Button, Card, Col, Container, Row } from 'react-bootstrap';
+import { Link } from 'react-router-dom';
 import { LinkContainer } from 'react-router-bootstrap';
 
 interface OnboardingHomeProps {
@@ -74,7 +75,7 @@ const OnboardingHome: React.FC<OnboardingHomeProps> = ({ username }) => {
       </Row>
 
       <div className="text-muted small">
-        Already added something? <a href="/library">Open your library →</a>
+        Already added something? <Link to="/library">Open your library →</Link>
       </div>
     </Container>
   );

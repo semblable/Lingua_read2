@@ -869,6 +869,7 @@ export const useAudiobookPlayer = ({
     };
     window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('linguaread:before-vault-lock', handleUnload);
     const handleHidden = () => {
       if (document.hidden && downloadedLesson) saveProgressRef.current?.(true);
     };
@@ -877,6 +878,7 @@ export const useAudiobookPlayer = ({
       lifecycleSaveRef.current = false;
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('linguaread:before-vault-lock', handleUnload);
       document.removeEventListener('visibilitychange', handleHidden);
     };
   }, [downloadedLesson, flushListeningActivityRef, listeningTrackerRef, saveProgressRef]);

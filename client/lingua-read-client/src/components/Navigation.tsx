@@ -30,7 +30,7 @@ const Navigation = () => {
             {isAuthenticated && (
               <>
                 <LinkContainer to="/library"><Nav.Link>Library</Nav.Link></LinkContainer>
-                {!isMultiUser() && <LinkContainer to="/downloads"><Nav.Link>Downloads</Nav.Link></LinkContainer>}
+                {(!isMultiUser() || can('offline-study')) && <LinkContainer to="/downloads"><Nav.Link>Downloads</Nav.Link></LinkContainer>}
 
                 <NavDropdown title="Add" id="add-content-dropdown">
                   <LinkContainer to="/books/create"><NavDropdown.Item>Add Book</NavDropdown.Item></LinkContainer>
@@ -59,6 +59,7 @@ const Navigation = () => {
             {isAuthenticated && (
               <NavDropdown title={accountSession()?.displayName || 'Account'} id="account-dropdown" align="end">
                 <LinkContainer to="/settings"><NavDropdown.Item>User Settings</NavDropdown.Item></LinkContainer>
+                {isMultiUser() && <LinkContainer to="/settings/preferences"><NavDropdown.Item>Study settings and integrations</NavDropdown.Item></LinkContainer>}
                 {(!isMultiUser() || can('manage-presets')) && <LinkContainer to="/settings/languages"><NavDropdown.Item>Languages</NavDropdown.Item></LinkContainer>}
                 {localMode ? <NavDropdown.ItemText>Password-free local mode</NavDropdown.ItemText> : <>
                   <NavDropdown.Divider />

@@ -107,7 +107,7 @@ const AuthenticatedApp = () => {
   return (
     <div className="App">
       <Navigation />
-      {!isMultiUser() && <div className="app-offline-indicator" ref={offlineIndicatorRef}>
+      {(!isMultiUser() || can('offline-study')) && <div className="app-offline-indicator" ref={offlineIndicatorRef}>
         <OfflineIndicator handlers={productionSyncHandlers} verifySession={verifySyncSession} />
       </div>}
       <div className="app-route-content">
@@ -119,8 +119,8 @@ const AuthenticatedApp = () => {
               <Route path="/login" element={<Navigate to={loginReturnPath(location.search)} replace />} />
 
               <Route element={<ProtectedRoute isAuthenticated={isAuthenticated} isLoading={isLoading} />}>
-                {!isMultiUser() && <Route path="/downloads" element={<Downloads />} />}
-                {!isMultiUser() && <Route path="/downloads/:textId" element={<Downloads />} />}
+                {(!isMultiUser() || can('offline-study')) && <Route path="/downloads" element={<Downloads />} />}
+                {(!isMultiUser() || can('offline-study')) && <Route path="/downloads/:textId" element={<Downloads />} />}
                 <Route path="/library" element={<Library />} />
                 <Route path="/library/:folderId" element={<Library />} />
 
@@ -145,6 +145,7 @@ const AuthenticatedApp = () => {
                 {(!isMultiUser() || can('decks')) && <Route path="/srs/story" element={<SrsStoryReview />} />}
 
                 <Route path="/settings" element={isMultiUser() ? <AccountPreferences /> : <UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />
+                {isMultiUser() && <Route path="/settings/preferences" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />}
                 <Route path="/settings/languages" element={!isMultiUser() || can("manage-presets") ? <LanguagesPage /> : <Navigate to="/" replace />} />
               </Route>
 

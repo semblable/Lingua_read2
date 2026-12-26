@@ -11,9 +11,10 @@ import { offlineSessionRevision } from './events';
 import { clearLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
 import { readOfflineAccount } from '../storage';
 import { srsTimeQuery } from '../timezone';
+import { offlineDownloadOwner } from './accountOffline';
 
 const fetchApi = (endpoint: string, options: FetchApiOptions) =>
-  request(endpoint, { ...options, suppressAuthRedirect: true });
+  request(endpoint, { ...options, background: true, suppressAuthRedirect: true });
 
 export const productionSyncHandlers: SyncHandlers = {
   srsReview: async ({ payload }) => {
@@ -93,9 +94,9 @@ export const productionSyncHandlers: SyncHandlers = {
     });
   },
   audioLessonProgress: async ({ payload }) => {
-    const owner = readOfflineAccount()?.id;
+    const owner = offlineDownloadOwner(readOfflineAccount()?.id);
     if (payload.owner && !owner) throw new ApiError('Authentication required', 401);
-    if (payload.owner && owner !== payload.owner) return;
+    if (payload.owner && owner !== payload.owner) throw new ApiError('Authentication required', 401);
     await fetchApi('/activity/audiolessonprogress', {
       method: 'PUT',
       body: JSON.stringify({

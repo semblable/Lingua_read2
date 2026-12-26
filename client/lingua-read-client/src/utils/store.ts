@@ -1,4 +1,4 @@
-import { accountSession, invalidateAccount, isMultiUser, legacyOfflineRetired, modeKey } from './accountSession';
+import { accountSession, invalidateAccount, isAccountSessionOpen, isMultiUser, isOfflineAccountSession, legacyOfflineRetired, modeKey } from './accountSession';
 import { hasGrant } from './accountLinks';
 import { prepareAccountBrowser } from './accountBootstrap';
 import { create } from 'zustand';
@@ -6,6 +6,7 @@ import { authStatus, authLogin, authLogout, authSetup } from './api';
 import { AuthStatusUnavailable, ensureLoginSucceeded, type AuthStatus, type AuthUser } from './api/auth';
 import { clearOfflineState } from './offline/cleanup';
 import { notifyOfflineEvent } from './offline/events';
+import { captureAccountOffline, hasOfflineAdmission, noteVerifiedOfflineAccount, openDisconnectedStudy } from './offline/accountOffline';
 import storage, { forgetOfflineAccount, isLocallySignedOut, LAST_AUTH_USER_KEY, markSignedOut, readOfflineAccount, rememberOfflineAccount } from './storage';
 
 export function normalizeAuthUserId(value: unknown): string | null {
@@ -96,6 +97,7 @@ export type AuthState = {
   needsSetup: boolean;
   localMode: boolean;
   offlineAccess: boolean;
+  offlineUnlockAvailable?: boolean;
   statusError?: string;
   logoutWarning: string | null;
   checkAuth: (options?: { background?: boolean; keepReader?: boolean }) => Promise<void>;
@@ -124,6 +126,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         if (revision !== authRevision) return;
         if (data.account) {
           if (isMultiUser()) {
+            noteVerifiedOfflineAccount(data.account);
             if (data.account.sessionContext !== accountSession()?.sessionContext) invalidateAccount();
             return;
           }
@@ -141,7 +144,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
           }
           await prepareAccountBrowser(data.account);
           if (revision !== authRevision) return;
-          set({ isLoading: false, needsSetup: false, offlineAccess: false, localMode: false,
+          set({ isLoading: false, needsSetup: false, offlineAccess: false, offlineUnlockAvailable: false, localMode: false,
             statusError: undefined, isAuthenticated: data.authenticated,
             user: data.authenticated ? { id: data.account.userId, username: data.account.displayName } : null });
           return;
@@ -191,7 +194,15 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         });
       } catch (error) {
         if (revision !== authRevision) return;
-        if (isMultiUser()) return invalidateAccount();
+        if (isMultiUser()) {
+          if (!(error instanceof AuthStatusUnavailable) || !captureAccountOffline()) invalidateAccount();
+          return;
+        }
+        if (error instanceof AuthStatusUnavailable && wasRetiredBefore && !hasGrant() && hasOfflineAdmission()) {
+          set({ isLoading: false, isAuthenticated: false, user: null, offlineAccess: false, offlineUnlockAvailable: true,
+            statusError: 'The server is unavailable.' });
+          return;
+        }
         const account = error instanceof AuthStatusUnavailable && storage.getItem(modeKey) === 'legacy-owner'
           && !isLocallySignedOut() ? readOfflineAccount() : null;
         if (account) legacyBooted = true;
@@ -312,11 +323,37 @@ export function lockOfflineSession(): void {
 export async function verifySyncSession(): Promise<boolean> {
   const owner = normalizeAuthUserId(useAuthStore.getState().user?.id);
   if (!owner) return false;
+  if (isMultiUser()) {
+    const scope = captureAccountOffline();
+    if (!scope || scope.identity.owner !== owner || isOfflineAccountSession()) return false;
+    try {
+      const { account } = await authStatus();
+      if (account) noteVerifiedOfflineAccount(account);
+      const bound = accountSession();
+      if (!account?.isAuthenticated || account.sessionContext !== bound?.sessionContext ||
+          account.installationId !== scope.identity.installation || account.userId !== scope.identity.owner ||
+          account.accountMode !== scope.identity.mode || !account.capabilities?.includes('offline-study')) {
+        invalidateAccount();
+        return false;
+      }
+      return isAccountSessionOpen() && captureAccountOffline() === scope;
+    } catch { return false; }
+  }
   const inReader = /^\/texts\/\d+$/.test(window.location.pathname);
   await useAuthStore.getState().checkAuth({ background: true, keepReader: inReader });
   const state = useAuthStore.getState();
   return state.isAuthenticated && !state.offlineAccess && readOfflineAccount()?.id === owner &&
     normalizeAuthUserId(state.user?.id) === owner;
+}
+
+export async function unlockDisconnectedAccount(passphrase: string) {
+  if (!useAuthStore.getState().offlineUnlockAvailable) throw new Error('Reconnect to sign in.');
+  const revision = ++authRevision;
+  await openDisconnectedStudy(passphrase);
+  if (revision !== authRevision || !isAccountSessionOpen()) throw new Error('Offline study was locked.');
+  const id = accountSession()?.userId;
+  useAuthStore.setState({ isAuthenticated: true, isLoading: false, statusError: undefined,
+    user: { id }, localMode: false, needsSetup: false, offlineAccess: true, offlineUnlockAvailable: false });
 }
 
 // --- Texts ---

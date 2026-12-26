@@ -6,6 +6,7 @@ export type AccountStatus = {
   accountMode: AccountMode;
   isAuthenticated: boolean;
   userId?: string;
+  installationId?: string;
   displayName?: string;
   capabilities?: string[];
   sessionContext?: string;
@@ -26,8 +27,11 @@ let closed = false;
 let lastActivityAt = 0;
 let requests: AbortController | undefined;
 let channel: BroadcastChannel | null | undefined;
+let offlineOnly = false;
 export const accountSession = () => status;
 export const isMultiUser = () => status !== undefined;
+export const isAccountSessionOpen = () => status?.isAuthenticated === true && !closed;
+export const isOfflineAccountSession = () => offlineOnly;
 export const isAccountMode = (mode: string | null): mode is AccountMode => mode === 'shared-local' || mode === 'online';
 export function legacyOfflineRetired(): boolean {
   if (isMultiUser()) return true;
@@ -38,7 +42,8 @@ export const can = (name: string) => status?.capabilities?.includes(name) === tr
 export const noteActivity = () => { lastActivityAt = Date.now(); };
 
 export function bindAccount(next: AccountStatus) {
-  if (closed || (status && status.sessionContext !== next.sessionContext)) {
+  if (closed || offlineOnly || (status && (status.sessionContext !== next.sessionContext || status.userId !== next.userId ||
+      status.accountMode !== next.accountMode || status.installationId !== next.installationId))) {
     throw new Error('Your session changed. Reload to continue.');
   }
   if (next.isAuthenticated && (!next.userId || !next.sessionContext)) {
@@ -46,6 +51,12 @@ export function bindAccount(next: AccountStatus) {
   }
   requests ??= new AbortController();
   status = next;
+}
+
+export function bindOfflineAccount(next: AccountStatus) {
+  if (status || closed) throw new Error('Reload before opening offline study.');
+  bindAccount(next);
+  offlineOnly = true;
 }
 
 export function invalidateAccount() {
@@ -108,6 +119,7 @@ export function subscribeAccountEvents(onEvent: (type: 'session-changed' | 'cred
 export function accountHeaders(foreground = false): Record<string, string> {
   if (!status) return {};
   if (closed) throw new Error('Session ended. Changes were not sent.');
+  if (offlineOnly) throw new Error('Reconnect and sign in to use this feature.');
   const headers: Record<string, string> = { ...protocol };
   if (status.sessionContext) headers['X-LinguaRead-Context'] = status.sessionContext;
   if (foreground && !document.hidden && lastActivityAt > 0 && Date.now() - lastActivityAt <= activityWindowMs) {

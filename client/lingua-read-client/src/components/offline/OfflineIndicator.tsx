@@ -18,6 +18,9 @@ import {
 } from '../../utils/store';
 import { pendingDownloadPositions } from '../../utils/offline/downloadProgress';
 import { updateAudioLessonProgress } from '../../utils/api/audiobook';
+import { isMultiUser, isOfflineAccountSession } from '../../utils/accountSession';
+import { captureAccountOffline } from '../../utils/offline/accountOffline';
+import { useOfflineVaultRevision } from '../../hooks/useOfflineVaultRevision';
 
 interface OfflineIndicatorProps {
   /**
@@ -36,6 +39,9 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   pollIntervalMs = 5000,
   verifySession,
 }) => {
+  const vaultRevision = useOfflineVaultRevision();
+  const accountMode = isMultiUser();
+  const localOnly = isOfflineAccountSession();
   const [pendingCount, setPendingCount] = useState(0);
   const [draining, setDraining] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
@@ -59,6 +65,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   const signingInRef = useRef(false);
   useEffect(() => {
     const stopRequired = subscribeOfflineEvent('auth-required', () => {
+      if (accountMode) return;
       if (authRequiredRef.current) return;
       authRequiredRef.current = true;
       setAuthRequired(true);
@@ -85,7 +92,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       setShowWordConflicts(false);
     });
     return () => { stopRequired(); stopRestored(); stopSession(); };
-  }, []);
+  }, [accountMode]);
   useEffect(() => () => { if (retryTimer.current) clearTimeout(retryTimer.current); }, []);
 
   const refreshCount = useCallback(async () => {
@@ -93,17 +100,17 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       const session = offlineSessionRevision();
       const [count, conflicts] = await Promise.all([pending(), listWordConflicts()]);
       if (session !== offlineSessionRevision()) return;
-      const owner = verifySession && normalizeAuthUserId(useAuthStore.getState().user?.id);
+      const owner = !accountMode && verifySession && normalizeAuthUserId(useAuthStore.getState().user?.id);
       setPendingCount(Math.max(count, owner ? pendingDownloadPositions(owner).length : 0));
       setWordConflicts(conflicts);
       if (conflicts.length === 0) setShowWordConflicts(false);
     } catch {
       // No-op: count is best-effort UI.
     }
-  }, [verifySession]);
+  }, [verifySession, accountMode]);
 
   const handleDrainNow = useCallback(async () => {
-    if (draining || authRequiredRef.current || signingInRef.current || Date.now() < nextAttemptAt.current) return;
+    if (localOnly || (accountMode && !captureAccountOffline()) || draining || authRequiredRef.current || signingInRef.current || Date.now() < nextAttemptAt.current) return;
     setDraining(true);
     try {
       if (verifySession && !await verifySession()) {
@@ -111,7 +118,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         retryDelay.current = Math.min(60000, retryDelay.current * 2);
         return;
       }
-      const owner = verifySession && normalizeAuthUserId(useAuthStore.getState().user?.id);
+      const owner = !accountMode && verifySession && normalizeAuthUserId(useAuthStore.getState().user?.id);
       if (owner) {
         const session = offlineSessionRevision();
         for (const progress of pendingDownloadPositions(owner)) {
@@ -128,7 +135,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       if (result?.succeeded && result.succeeded > 0) {
         clearLanguageVocabularyCache();
       }
-      if (result.authRequired) {
+      if (result.authRequired && !accountMode) {
         authRequiredRef.current = true;
         setAuthRequired(true);
         setShowLogin(true);
@@ -149,16 +156,16 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       await refreshCount();
       setRetryAt(nextAttemptAt.current || Date.now() + 1000);
     }
-  }, [handlers, draining, refreshCount, verifySession]);
+  }, [handlers, draining, refreshCount, verifySession, localOnly, accountMode]);
 
   const online = useOnlineStatus({ onReconnect: handleDrainNow });
 
   useEffect(() => {
-    if (!online || authRequired || pendingCount === 0 || draining) return;
+    if (!online || localOnly || authRequired || pendingCount === 0 || draining) return;
     const delay = Math.max(1000, retryAt - Date.now());
     retryTimer.current = setTimeout(() => { void handleDrainNow(); }, delay);
     return () => { if (retryTimer.current) clearTimeout(retryTimer.current); };
-  }, [online, authRequired, pendingCount, draining, handleDrainNow, retryAt]);
+  }, [online, localOnly, authRequired, pendingCount, draining, handleDrainNow, retryAt]);
 
   const signIn = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -225,7 +232,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     const stopRefresh = subscribeOfflineEvent('sync-complete', refreshCount);
     const id = window.setInterval(refreshCount, pollIntervalMs);
     return () => { stopRefresh(); window.clearInterval(id); };
-  }, [refreshCount, pollIntervalMs]);
+  }, [refreshCount, pollIntervalMs, vaultRevision]);
 
   const decideWordConflict = async (id: number, reapply: boolean) => {
     setResolvingConflict(true);
@@ -246,10 +253,11 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     }
   };
 
-  const showSync = !online || pendingCount > 0 || authRequired;
+  if (accountMode && !captureAccountOffline()) return null;
+  const showSync = localOnly || !online || pendingCount > 0 || authRequired;
   if (!showSync && wordConflicts.length === 0 && skippedReviews === 0) return null;
 
-  const label = !online
+  const label = localOnly || !online
     ? `Offline${pendingCount > 0 ? ` · ${pendingCount} queued` : ''}`
     : `${pendingCount} change${pendingCount === 1 ? '' : 's'} pending sync`;
 
@@ -273,7 +281,7 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     {showSync && <button
       type="button"
       onClick={() => authRequired ? setShowLogin(true) : void handleDrainNow()}
-      disabled={draining || !online}
+      disabled={draining || !online || localOnly}
       data-testid="offline-indicator"
       data-online={online ? 'true' : 'false'}
       data-pending-count={pendingCount}

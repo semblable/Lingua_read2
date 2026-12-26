@@ -1,4 +1,4 @@
-import { accountAbortSignal, accountHeaders, checkSessionResponse, invalidateAccount, isMultiUser, withAccountAbort } from '../accountSession';
+import { accountAbortSignal, accountHeaders, checkSessionResponse, invalidateAccount, isMultiUser, isOfflineAccountSession, withAccountAbort } from '../accountSession';
 // Internal HTTP helpers shared by every src/utils/api/* domain module.
 // Public surface (API_URL + fetchApi + fetchApiDownload + uploadWithProgress)
 // is re-exported from src/utils/api/index.ts so call sites keep using
@@ -7,6 +7,8 @@ import { accountAbortSignal, accountHeaders, checkSessionResponse, invalidateAcc
 import { clearOfflineCaches } from '../offline/cleanup';
 import { notifyOfflineEvent } from '../offline/events';
 import { forgetOfflineAccount } from '../storage';
+import { captureAccountOffline } from '../offline/accountOffline';
+import { forgetAccountStudy, offlineReadPath, readAccountStudy, rememberAccountStudy } from '../offline/accountReads';
 
 // Dynamically set API URL based on platform.
 //
@@ -222,6 +224,16 @@ export const fetchApi = async <T = unknown>(
     endpoint = '/' + endpoint;
   }
 
+  const scope = captureAccountOffline();
+  const path = scope && (requestOptions.method ?? 'GET').toUpperCase() === 'GET' ? offlineReadPath(endpoint) : undefined;
+  if (isOfflineAccountSession()) {
+    if (requestOptions.signal?.aborted) throw requestOptions.signal.reason;
+    const cached = scope && path ? await readAccountStudy<T>(scope, path) : undefined;
+    if (requestOptions.signal?.aborted) throw requestOptions.signal.reason;
+    if (cached !== undefined && scope === captureAccountOffline()) return cached;
+    throw new ApiError('This content is unavailable offline. Reconnect to load it.');
+  }
+
   const request = withAccountAbort(requestOptions.signal);
   try {
     const headers: Record<string, string> = {
@@ -239,6 +251,7 @@ export const fetchApi = async <T = unknown>(
       ...(request.signal ? { signal: request.signal } : {}),
       headers: { ...headers, ...accountHeaders(!background) },
       credentials: 'include',
+      ...(isMultiUser() ? { cache: 'no-store' as const } : {}),
       mode: 'cors'
     };
 
@@ -258,6 +271,9 @@ export const fetchApi = async <T = unknown>(
     }
 
     if (!response.ok) {
+      if (scope && path && (response.status === 403 || response.status === 404)) {
+        await forgetAccountStudy(scope, path).catch(() => undefined);
+      }
       const contentType = response.headers.get('content-type');
       const fallbackMessage = `HTTP error! Status: ${response.status}`;
       let errorMessage = fallbackMessage;
@@ -320,6 +336,10 @@ export const fetchApi = async <T = unknown>(
     if (contentType && JSON_CONTENT_TYPE_REGEX.test(contentType)) {
       const body = await response.json() as T;
       checkSessionResponse(response.status);
+      if (scope && path && !request.signal?.aborted) {
+        await rememberAccountStudy(scope, path, body).catch(() => undefined);
+        checkSessionResponse(response.status);
+      }
       return body;
     }
     const text = await response.text();

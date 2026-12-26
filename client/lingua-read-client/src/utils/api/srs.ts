@@ -2,7 +2,8 @@ import { fetchApi } from './client';
 import type { ResponseOf, RequestBodyOf } from '../fetchApi';
 import { enqueueIfOffline } from '../offline/enqueueIfOffline';
 import { newClientEventId } from '../offline/clientEventId';
-import { removePending } from '../offline/syncQueue';
+import { listPending, removePending } from '../offline/syncQueue';
+import { isOfflineAccountSession } from '../accountSession';
 import { deviceTimeZoneId, srsTimeQuery, tzOffsetMinutes as tzOffset } from '../timezone';
 import type { SrsExampleSentenceDisplay } from './settings';
 import { clearLanguageVocabularyCache, invalidateLanguageVocabularyCache } from '../readerLanguageVocabularyCache';
@@ -65,7 +66,10 @@ export const getSrsDueCards = async (
   if (status && status.length > 0) params.append('status', status.join(','));
   if (onlyOneTarget) params.append('onlyOneTarget', 'true');
   params.append('limit', String(limit));
-  return await fetchApi<SrsDueCards>(srsUrl('due', params));
+  const cards = await fetchApi<SrsDueCards>(srsUrl('due', params));
+  if (!isOfflineAccountSession()) return cards;
+  const graded = new Set((await listPending()).flatMap(op => op.type === 'srsReview' ? [op.payload.cardId] : []));
+  return cards.filter(card => card.srsCardReviewId == null || !graded.has(card.srsCardReviewId));
 };
 
 /** Either the server's result, or a grade that is waiting in the offline queue. */

@@ -41,7 +41,7 @@ async function checkLegacyWorker(page, entryScript) {
     active: (await navigator.serviceWorker.getRegistration('/'))?.active?.state,
     precached: !!await caches.match(entryScript, { ignoreSearch: true })
   }), entryScript), { timeout: 20_000 })
-    .toEqual({ controller: baseURL + '/sw.js', active: 'activated', precached: true });
+    .toEqual({ controller: baseURL + '/lingua-read-sw.js', active: 'activated', precached: true });
 }
 
 try {

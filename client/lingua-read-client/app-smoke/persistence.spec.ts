@@ -50,7 +50,7 @@ test('production setup, upload, vocabulary and review persist through reload and
 
   // Exercise the real service worker, IndexedDB mutation queue and reconnect
   // handler together. No API or module is mocked in this suite.
-  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/sw.js');
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/lingua-read-sw.js');
   await context.setOffline(true);
   await translation.fill('cat — edited offline');
   await page.getByRole('button', { name: 'Save', exact: true }).click();

@@ -1,8 +1,23 @@
 import type { SrtEntry } from '../srtParser';
 import { readOfflineAccount } from '../storage';
+import { legacyOfflineRetired } from '../accountSession';
+import { captureAccountOffline, readVaultBytes, readVaultJson, withVaultLock, writeVaultRecords } from './accountOffline';
 
 const DB_NAME = 'lingua-read-downloads';
 const STORE = 'audio-lessons';
+const accountGroup = 'downloaded-audio';
+const indexId = 'index';
+const encoder = new TextEncoder();
+
+type VaultScope = NonNullable<ReturnType<typeof captureAccountOffline>>;
+export type DownloadedLessonSummary = Omit<DownloadedLesson, 'audio' | 'transcript'>;
+type SavedLesson = Omit<DownloadedLesson, 'audio'> & { mediaType: string };
+const accountScope = (owner: string) => {
+  const scope = captureAccountOffline();
+  return scope?.identity.owner === owner ? scope : undefined;
+};
+const accountIndex = async (scope: VaultScope) =>
+  await readVaultJson<SavedLesson[]>(scope, accountGroup, indexId) ?? [];
 
 export type DownloadedLesson = {
   owner: string;
@@ -70,6 +85,21 @@ async function withStore<T>(
 }
 
 export function saveDownloadedLesson(lesson: DownloadedLesson, signal: AbortSignal): Promise<IDBValidKey> {
+  if (legacyOfflineRetired()) {
+    const scope = accountScope(lesson.owner);
+    if (!scope) return Promise.reject(new DOMException('Account changed', 'AbortError'));
+    return withVaultLock(scope, accountGroup, async () => {
+      const { audio, ...info } = lesson;
+      const entries = (await accountIndex(scope)).filter(entry => entry.textId !== lesson.textId);
+      entries.push({ ...info, mediaType: audio.type });
+      const bytes = await audio.arrayBuffer();
+      await writeVaultRecords(scope, accountGroup, [
+        [String(lesson.textId), bytes],
+        [indexId, encoder.encode(JSON.stringify(entries))],
+      ], signal);
+      return lesson.textId;
+    });
+  }
   return withStore('readwrite', store => {
     if (readOfflineAccount()?.id !== lesson.owner) throw new DOMException('Account changed', 'AbortError');
     return store.put(lesson);
@@ -77,14 +107,37 @@ export function saveDownloadedLesson(lesson: DownloadedLesson, signal: AbortSign
 }
 
 export function getDownloadedLesson(owner: string, textId: number): Promise<DownloadedLesson | undefined> {
+  if (legacyOfflineRetired()) {
+    const scope = accountScope(owner);
+    if (!scope) return Promise.resolve(undefined);
+    return withVaultLock(scope, accountGroup, async () => {
+      const entry = (await accountIndex(scope)).find(item => item.textId === textId);
+      if (!entry) return;
+      const audio = await readVaultBytes(scope, accountGroup, String(textId));
+      if (audio) return { ...entry, audio: new Blob([audio], { type: entry.mediaType }) };
+    });
+  }
   return withStore('readonly', store => store.get([owner, textId]));
 }
 
-export function listDownloadedLessons(owner: string): Promise<DownloadedLesson[]> {
+export function listDownloadedLessons(owner: string): Promise<DownloadedLessonSummary[]> {
+  if (legacyOfflineRetired()) {
+    const scope = accountScope(owner);
+    return scope ? accountIndex(scope) : Promise.resolve([]);
+  }
   return withStore('readonly', store => store.index('owner').getAll(owner));
 }
 
 export function removeDownloadedLesson(owner: string, textId: number): Promise<undefined> {
+  if (legacyOfflineRetired()) {
+    const scope = accountScope(owner);
+    if (!scope) return Promise.resolve(undefined);
+    return withVaultLock(scope, accountGroup, async () => {
+      const entries = (await accountIndex(scope)).filter(entry => entry.textId !== textId);
+      await writeVaultRecords(scope, accountGroup, [[String(textId), undefined], [indexId, encoder.encode(JSON.stringify(entries))]]);
+      return undefined;
+    });
+  }
   return withStore('readwrite', store => store.delete([owner, textId]));
 }
 

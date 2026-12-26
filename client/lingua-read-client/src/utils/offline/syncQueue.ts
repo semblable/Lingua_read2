@@ -1,4 +1,5 @@
-import { legacyOfflineRetired } from '../accountSession';
+import { accountSession, invalidateAccount, isOfflineAccountSession, legacyOfflineRetired } from '../accountSession';
+import { authStatus } from '../api/auth';
 // IndexedDB-backed FIFO queue for mutations that failed because the network was
 // unavailable. The PWA's API client wraps mutation calls; on a TypeError (the
 // fetch failure mode for network unreachable), the call is enqueued here and
@@ -9,10 +10,33 @@ import type { SentenceReadSegment } from '../sentenceProgress';
 import { getConflictingWord, notifyWordReplay, offlineSessionRevision, type ConflictingWord } from './events';
 import { acknowledgeDownloadPosition } from './downloadProgress';
 import { acknowledgeSyncedAudioPosition } from '../legacyAudioPositions';
+import { captureAccountOffline, noteVerifiedOfflineAccount, readVaultJson, withVaultLock, writeVaultJson } from './accountOffline';
 
 const DB_NAME = 'lingua-read-offline';
 const DB_VERSION = 1;
 const STORE = 'pending-ops';
+const accountQueueGroup = 'pending-study';
+type VaultScope = NonNullable<ReturnType<typeof captureAccountOffline>>;
+type AudioPosition = { position: number; timestamp: number };
+type AccountQueue = { next: number; ops: StoredPendingOp[]; lessonPositions?: Record<string, AudioPosition> };
+
+const readAccountQueue = async (scope: VaultScope): Promise<AccountQueue> =>
+  await readVaultJson<AccountQueue>(scope, accountQueueGroup, 'queue') ?? { next: 0, ops: [] };
+
+export async function readAccountLessonPosition(owner: string, textId: number) {
+  const scope = captureAccountOffline();
+  if (scope?.identity.owner !== owner) return;
+  const { lessonPositions } = await readAccountQueue(scope);
+  if (scope === captureAccountOffline()) return lessonPositions?.[textId];
+}
+
+const changeAccountQueue = <T>(scope: VaultScope, changeQueue: (queue: AccountQueue) => T) =>
+  withVaultLock(scope, accountQueueGroup, async () => {
+    const queue = await readAccountQueue(scope);
+    const result = changeQueue(queue);
+    await writeVaultJson(scope, accountQueueGroup, 'queue', queue);
+    return result;
+  });
 
 export type WordEditVersion = { clientUpdatedAt?: string; translationUpdatedAt?: string; expectedRevision?: string;
   translationOnly?: boolean; statusUpdatedAt?: string };
@@ -189,6 +213,35 @@ function sameOrigin(a: StoredPendingOp['origin'], b: StoredPendingOp['origin']) 
 }
 
 export async function enqueue(op: PendingOp, coalesceKey?: string): Promise<StoredPendingOp> {
+  const scope = captureAccountOffline();
+  if (scope) return changeAccountQueue(scope, queue => {
+    const enqueuedAt = Date.now();
+    let exampleCapturedAt: number | undefined;
+    queue.ops = queue.ops.filter(previous => {
+      if (!coalesceKey || previous.coalesceKey !== coalesceKey || previous.conflictingWord) return true;
+      if ((previous.type === 'wordStatusUpdate' && op.type === 'wordStatusUpdate') ||
+          (previous.type === 'wordCreate' && op.type === 'wordCreate')) {
+        ({ op, exampleCapturedAt } = mergeWordEdits(previous, op, enqueuedAt, exampleCapturedAt));
+      }
+      if (previous.type === 'audioLessonProgress' && op.type === 'audioLessonProgress' &&
+          Date.parse(previous.payload.clientUpdatedAt) > Date.parse(op.payload.clientUpdatedAt)) {
+        op = { type: previous.type, payload: previous.payload };
+      }
+      return false;
+    });
+    const record = { ...op, id: ++queue.next, enqueuedAt, coalesceKey, exampleCapturedAt };
+    queue.ops.push(record);
+    if (op.type === 'audioLessonProgress' && op.payload.owner === scope.identity.owner &&
+        op.payload.position != null && Number.isFinite(op.payload.position) && op.payload.position >= 0) {
+      const { textId, position, clientUpdatedAt } = op.payload;
+      const timestamp = Date.parse(clientUpdatedAt);
+      const positions = queue.lessonPositions ??= {};
+      if (Number.isFinite(timestamp) && timestamp >= (positions[textId]?.timestamp ?? 0)) {
+        positions[textId] = { position, timestamp };
+      }
+    }
+    return record;
+  });
   const origin = currentOrigin();
   if (legacyOfflineRetired()) throw new Error('Offline study is unavailable. Reconnect and try again.');
   const db = await openDb();
@@ -258,6 +311,8 @@ export async function pending(): Promise<number> {
 }
 
 async function listQueue(): Promise<StoredPendingOp[]> {
+  const scope = captureAccountOffline();
+  if (scope) return (await readAccountQueue(scope)).ops;
   if (legacyOfflineRetired()) return [];
   const queue = await readLegacyQueue();
   return legacyOfflineRetired() ? [] : queue;
@@ -298,6 +353,17 @@ async function updateQueuedOp(id: number, update: (store: IDBObjectStore, op: St
 }
 
 export async function resolveWordConflict(id: number, reapply: boolean): Promise<void> {
+  const scope = captureAccountOffline();
+  if (scope) return changeAccountQueue(scope, queue => {
+    const op = queue.ops.find(record => record.id === id);
+    if (!op || !isWordConflict(op)) return;
+    queue.ops = queue.ops.filter(record => record.id !== id);
+    if (reapply) {
+      const { conflictingWord, ...edit } = op;
+      queue.ops.push({ ...edit, id: ++queue.next, enqueuedAt: Date.now(), coalesceKey: undefined,
+        payload: { ...edit.payload, expectedRevision: conflictingWord.revision ?? 'unknown' } } as StoredPendingOp);
+    }
+  });
   await updateQueuedOp(id, (store, op) => {
     if (!isWordConflict(op)) return;
     if (reapply) {
@@ -320,12 +386,19 @@ export async function resolveWordConflict(id: number, reapply: boolean): Promise
  * the user undid while offline. Returns how many were removed.
  */
 export async function removePending(match: (op: StoredPendingOp) => boolean): Promise<number> {
+  const scope = captureAccountOffline();
+  if (scope) return changeAccountQueue(scope, queue => {
+    const before = queue.ops.length;
+    queue.ops = queue.ops.filter(op => !match(op));
+    return before - queue.ops.length;
+  });
   const matches = (await listQueue()).filter(match);
   for (const op of matches) await deleteOp(op.id);
   return matches.length;
 }
 
-async function deleteOp(id: number): Promise<void> {
+async function deleteOp(id: number, scope?: VaultScope): Promise<void> {
+  if (scope) return changeAccountQueue(scope, queue => { queue.ops = queue.ops.filter(op => op.id !== id); });
   const db = await openDb();
   if (legacyOfflineRetired()) return;
   return new Promise<void>((resolve, reject) => {
@@ -336,7 +409,8 @@ async function deleteOp(id: number): Promise<void> {
   });
 }
 
-async function hasPending(id: number): Promise<boolean> {
+async function hasPending(id: number, scope?: VaultScope): Promise<boolean> {
+  if (scope) return (await readAccountQueue(scope)).ops.some(op => op.id === id && !op.conflictingWord);
   const db = await openDb();
   return new Promise<boolean>((resolve, reject) => {
     const req = txStore(db, 'readonly').get(id);
@@ -377,8 +451,22 @@ function classifyError(err: unknown): ErrorKind {
   return 'retryable';
 }
 
-async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
+async function drainOnce(handlers: SyncHandlers, scope?: VaultScope): Promise<SyncResult> {
   const session = offlineSessionRevision();
+  const current = () => offlineSessionRevision() === session && (scope ? captureAccountOffline() === scope : !legacyOfflineRetired());
+  if (scope) {
+    if (!current() || isOfflineAccountSession()) return SKIPPED;
+    const verified = (await authStatus()).account;
+    const bound = accountSession();
+    if (!current()) return SKIPPED;
+    if (verified) noteVerifiedOfflineAccount(verified);
+    if (!verified?.isAuthenticated || verified.sessionContext !== bound?.sessionContext ||
+        verified.userId !== scope.identity.owner || verified.installationId !== scope.identity.installation ||
+        verified.accountMode !== scope.identity.mode || !verified.capabilities?.includes('offline-study')) {
+      invalidateAccount();
+      return SKIPPED;
+    }
+  }
   const ops = await listPending();
   let succeeded = 0;
   let failed = 0;
@@ -390,8 +478,9 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
   for (const op of ops) {
     // An undo, deletion, or newer coalesced edit may have removed an operation
     // while an earlier handler in this snapshot was awaiting its response.
-    if (!await hasPending(op.id)) continue;
-    if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
+    if (!current()) break;
+    if (!await hasPending(op.id, scope)) continue;
+    if (!current()) break;
     if (op.origin && !sameOrigin(op.origin, currentOrigin())) { failed++; continue; }
     attempted++;
     try {
@@ -415,11 +504,12 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       } else if (op.type === 'bookmarkSet') {
         await handlers.bookmarkSet(op);
       }
-      if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
-      await deleteOp(op.id);
-      if (op.type === 'audiobookProgress') {
+      if (!current()) break;
+      await deleteOp(op.id, scope);
+      if (!current()) break;
+      if (!scope && op.type === 'audiobookProgress') {
         acknowledgeSyncedAudioPosition('book', op.origin?.owner, op.payload.bookId, op.payload.position, op.payload.trackId);
-      } else if (op.type === 'audioLessonProgress') {
+      } else if (!scope && op.type === 'audioLessonProgress') {
         if (op.payload.owner) {
           acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
         }
@@ -430,7 +520,7 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       }
       succeeded++;
     } catch (err) {
-      if (legacyOfflineRetired() || offlineSessionRevision() !== session) break;
+      if (!current()) break;
       if (err && typeof err === 'object' && 'body' in err) {
         const errorCode = (err.body as { code?: string } | null)?.code;
         if (errorCode === 'obsolete_client' || errorCode === 'capability_unavailable' ||
@@ -446,7 +536,11 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       if (op.type === 'wordCreate' || op.type === 'wordStatusUpdate') {
         const word = getConflictingWord(err);
         if (word) {
-          await updateQueuedOp(op.id, (store, stored) => store.put({ ...stored, conflictingWord: word }));
+          if (scope) await changeAccountQueue(scope, queue => {
+            queue.ops = queue.ops.map(stored => stored.id === op.id ? { ...stored, conflictingWord: word } : stored);
+          });
+          else await updateQueuedOp(op.id, (store, stored) => store.put({ ...stored, conflictingWord: word }));
+          if (!current()) break;
           notifyWordReplay({ op, outcome: 'conflict', result: word });
           failed++;
           continue;
@@ -462,13 +556,13 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
       if (kind === 'terminal') {
         // Permanent server-side rejection. Drop the op so the queue can
         // eventually drain instead of looping on the same bad payload.
-        try { await deleteOp(op.id); } catch { /* swallow */ }
+        try { await deleteOp(op.id, scope); } catch { /* swallow */ }
         if (op.type === 'srsReview' && typeof err === 'object' && err !== null && 'body' in err &&
           typeof err.body === 'object' && err.body !== null && 'code' in err.body) {
           if (err.body.code === 'card_schedule_changed') scheduleChanged++;
           if (err.body.code === 'card_removed') cardRemoved++;
         }
-        if (op.type === 'audioLessonProgress' && op.payload.owner) {
+        if (!scope && op.type === 'audioLessonProgress' && op.payload.owner) {
           acknowledgeDownloadPosition(op.payload.owner, op.payload.textId, op.payload.clientUpdatedAt);
         }
         failed++;
@@ -485,7 +579,8 @@ async function drainOnce(handlers: SyncHandlers): Promise<SyncResult> {
 }
 
 export async function drain(handlers: SyncHandlers): Promise<SyncResult> {
-  if (legacyOfflineRetired()) return SKIPPED;
+  const scope = captureAccountOffline();
+  if ((legacyOfflineRetired() && !scope) || isOfflineAccountSession()) return SKIPPED;
   // Guard: do not attempt while offline — we'd just re-enqueue everything.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return SKIPPED;
@@ -501,9 +596,9 @@ export async function drain(handlers: SyncHandlers): Promise<SyncResult> {
   if (locks && typeof locks.request === 'function') {
     try {
       const result = await locks.request(
-        DRAIN_LOCK,
+        scope ? `${DRAIN_LOCK}:${scope.namespace}` : DRAIN_LOCK,
         { ifAvailable: true },
-        async (lock) => (lock ? drainOnce(handlers) : SKIPPED)
+        async (lock) => (lock ? drainOnce(handlers, scope) : SKIPPED)
       );
       return result ?? SKIPPED;
     } catch {

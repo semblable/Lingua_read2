@@ -205,12 +205,12 @@ test('a returning legacy browser retires its worker and preserves pending edits 
         tx.objectStore('audio-lessons').add({ owner: 'legacy-owner', textId: 421, audio: new Blob(['legacy audio']) });
       };
     });
-    await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.register('/lingua-read-sw.js');
     await navigator.serviceWorker.ready;
     await (await caches.open('lr-text-content')).put('/api/texts/90001', new Response(JSON.stringify(privateReaderText)));
     await caches.open('lr-thai-dict-v1');
   }, { pendingEdit, privateReaderText });
-  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/sw.js');
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/lingua-read-sw.js');
   await context.setOffline(true);
   expect(await page.evaluate(async () => (await fetch('/api/texts/90001')).json())).toEqual(privateReaderText);
   await context.setOffline(false);

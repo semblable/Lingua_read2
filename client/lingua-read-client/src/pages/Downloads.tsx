@@ -5,11 +5,15 @@ import type { ListImperativeAPI } from 'react-window';
 import AudiobookPlayer from '../components/AudiobookPlayer';
 import AudioTranscriptView from '../components/reader/AudioTranscriptView';
 import { SettingsContext } from '../contexts/SettingsContext';
-import { getDownloadedLesson, listDownloadedLessons, removeDownloadedLesson, type DownloadedLesson } from '../utils/offline/audioLessons';
+import { getDownloadedLesson, listDownloadedLessons, removeDownloadedLesson, type DownloadedLesson, type DownloadedLessonSummary } from '../utils/offline/audioLessons';
 import { findSrtLineIndex } from '../utils/srtParser';
 import { normalizeAuthUserId, useAuthStore } from '../utils/store';
 import { getScrollBehavior } from '../utils/motion';
 import { readOfflineAccount } from '../utils/storage';
+import { isMultiUser } from '../utils/accountSession';
+import { offlineDownloadOwner } from '../utils/offline/accountOffline';
+import { listAccountOfflineTexts } from '../utils/offline/accountReads';
+import { useOfflineVaultRevision } from '../hooks/useOfflineVaultRevision';
 import './TextDisplay.css';
 
 function DownloadedPlayer({ lesson, src }: { lesson: DownloadedLesson; src: string }) {
@@ -77,10 +81,12 @@ function DownloadsContent({ owner }: { owner: string }) {
   const { textId } = useParams();
   const navigate = useNavigate();
   const [result, setResult] = useState<{
-    lessons: DownloadedLesson[];
+    lessons: DownloadedLessonSummary[];
+    lesson?: DownloadedLesson;
     src?: string;
     error?: string;
   } | null>(null);
+  const [texts, setTexts] = useState<Awaited<ReturnType<typeof listAccountOfflineTexts>>>([]);
   const [removing, setRemoving] = useState<number | null>(null);
   const [removeError, setRemoveError] = useState('');
 
@@ -90,8 +96,11 @@ function DownloadsContent({ owner }: { owner: string }) {
     const load = async () => {
       try {
         if (!textId) {
-          const lessons = await listDownloadedLessons(owner);
-          if (current) setResult({ lessons: lessons.sort((a, b) => b.savedAt - a.savedAt) });
+          const [lessons, savedTexts] = await Promise.all([listDownloadedLessons(owner), listAccountOfflineTexts()]);
+          if (current) {
+            setTexts(savedTexts);
+            setResult({ lessons: lessons.sort((a, b) => b.savedAt - a.savedAt) });
+          }
           return;
         }
         const parsedId = Number(textId);
@@ -106,7 +115,7 @@ function DownloadsContent({ owner }: { owner: string }) {
           return;
         }
         url = URL.createObjectURL(lesson.audio);
-        setResult({ lessons: [lesson], src: url });
+        setResult({ lessons: [lesson], lesson, src: url });
       } catch {
         if (current) setResult({ lessons: [], error: 'Could not open download storage on this device.' });
       }
@@ -118,7 +127,7 @@ function DownloadsContent({ owner }: { owner: string }) {
     };
   }, [owner, textId]);
 
-  const remove = async (lesson: DownloadedLesson) => {
+  const remove = async (lesson: DownloadedLessonSummary) => {
     setRemoveError('');
     setRemoving(lesson.textId);
     try {
@@ -132,8 +141,10 @@ function DownloadsContent({ owner }: { owner: string }) {
     }
   };
 
-  const lesson = textId && result?.lessons[0];
-  const removeButton = (item: DownloadedLesson) => (
+  const lesson = textId && result?.lesson;
+  const downloadedIds = new Set(result?.lessons.map(item => item.textId));
+  const savedReading = texts.filter(text => !downloadedIds.has(text.id));
+  const removeButton = (item: DownloadedLessonSummary) => (
     <Button size="sm" variant="outline-danger" disabled={removing !== null}
       aria-label={`Remove download for ${item.title}`} onClick={() => void remove(item)}>
       Remove download
@@ -144,6 +155,12 @@ function DownloadsContent({ owner }: { owner: string }) {
     <main className="container app-content-width py-3">
       {textId && <Link to="/downloads" className="d-inline-block mb-2">Back to Downloads</Link>}
       <h1 className="h3">{lesson ? lesson.title : 'Downloads'}</h1>
+      {!textId && savedReading.length > 0 && <section className="mb-4" aria-labelledby="offline-reading-list">
+        <h2 className="h5" id="offline-reading-list">Saved reading</h2>
+        <ListGroup>{savedReading.map(text => <ListGroup.Item key={text.id} action as={Link} to={`/texts/${text.id}`}>
+          {text.title}
+        </ListGroup.Item>)}</ListGroup>
+      </section>}
       {removeError && <Alert variant="danger">{removeError}</Alert>}
       {result?.error && <Alert variant="warning">{result.error}</Alert>}
       {!result ? <Spinner animation="border" role="status"><span className="visually-hidden">Loading downloads</span></Spinner> :
@@ -176,8 +193,11 @@ function DownloadsContent({ owner }: { owner: string }) {
 
 export default function Downloads() {
   const owner = useAuthStore(state => normalizeAuthUserId(state.user?.id));
+  const revision = useOfflineVaultRevision();
   const { textId } = useParams();
-  return owner && readOfflineAccount()?.id === owner
-    ? <DownloadsContent key={`${owner}:${textId ?? ''}`} owner={owner} />
-    : <main className="container app-content-width py-3"><h1 className="h3">Downloads</h1><p>Sign in to open downloads.</p></main>;
+  return owner && offlineDownloadOwner(readOfflineAccount()?.id) === owner
+    ? <DownloadsContent key={`${owner}:${revision}:${textId ?? ''}`} owner={owner} />
+    : <main className="container app-content-width py-3"><h1 className="h3">Downloads</h1>
+      {isMultiUser() ? <p><Link to="/settings">Unlock offline study</Link> to open downloads.</p> : <p>Sign in to open downloads.</p>}
+    </main>;
 }

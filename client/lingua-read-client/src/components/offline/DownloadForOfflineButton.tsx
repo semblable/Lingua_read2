@@ -8,6 +8,9 @@ import { getDownloadedLesson, saveDownloadedLesson, type DownloadedLesson } from
 import { subscribeOfflineEvent } from '../../utils/offline/events';
 import { parseSrtContent } from '../../utils/srtParser';
 import { normalizeAuthUserId, useAuthStore, verifySyncSession } from '../../utils/store';
+import { isMultiUser } from '../../utils/accountSession';
+import { offlineDownloadOwner } from '../../utils/offline/accountOffline';
+import { useOfflineVaultRevision } from '../../hooks/useOfflineVaultRevision';
 import './DownloadForOfflineButton.css';
 
 type LessonDetails = Pick<DownloadedLesson, 'textId' | 'title' | 'languageName' | 'languageCode' | 'transcript'>;
@@ -37,23 +40,28 @@ async function downloadAudio(
   const encoding = response.headers.get('Content-Encoding')?.trim().toLowerCase();
   const total = !encoding || encoding === 'identity' ? Number(response.headers.get('Content-Length')) || 0 : 0;
   let received = 0;
+  const maximum = isMultiUser() ? 128 * 1024 * 1024 : Infinity;
+  if (total > maximum) throw new Error('This lesson exceeds the offline download size limit.');
   const body = response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       received += chunk.byteLength;
+      if (received > maximum) throw new Error('This lesson exceeds the offline download size limit.');
       onProgress(received, total);
       controller.enqueue(chunk);
     },
   }));
   const audio = body ? await new Response(body, { headers: { 'Content-Type': type } }).blob() : await response.blob();
-  if (!audio.size || (total > 0 && audio.size !== total)) throw new Error('The audio download ended early.');
+  if (!audio.size || audio.size > maximum || (total > 0 && audio.size !== total)) throw new Error('The audio file is incomplete or too large to download.');
   return audio;
 }
 
 export default function DownloadForOfflineButton({ lesson, audioSrc, hasTranscript }: DownloadForOfflineButtonProps) {
-  const owner = useAuthStore(state => normalizeAuthUserId(state.user?.id));
+  const authenticatedOwner = useAuthStore(state => normalizeAuthUserId(state.user?.id));
+  const revision = useOfflineVaultRevision();
+  const owner = offlineDownloadOwner(authenticatedOwner);
   const offlineAccess = useAuthStore(state => state.offlineAccess);
   const textId = lesson.textId;
-  const scopeKey = `${owner ?? ''}:${textId}`;
+  const scopeKey = `${owner ?? ''}:${revision}:${textId}`;
   const [readyKey, setReadyKey] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ received: number; total: number } | null>(null);
   const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
@@ -130,7 +138,7 @@ export default function DownloadForOfflineButton({ lesson, audioSrc, hasTranscri
     }
   };
 
-  if (!owner) return null;
+  if (!owner) return isMultiUser() && !offlineAccess ? <Link to="/settings">Enable offline downloads</Link> : null;
   if (ready) return <Link className="offline-status" to={`/downloads/${textId}`}>
     <i className="bi bi-check-circle-fill" aria-hidden="true" />Available offline
   </Link>;

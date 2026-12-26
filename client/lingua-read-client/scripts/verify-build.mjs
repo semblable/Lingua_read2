@@ -87,8 +87,8 @@ if (!staticFiles.some((f) => f.endsWith('.woff2'))) {
 }
 
 // 5. PWA service worker generated.
-if (!existsSync(join(buildDir, 'sw.js'))) {
-  failures.push('build/sw.js missing — vite-plugin-pwa did not run');
+if (!existsSync(join(buildDir, 'lingua-read-sw.js'))) {
+  failures.push('build/lingua-read-sw.js missing — vite-plugin-pwa did not run');
 }
 
 // 6. No inline scripts in index.html. nginx sends script-src 'self' without 'unsafe-inline', so

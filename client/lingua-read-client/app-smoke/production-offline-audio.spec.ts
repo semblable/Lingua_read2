@@ -79,7 +79,7 @@ test('production audio downloads resume and seek through cold offline launches, 
   await page.goto(`/texts/${textId}`);
   const control = page.getByTitle('Play/Pause (Space)');
   const streamedAudio = page.locator('audio');
-  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/sw.js');
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/lingua-read-sw.js');
   await expect.poll(() => streamedAudio.evaluate(audio => (audio as HTMLAudioElement).duration)).toBeCloseTo(42, 0);
   await control.click();
   await expect.poll(() => streamedAudio.evaluate(audio => (audio as HTMLAudioElement).currentTime)).toBeGreaterThan(0.3);

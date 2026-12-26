@@ -10,6 +10,8 @@ import { SettingsContext } from '../contexts/SettingsContext';
 import { SessionPortalContext } from '../contexts/SessionPortalContext';
 import { useAuthStore } from '../utils/store';
 import { OperatorPanel } from './OperatorPanel';
+import { AccountOfflineSettings } from './AccountOffline';
+import { hasOfflineAdmission, noteVerifiedOfflineAccount } from '../utils/offline/accountOffline';
 import { LegacyBackupImportCard } from '../features/legacyBackupImport/LegacyBackupImportCard'; // LEGACY-BACKUP-IMPORT
 
 import { grantAction, grantToken, hasGrant } from '../utils/accountLinks';
@@ -285,6 +287,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         const result = await authStatus();
         if (!alive || request !== current) return;
         const session = accountSession();
+        if (result.account) noteVerifiedOfflineAccount(result.account);
         if (!result.account?.isAuthenticated || result.account.sessionContext !== session?.sessionContext ||
             result.account.userId !== session?.userId || result.account.accountMode !== session?.accountMode)
           return invalidateAccount();
@@ -359,7 +362,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       ? 'Sign-out could not be confirmed. Your reader is hidden, but the session may still be active on the server. Reconnect and retry sign-out.'
       : signingOut
       ? 'Confirming sign-out with the server…'
-      : 'Check any unconfirmed edits when you return. Offline edits are unavailable.'}</p>
+      : 'Sign in to continue and check any unconfirmed edits.'}</p>
     {unconfirmedLogout
       ? <Button onClick={() => void signOutAccount(true)}>Retry sign-out</Button>
       : !signingOut && <a className="btn btn-primary" href="/">Continue</a>}
@@ -372,6 +375,8 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         setRetryingOffline(true);
         window.dispatchEvent(new Event('linguaread:recheck'));
       }}>{retryingOffline ? 'Checking…' : 'Retry'}</Button>
+      {can('offline-study') && hasOfflineAdmission() && <Button variant="outline-secondary" className="ms-2"
+        onClick={() => location.reload()}>Open offline study</Button>}
     </>)}</div>}
     <div ref={setContent} hidden={blocked} inert={blocked}>
       {content && <SessionPortalContext.Provider value={{ container: content, backgroundId, blocked }}>
@@ -410,6 +415,7 @@ export function AccountPreferences() {
   };
   return <main className="container py-4" style={{maxWidth: 680}}>
     <h1 className="h3">{accountSession()?.displayName}</h1>
+    <p><a href="/settings/preferences">Reading, appearance, providers and integrations</a></p>
     {result && <Alert role="status">{result}</Alert>}
     <Form onSubmit={save} key={settings.defaultLanguageId + '-' + settings.textSize + '-' + languages.length}>
       <label className="d-block mb-3">Study language
@@ -440,6 +446,7 @@ export function AccountPreferences() {
       <Button type="submit">Verify new email</Button>
     </Form>}
     {can('legacy-backup-import') && <LegacyBackupImportCard onImported={refetchSettings} />}{/* LEGACY-BACKUP-IMPORT */}
+    {can('offline-study') && <AccountOfflineSettings />}
     {can('manage-accounts') && <OperatorPanel />}
   </main>;
 }

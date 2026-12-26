@@ -1,5 +1,4 @@
 /// <reference types="vitest/config" />
-import { readerTextUrlPattern, readerVocabularyUrlPattern, readerLanguageUrlPattern } from './src/utils/readerOfflineRoutes.mjs';
 import { defineConfig, transformWithOxc, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -38,6 +37,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      filename: 'lingua-read-sw.js',
       // The service worker stays out of the dev server by default; flip this
       // (or `npm run dev -- --mode pwa-dev`) when debugging caching behavior.
       devOptions: { enabled: false },
@@ -85,7 +85,7 @@ export default defineConfig({
             // precached one always matches the chunks this service worker holds.
             urlPattern: ({ request, url }) =>
               request.mode === 'navigate' &&
-              !/^\/(?:api|audio_lessons|audiobooks|epub_assets|hardcover-covers)\//.test(url.pathname),
+              !/^\/(?:api|audio_lessons|audiobooks|epub_assets|hardcover-covers)(?:\/|$)/.test(url.pathname),
             handler: 'NetworkOnly',
             options: {
               precacheFallback: { fallbackURL: 'index.html' },
@@ -94,7 +94,8 @@ export default defineConfig({
           {
             // Text DTO/content reads are served fresh when
             // online and from cache (up to a week old) when offline.
-            urlPattern: readerTextUrlPattern,
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin && !request.headers.has('X-LinguaRead-Protocol') &&
+              /^\/api\/texts\/\d+(?:\/(?:content|srt))?$/i.test(url.pathname),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'lr-text-content',
@@ -104,7 +105,8 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: readerVocabularyUrlPattern,
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin && !request.headers.has('X-LinguaRead-Protocol') &&
+              /^\/api\/texts\/\d+\/reader-vocabulary$/i.test(url.pathname) && !!url.searchParams.get('revision'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'lr-reader-vocabulary',
@@ -115,7 +117,8 @@ export default defineConfig({
           },
           {
             // Reader settings and saved vocabulary are needed with cached text DTOs.
-            urlPattern: readerLanguageUrlPattern,
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin && !request.headers.has('X-LinguaRead-Protocol') &&
+              /^\/api\/(?:languages\/\d+|words\/language\/\d+)$/i.test(url.pathname),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'lr-reader-language',
@@ -126,7 +129,8 @@ export default defineConfig({
           },
           {
             // Book metadata + chapter list.
-            urlPattern: /^.*\/api\/books\/\d+$/,
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin && !request.headers.has('X-LinguaRead-Protocol') &&
+              /^\/api\/books\/\d+$/i.test(url.pathname),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'lr-book-meta',
@@ -137,7 +141,8 @@ export default defineConfig({
           },
           {
             // SRS due queue — short stale window since it changes per grade.
-            urlPattern: /^.*\/api\/srs\/due.*$/,
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin && !request.headers.has('X-LinguaRead-Protocol') &&
+              url.pathname.toLowerCase() === '/api/srs/due',
             handler: 'NetworkFirst',
             options: {
               cacheName: 'lr-srs-due',

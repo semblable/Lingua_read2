@@ -2,6 +2,7 @@ import { accountHeaders, checkSessionResponse, isMultiUser, withAccountAbort } f
 import { fetchApi, uploadWithProgress, API_URL, ApiError, handleUnauthorized } from './client';
 import type { FetchApiOptions, UploadProgressCallback } from './client';
 import type { ResponseOf } from '../fetchApi';
+import { fetchAccountStudyResponse } from '../offline/accountReads';
 
 export type Text = ResponseOf<'/api/Texts/{id}', 'get'> & { studyRevision?: string; segmentationProfile?: string | null };
 export type TextsList = ResponseOf<'/api/Texts', 'get'>;
@@ -22,15 +23,16 @@ export const getText = (textId: number | string, options?: FetchApiOptions): Pro
 };
 
 export const getTextSrt = async (textId: number | string, signal?: AbortSignal): Promise<string> => {
-  const fullUrl = API_URL + `/texts/${textId}/srt`;
+  const endpoint = `/texts/${textId}/srt`;
   const request = withAccountAbort(signal);
   try {
-    const response = await fetch(fullUrl, {
+    const response = await fetchAccountStudyResponse(endpoint, noStore => fetch(API_URL + endpoint, {
       headers: { 'X-Requested-With': 'XMLHttpRequest', ...accountHeaders() },
       credentials: 'include',
       ...(request.signal ? { signal: request.signal } : {}),
+      ...(noStore ? { cache: 'no-store' as const } : {}),
       mode: 'cors'
-    }).catch(error => {
+    }), 'text').catch(error => {
       if (error instanceof TypeError && !request.signal?.aborted && isMultiUser()) {
         window.dispatchEvent(new Event('linguaread:unavailable'));
       }

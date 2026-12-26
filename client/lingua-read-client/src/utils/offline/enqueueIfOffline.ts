@@ -1,6 +1,7 @@
-import { isMultiUser } from '../accountSession';
+import { isMultiUser, isOfflineAccountSession } from '../accountSession';
 import { enqueue, listPending, type PendingOp, type StoredPendingOp } from './syncQueue';
 import { offlineSessionRevision } from './events';
+import { captureAccountOffline } from './accountOffline';
 
 export type OfflineQueuedResult = { offline: true; queuedOp: StoredPendingOp };
 
@@ -34,19 +35,21 @@ export async function enqueueIfOffline<T>(
   coalesceKey?: string,
   options: { queueOnUnauthorized?: boolean; queueOnly?: boolean } = {}
 ): Promise<T | OfflineQueuedResult> {
-  if (isMultiUser()) {
+  const scope = captureAccountOffline();
+  if (isMultiUser() && !scope) {
     if (options.queueOnly) throw new Error('Changes were not saved. Sign in and try again.');
     return run();
   }
   const session = offlineSessionRevision();
   const assertSession = () => {
-    if (offlineSessionRevision() !== session) throw new Error('The session ended before this change could be queued.');
+    if (offlineSessionRevision() !== session || (scope && scope !== captureAccountOffline()))
+      throw new Error('The session ended before this change could be queued.');
   };
   const queue = async (): Promise<OfflineQueuedResult> => {
     assertSession();
     return { offline: true, queuedOp: await enqueue(op, coalesceKey) };
   };
-  if (options.queueOnly || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+  if (options.queueOnly || isOfflineAccountSession() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
     return queue();
   }
 

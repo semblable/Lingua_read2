@@ -12,6 +12,8 @@ import { estimatedSentenceServerTime, forgetSentenceProgress, includeSentenceRea
   readCachedSentenceProgress, rememberSentenceProgress } from '../sentenceProgress';
 import type { LessonListeningCredit } from '../../audio/listeningActivity';
 import { notifyStudyChange } from '../studyIntent';
+import { isMultiUser } from '../accountSession';
+import { accountOfflineOwner } from '../offline/accountOffline';
 
 // A monotonic-ish stamp the server uses for last-write-wins conflict
 // resolution on position/last-read so a late-draining offline save can't
@@ -103,6 +105,9 @@ export const updateAudioLessonProgress = async (
     clientUpdatedAt?: string;
   } = {}
 ): Promise<unknown> => {
+  if (downloadOwner && isMultiUser() && accountOfflineOwner() !== downloadOwner) {
+    throw new Error('Offline study was locked.');
+  }
   const parsedTextId = parseInt(String(textId), 10);
   const payload = {
     textId: parsedTextId,

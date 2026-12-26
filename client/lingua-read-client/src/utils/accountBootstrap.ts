@@ -4,9 +4,13 @@ import { preserveLegacyBrowserWork, readLegacyBrowserWork } from './legacyBrowse
 import { clearAllDownloadedLessons } from './offline/audioLessons';
 import { OFFLINE_ACCOUNT_KEY } from './storage';
 import { readUnsyncedAudioPositions, retireAcknowledgedAudioPositions } from './legacyAudioPositions';
+import { noteVerifiedOfflineAccount, offlineLeaseKey } from './offline/accountOffline';
 
 const PUBLIC_DICTIONARY_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1']);
-const RETAINED_MULTI_USER_KEYS = new Set([modeKey, sessionEvent, credentialsChangedEvent, lockedContext]);
+const RETAINED_MULTI_USER_KEYS = new Set([modeKey, sessionEvent, credentialsChangedEvent, lockedContext, offlineLeaseKey]);
+
+const accountSafeWorker = (worker: ServiceWorker | null | undefined) =>
+  !!worker && new URL(worker.scriptURL).pathname === '/lingua-read-sw.js';
 
 function clearRetiredLegacyStorage() {
   try {
@@ -26,23 +30,28 @@ function clearRetiredLegacyStorage() {
 // owner has recovered it. In particular do not call clearOfflineState here.
 export async function prepareAccountBrowser(account: AccountStatus) {
   let modeWritten = false;
+  let wasAccountBrowser = false;
   try { localStorage.removeItem(OFFLINE_ACCOUNT_KEY); } catch { /* ignore */ }
   try {
+    wasAccountBrowser = localStorage.getItem(modeKey) === account.accountMode;
     localStorage.setItem(modeKey, account.accountMode);
     modeWritten = true;
   } catch { /* Preserve or inspect legacy work before failing on quota/blocked storage. */ }
   if ('serviceWorker' in navigator) {
     const registration = await navigator.serviceWorker.getRegistration('/');
-    if (registration && new URL(registration.scope).pathname === '/') {
+    const compatible = (entry?: ServiceWorkerRegistration) => wasAccountBrowser &&
+      accountSafeWorker(entry?.active ?? entry?.waiting ?? entry?.installing);
+    if (registration && new URL(registration.scope).pathname === '/' && !compatible(registration)) {
       await registration.unregister();
     }
-    if (navigator.serviceWorker.controller) {
+    if (navigator.serviceWorker.controller && (!compatible(registration) || !accountSafeWorker(navigator.serviceWorker.controller))) {
       if (registration && !hasGrant()) window.location.reload();
       throw new Error(hasGrant()
         ? 'Close all LinguaRead tabs and reopen your account link to finish updating.'
         : 'Close all LinguaRead tabs and reopen this page to finish updating.');
     }
-    if (await navigator.serviceWorker.getRegistration('/')) {
+    const remaining = await navigator.serviceWorker.getRegistration('/');
+    if (remaining && !compatible(remaining)) {
       throw new Error('Close all LinguaRead tabs and reopen this page to finish updating.');
     }
   }
@@ -76,5 +85,6 @@ export async function prepareAccountBrowser(account: AccountStatus) {
   retireAcknowledgedAudioPositions();
   clearRetiredLegacyStorage();
   if (!modeWritten) localStorage.setItem(modeKey, account.accountMode);
+  noteVerifiedOfflineAccount(account);
   bindAccount(account);
 }

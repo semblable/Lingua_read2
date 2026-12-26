@@ -30,6 +30,7 @@ namespace LinguaReadApi.Data
         // Value converters capture their provider. Different host/key-ring instances
         // in one process must never reuse each other's encrypted model.
         internal IDataProtectionProvider? SecretsProvider { get; }
+        internal bool SecretsEncryptionEnabled => SecretsProvider != null;
 
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
         {

@@ -2,6 +2,15 @@
 // (apart from reading attributes off an HTMLAudioElement). Safe to unit-test
 // without a render harness.
 
+import { accountAbortSignal, accountSession, can, isOfflineAccountSession, protocol } from '../utils/accountSession';
+
+export function accountAudioSrc(kind: 'audio-lessons' | 'audiobooks', id: number | string, trackId?: number | string): string {
+  const context = accountSession()?.sessionContext;
+  if (!context || !can('audio') || isOfflineAccountSession() || accountAbortSignal()?.aborted) return '';
+  const path = [encodeURIComponent(id), ...(trackId == null ? [] : [encodeURIComponent(trackId)])].join('/');
+  return `/api/media/${kind}/${path}?${new URLSearchParams({ protocol: protocol['X-LinguaRead-Protocol'], context })}`;
+}
+
 export const normalizeMediaSrc = (src: string | null | undefined): string => {
   if (!src) return '';
   if (src.startsWith('blob:')) return src;

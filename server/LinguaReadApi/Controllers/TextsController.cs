@@ -59,6 +59,7 @@ namespace LinguaReadApi.Controllers
         /// <summary>Where uploaded media lives; tests point it at a temp directory. Null is the app's wwwroot.</summary>
         internal string? WebRoot { get; init; }
         private string EffectiveWebRoot => BookAssetStorage.ResolveWebRoot(WebRoot, _env);
+        private bool AccountSession => ControllerContext.HttpContext?.Features.Get<VerifiedAccountSession>() != null;
 
         // GET: api/texts
         [HttpGet]
@@ -812,10 +813,15 @@ namespace LinguaReadApi.Controllers
             }
 
             // Basic validation for file types (can be improved)
-            if (!createAudioLessonDto.AudioFile.ContentType.StartsWith("audio/"))
+            var audioExtension = Path.GetExtension(UploadFileName.Get(createAudioLessonDto.AudioFile.FileName));
+            if (AccountSession
+                ? !UploadedContentTypes.For("/audio_lessons").TryGetContentType("audio" + audioExtension, out _)
+                : !createAudioLessonDto.AudioFile.ContentType.StartsWith("audio/"))
             {
                 return BadRequest("Invalid audio file type.");
             }
+            if (AccountSession && createAudioLessonDto.SrtFile.Length > AudioImportLimits.SubtitleBytes)
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, "Subtitle file exceeds the 4 MiB limit.");
             // SRT files often don't have a standard MIME type, check extension
             if (!createAudioLessonDto.SrtFile.FileName.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
             {
@@ -843,11 +849,14 @@ namespace LinguaReadApi.Controllers
             string? audioFilePath = null;
             string? srtContent = null;
             string? transcript = null;
+            var cancellationToken = ControllerContext.HttpContext?.RequestAborted ?? CancellationToken.None;
+            var committed = false;
 
             try
             {
                 // --- 1. Save Audio File ---
-                var audioFileName = $"{Guid.NewGuid()}_{UploadFileName.Get(createAudioLessonDto.AudioFile.FileName)}";
+                var audioFileName = AccountSession ? $"{Guid.NewGuid():N}{audioExtension}"
+                    : $"{Guid.NewGuid()}_{UploadFileName.Get(createAudioLessonDto.AudioFile.FileName)}";
                 var userAudioDir = Path.Combine(EffectiveWebRoot, "audio_lessons", userId.ToString()); // Consider configuration for base path
                 Directory.CreateDirectory(userAudioDir); // Ensure directory exists
                 var fullAudioPath = Path.Combine(userAudioDir, audioFileName);
@@ -856,14 +865,14 @@ namespace LinguaReadApi.Controllers
                 {
                     // Track the file after opening it so a failed copy can remove it.
                     audioFilePath = Path.Combine("audio_lessons", userId.ToString(), audioFileName).Replace("\\", "/");
-                    await createAudioLessonDto.AudioFile.CopyToAsync(stream);
+                    await createAudioLessonDto.AudioFile.CopyToAsync(stream, cancellationToken);
                 }
 
 
                 // --- 2. Read and Parse SRT File ---
                 using (var reader = new StreamReader(createAudioLessonDto.SrtFile.OpenReadStream()))
                 {
-                    srtContent = await reader.ReadToEndAsync();
+                    srtContent = await reader.ReadToEndAsync(cancellationToken);
                 }
                 transcript = ParseSrt(srtContent); // Placeholder for SRT parsing function
 
@@ -876,7 +885,7 @@ namespace LinguaReadApi.Controllers
                 // --- 3. Create Text Entity ---
                 var text = new Text
                 {
-                    Title = createAudioLessonDto.Title,
+                    Title = AccountSession ? BooksController.ClampTextTitle(createAudioLessonDto.Title, "Audio lesson") : createAudioLessonDto.Title,
                     Content = transcript, // Use parsed transcript as main content
                     SegmentationProfile = createAudioLessonDto.SegmentationProfile,
                     LanguageId = createAudioLessonDto.LanguageId,
@@ -892,12 +901,13 @@ namespace LinguaReadApi.Controllers
                 };
 
                 text.WordLinkingStatus = "processing";
+                cancellationToken.ThrowIfCancellationRequested();
                 _context.Texts.Add(text);
                 await _context.SaveChangesAsync();
+                committed = true;
 
                 // --- Queue word linking to run in background ---
-                await _wordLinkingChannel.Writer.WriteAsync(
-                    new WordLinkingRequest(text.TextId, transcript, text.LanguageId, userId));
+                await NotifyAudioWordLinkingAsync(text, transcript, userId);
 
                 // --- 4. Return Response ---
 
@@ -920,9 +930,17 @@ namespace LinguaReadApi.Controllers
                 _logger.LogError(ex, "Error creating audio lesson for user {UserId}", userId); // Use structured logging
                 // Consider cleanup: delete saved audio file if creation fails halfway
                 // Attempt to delete saved file on error
-                TryDeleteAudioFile(audioFilePath);
-                return StatusCode(500, $"Internal server error: {ex.Message}");
+                if (!committed) TryDeleteAudioFile(audioFilePath);
+                return StatusCode(500, "Failed to create audio lesson.");
             }
+        }
+
+        private async ValueTask NotifyAudioWordLinkingAsync(Text text, string transcript, Guid userId)
+        {
+            if (AccountSession)
+                _wordLinkingChannel.Writer.TryWrite(new WordLinkingRequest(text.TextId, "", text.LanguageId, userId));
+            else
+                await _wordLinkingChannel.Writer.WriteAsync(new WordLinkingRequest(text.TextId, transcript, text.LanguageId, userId));
         }
 
         private void TryDeleteAudioFile(string? relativeAudioPath)
@@ -988,6 +1006,14 @@ namespace LinguaReadApi.Controllers
             {
                 return BadRequest(ModelState);
             }
+            if (AccountSession)
+            {
+                var subtitles = files.Where(file => file.FileName.EndsWith(".srt", StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (files.Count > AudioImportLimits.FileCount ||
+                    subtitles.Any(file => file.Length > AudioImportLimits.SubtitleBytes) ||
+                    subtitles.Sum(file => file.Length) > AudioImportLimits.TotalSubtitleBytes)
+                    return StatusCode(StatusCodes.Status413PayloadTooLarge, "Batch file or subtitle limit exceeded.");
+            }
 
             var userId = GetUserId();
             _logger.LogInformation("Starting batch audio lesson creation for user {UserId}. Files received: {FileCount}", userId, files.Count);
@@ -1009,6 +1035,7 @@ namespace LinguaReadApi.Controllers
             var createdCount = 0;
             var skippedFiles = new List<string>();
             var createdLessons = new List<(Text text, string transcript)>();
+            var cancellationToken = ControllerContext.HttpContext?.RequestAborted ?? CancellationToken.None;
 
             // --- Start: Fuzzy Pairing Logic ---
             var fileInfos = files.Select(f => ParseFileInfo(f)).ToList();
@@ -1024,6 +1051,7 @@ namespace LinguaReadApi.Controllers
             // Process each MP3 individually and find the best matching SRT
             foreach (var mp3Info in mp3Infos)
             {
+                if (cancellationToken.IsCancellationRequested) break;
                 if (processedFiles.Contains(mp3Info.OriginalName))
                     continue;
 
@@ -1045,7 +1073,8 @@ namespace LinguaReadApi.Controllers
                     try
                     {
                         // --- 1. Save Audio File ---
-                        var audioFileName = $"{Guid.NewGuid()}_{UploadFileName.Get(mp3Info.File.FileName)}";
+                        var audioFileName = AccountSession ? $"{Guid.NewGuid():N}.mp3"
+                            : $"{Guid.NewGuid()}_{UploadFileName.Get(mp3Info.File.FileName)}";
                         var userAudioDir = Path.Combine(EffectiveWebRoot, "audio_lessons", userId.ToString());
                         Directory.CreateDirectory(userAudioDir);
                         var fullAudioPath = Path.Combine(userAudioDir, audioFileName);
@@ -1053,14 +1082,14 @@ namespace LinguaReadApi.Controllers
                         using (var stream = new FileStream(fullAudioPath, FileMode.CreateNew))
                         {
                             audioFilePath = Path.Combine("audio_lessons", userId.ToString(), audioFileName).Replace("\\", "/");
-                            await mp3Info.File.CopyToAsync(stream);
+                            await mp3Info.File.CopyToAsync(stream, cancellationToken);
                         }
 
                         // --- 2. Read and Parse SRT File ---
                         string srtContent;
                         using (var reader = new StreamReader(srtInfo.File.OpenReadStream()))
                         {
-                            srtContent = await reader.ReadToEndAsync();
+                            srtContent = await reader.ReadToEndAsync(cancellationToken);
                         }
                         string transcript = ParseSrt(srtContent);
 
@@ -1075,7 +1104,7 @@ namespace LinguaReadApi.Controllers
                         // --- 3. Create Text Entity ---
                         var text = new Text
                         {
-                            Title = mp3Info.BaseName, // Use MP3's original base name for title
+                            Title = AccountSession ? BooksController.ClampTextTitle(mp3Info.BaseName, "Audio lesson") : mp3Info.BaseName,
                             SegmentationProfile = dto.SegmentationProfile,
                             Content = transcript,
                             LanguageId = dto.LanguageId,
@@ -1097,7 +1126,7 @@ namespace LinguaReadApi.Controllers
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "Error processing pair. MP3: {Mp3Name}, SRT: {SrtName}. Skipping.", mp3Info.OriginalName, srtInfo.OriginalName);
-                        skippedFiles.Add($"{mp3Info.OriginalName} / {srtInfo.OriginalName} (Error: {ex.Message})");
+                        skippedFiles.Add($"{mp3Info.OriginalName} / {srtInfo.OriginalName} (Could not import pair)");
                         TryDeleteAudioFile(audioFilePath);
                     }
                 }
@@ -1138,6 +1167,7 @@ namespace LinguaReadApi.Controllers
             // Save all successfully created Text entities at once
             try
             {
+                 cancellationToken.ThrowIfCancellationRequested();
                  await _context.SaveChangesAsync();
                  _logger.LogInformation("Attempted to save {CreatedCount} new audio lessons for user {UserId}.", createdCount, userId);
 
@@ -1146,8 +1176,7 @@ namespace LinguaReadApi.Controllers
                  {
                      try
                      {
-                         await _wordLinkingChannel.Writer.WriteAsync(
-                             new WordLinkingRequest(t.TextId, transcript, t.LanguageId, userId));
+                         await NotifyAudioWordLinkingAsync(t, transcript, userId);
                      }
                      catch (Exception wordLinkEx)
                      {

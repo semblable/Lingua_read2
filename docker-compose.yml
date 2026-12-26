@@ -66,6 +66,7 @@ services:
       # Account modes are opt-in until the pilot gates pass. Keep the host
       # record with the protected key ring, independent of the database volume.
       Auth__AccountMode: ${LINGUAREAD_ACCOUNT_MODE:-}
+      AccountMedia__QuotaGiB: ${ACCOUNT_MEDIA_QUOTA_GIB:-16}
       Auth__DeploymentIntent: ${LINGUAREAD_DEPLOYMENT_INTENT:-start}
       # LEGACY-BACKUP-IMPORT (temporary opt-in for migrating old single-owner .backup files)
       LegacyBackupImport__Enabled: ${LINGUAREAD_ENABLE_LEGACY_IMPORT:-false}

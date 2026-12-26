@@ -25,6 +25,8 @@ namespace LinguaReadApi.Controllers
         private readonly AppDbContext _context;
         private readonly UserManager<User> _userManager;
         private readonly ILogger<UserActivityController> _logger; // Add logger field
+        private bool AccountSession =>
+            ControllerContext.HttpContext?.User.Identity?.AuthenticationType == LinguaReadApi.Authorization.AccountSessions.Scheme;
 
         public UserActivityController(AppDbContext context, UserManager<User> userManager, ILogger<UserActivityController> logger) // Inject logger
         {
@@ -76,6 +78,11 @@ public async Task<IActionResult> LogListeningActivity([FromBody] LogListeningReq
          return Unauthorized("User ID not found in token.");
     }
     _logger.LogInformation("Attempting to log activity for UserId: {UserId}", userId);
+
+    if (AccountSession && (request.DurationSeconds > 86400 ||
+        (request.ClientEventId != null && !LessonStudyActivity.ValidId(request.ClientEventId)) ||
+        !await _context.Languages.AnyAsync(language => language.LanguageId == request.LanguageId)))
+        return BadRequest("Invalid listening activity.");
 
     // Idempotency: an offline flush replayed from the client queue (or a request
     // whose response was lost on a flaky link) carries a ClientEventId. If we've
@@ -188,12 +195,14 @@ public async Task<IActionResult> LogListeningActivity([FromBody] LogListeningReq
             return Ok(new { message = "Listening activity already logged (duplicate ignored)." });
         }
         _logger.LogError(dbEx, "Database error saving listening activity for UserId: {UserId}. InnerException: {InnerMessage}", userId, dbEx.InnerException?.Message);
-        return StatusCode(500, $"A database error occurred while saving the activity: {dbEx.InnerException?.Message ?? dbEx.Message}");
+        return StatusCode(500, AccountSession ? "Could not save listening activity."
+            : $"A database error occurred while saving the activity: {dbEx.InnerException?.Message ?? dbEx.Message}");
     }
     catch (Exception ex) // Catch general exceptions
     {
         _logger.LogError(ex, "Unexpected error saving listening activity for UserId: {UserId}", userId);
-        return StatusCode(500, $"An unexpected error occurred while saving the activity: {ex.Message}");
+        return StatusCode(500, AccountSession ? "Could not save listening activity."
+            : $"An unexpected error occurred while saving the activity: {ex.Message}");
     }
 }
 
@@ -791,6 +800,9 @@ private DateTime CalculateStartDate(string period)
                  _logger.LogWarning("Request body is null.");
                  return BadRequest("Request body cannot be null.");
             }
+            if (AccountSession && request.CurrentAudiobookPosition is double position &&
+                (!double.IsFinite(position) || position < 0))
+                return BadRequest("Audio position must be finite and nonnegative.");
              if (request.CurrentAudiobookTrackId == null)
              {
                  _logger.LogWarning("CurrentAudiobookTrackId is null in the request.");
@@ -961,7 +973,8 @@ private DateTime CalculateStartDate(string period)
             {
                 _logger.LogError(ex, "Unexpected error updating audiobook progress for UserId: {UserId}, BookId: {BookId}", userId, request.BookId);
                  _logger.LogInformation("---- END UpdateAudiobookProgress (Error) ----");
-                return StatusCode(500, $"An unexpected error occurred while updating progress: {ex.Message}");
+                return StatusCode(500, AccountSession ? "Could not save audiobook progress."
+                    : $"An unexpected error occurred while updating progress: {ex.Message}");
             }
         }
 
@@ -980,6 +993,8 @@ private DateTime CalculateStartDate(string period)
                 return Unauthorized("User ID not found in token.");
             }
             _logger.LogInformation("Attempting to get progress for UserId: {UserId}, BookId: {BookId}", userId, bookId);
+            if (AccountSession && !await _context.Books.AnyAsync(book => book.BookId == bookId && book.UserId == userId))
+                return NotFound();
 
             try
             {
@@ -1038,8 +1053,13 @@ private DateTime CalculateStartDate(string period)
                 return Unauthorized("User ID not found or invalid in token.");
             }
 
+            if (AccountSession && request.CurrentPosition is double position && (!double.IsFinite(position) || position < 0))
+                return BadRequest("Audio position must be finite and nonnegative.");
+
             // --- Validate that the Text exists and belongs to the user ---
-            var textExists = await _context.Texts.AnyAsync(t => t.TextId == request.TextId && t.UserId == userId);
+            var accountSession = AccountSession;
+            var textExists = await _context.Texts.AnyAsync(t => t.TextId == request.TextId && t.UserId == userId &&
+                (!accountSession || t.IsAudioLesson));
             if (!textExists)
             {
                 _logger.LogWarning("TextId {TextId} not found or doesn't belong to UserId {UserId} for UpdateAudioLessonProgress.", request.TextId, userId);
@@ -1144,7 +1164,7 @@ private DateTime CalculateStartDate(string period)
             {
                 _logger.LogError(ex, "Unexpected error updating audio lesson progress for UserId: {UserId}, TextId: {TextId}", userId, request.TextId);
                 _logger.LogInformation("---- END UpdateAudioLessonProgress (Error) ----");
-                return StatusCode(500, $"Error: {ex.Message}");
+                return StatusCode(500, AccountSession ? "Could not save audio lesson progress." : $"Error: {ex.Message}");
             }
         }
 
@@ -1161,6 +1181,8 @@ private DateTime CalculateStartDate(string period)
                 return Unauthorized("User ID not found in token.");
             }
             _logger.LogInformation("Attempting to get audio lesson progress for UserId: {UserId}, TextId: {TextId}", userId, textId);
+            if (AccountSession && !await _context.Texts.AnyAsync(text => text.TextId == textId && text.UserId == userId && text.IsAudioLesson))
+                return NotFound();
 
             try
             {

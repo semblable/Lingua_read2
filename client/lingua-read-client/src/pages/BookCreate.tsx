@@ -1,4 +1,4 @@
-import { isMultiUser } from '../utils/accountSession';
+import { can, isMultiUser } from '../utils/accountSession';
 import React, { useState, useEffect, useContext } from 'react';
 import { Container, Form, Button, Card, Alert, Spinner, Row, Col, Tabs, Tab, ProgressBar } from 'react-bootstrap';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -492,7 +492,7 @@ const BookCreate = () => {
               </Tab>
             </Tabs>
 
-            {!isMultiUser() && <Form.Group controlId="audiobookFiles" className="mb-4 mt-3">
+            {(!isMultiUser() || can('audio')) && <Form.Group controlId="audiobookFiles" className="mb-4 mt-3">
               <Form.Label>Upload Audiobook Tracks (Optional)</Form.Label>
               <Form.Control
                 type="file"

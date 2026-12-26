@@ -1,5 +1,6 @@
 using LinguaReadApi.Controllers;
 using LinguaReadApi.Data;
+using LinguaReadApi.Utilities;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -25,18 +26,20 @@ public sealed class StudyImportSlots
 }
 
 public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles throttles,
-    IWebHostEnvironment host, AppDbContext db) : IAsyncResourceFilter, IAsyncActionFilter
+    IWebHostEnvironment host, AppDbContext db, IConfiguration configuration) : IAsyncResourceFilter, IAsyncActionFilter
 {
     private const long MiB = 1024 * 1024;
     private static bool IsAudioImportRoute(string? route) =>
         route is "api/books/{bookid}/audiobook" or "api/texts/audio" or "api/texts/audio/batch";
 
     private static bool IsStudyImportRoute(HttpContext http, string? route) =>
+        (HttpMethods.IsGet(http.Request.Method) && route == "api/newsfeeds/{id}/entries") ||
         (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method)) &&
         (IsAudioImportRoute(route) || route is ("api/books" or "api/books/upload" or "api/books/preview-split" or
             "api/books/preview-split-manual" or "api/books/{id}/re-split" or "api/books/{id}/preview-re-split" or
             "api/texts" or "api/texts/{id}" or "api/words/batch" or "api/words/import/preview" or "api/words/import/commit" or
-            "api/srs/decks/{languageid}/import" or "api/srs/decks/{languageid}/import/preview"));
+            "api/srs/decks/{languageid}/import" or "api/srs/decks/{languageid}/import/preview" or
+            "api/newsfeeds" or "api/newsfeeds/{id}/fetch" or "api/newsfeeds/{id}/import"));
 
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
@@ -59,17 +62,6 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
             context.Result = Failure(413, "File exceeds the study import limit.");
             return;
         }
-        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
-            feature.MaxRequestBodySize = limit;
-        if (audioImport)
-        {
-            http.Features.Set<IFormFeature>(new FormFeature(http.Request, new FormOptions
-            {
-                MultipartBodyLengthLimit = limit,
-                ValueLengthLimit = 64 * 1024
-            }));
-        }
-
         var owner = session.User.Id;
         // Acquire the global concurrency slot before model binding/buffering and before
         // throttle accounting so invalid payloads cannot bypass limits and slot contention
@@ -112,6 +104,27 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
                 context.Result = Failure(409, "Study storage limit reached. Contact the host before importing more.");
                 return;
             }
+            if (audioImport)
+            {
+                var quotaGiB = configuration.GetValue("AccountMedia:QuotaGiB", 16);
+                if (quotaGiB < 1)
+                    throw new InvalidOperationException("AccountMedia:QuotaGiB must be a positive whole number.");
+                var quota = quotaGiB * 1024L * MiB;
+                var remaining = quota - await AudioStorageBytesAsync(owner, quota, ct);
+                if (remaining <= 0 || http.Request.ContentLength > remaining)
+                {
+                    context.Result = Failure(409, "Audio storage limit reached. Free space in your library before importing more.");
+                    return;
+                }
+                limit = Math.Min(limit, remaining);
+                http.Features.Set<IFormFeature>(new FormFeature(http.Request, new FormOptions
+                {
+                    MultipartBodyLengthLimit = limit,
+                    ValueLengthLimit = 64 * 1024
+                }));
+            }
+            if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
+                feature.MaxRequestBodySize = limit;
             await next();
         }
         finally { slots.Leave(owner); }
@@ -188,6 +201,44 @@ public sealed class StudyImportFilter(StudyImportSlots slots, AccountThrottles t
             }
         }
         return false;
+    }
+
+    private async Task<long> AudioStorageBytesAsync(Guid owner, long quota, CancellationToken cancellationToken)
+    {
+        var bookIds = await db.Books.AsNoTracking().Where(book => book.UserId == owner)
+            .Select(book => book.BookId).ToListAsync(cancellationToken);
+        var root = BookAssetStorage.ResolveWebRoot(environment: host);
+        var lessonRoot = Path.Combine(root, "audio_lessons");
+        var bookRoot = Path.Combine(root, "audiobooks");
+        var directories = new List<DirectoryInfo>();
+        if (IsLocalDirectory(new DirectoryInfo(lessonRoot)))
+            directories.Add(new DirectoryInfo(Path.Combine(lessonRoot, owner.ToString("D"))));
+        if (IsLocalDirectory(new DirectoryInfo(bookRoot)))
+            directories.AddRange(bookIds.Select(id => new DirectoryInfo(Path.Combine(bookRoot,
+                id.ToString(System.Globalization.CultureInfo.InvariantCulture)))));
+        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        long bytes = 0;
+        foreach (var directory in directories.Where(IsLocalDirectory))
+        {
+            try
+            {
+                foreach (var file in directory.EnumerateFiles("*", options))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        bytes += file.Length;
+                        if (bytes >= quota) return bytes;
+                    }
+                    catch (FileNotFoundException) { }
+                }
+            }
+            catch (DirectoryNotFoundException) { }
+        }
+        return bytes;
+
+        static bool IsLocalDirectory(DirectoryInfo directory) =>
+            directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) == 0;
     }
 
     private static ObjectResult Failure(int status, string message) => new(new { message }) { StatusCode = status };

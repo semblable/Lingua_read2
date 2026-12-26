@@ -1,9 +1,11 @@
 import { safeLocalStorageSetItem } from '../utils/storage';
+import { accountAbortSignal, isMultiUser, privateStorage } from '../utils/accountSession';
 import { isInteractiveKeyboardTarget } from '../utils/keyboard';
 import { normalizeAuthUserId, useAuthStore } from '../utils/store';
 import type { DownloadedLesson } from '../utils/offline/audioLessons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  accountAudioSrc,
   createEmptySourceSwap,
   getAudioPlaybackIntent,
   getTrackDisplayName,
@@ -144,6 +146,7 @@ export const useAudiobookPlayer = ({
     stallTimerRef.current = undefined;
   }, []);
   const playRequestRef = useRef(0);
+  const playerLockedRef = useRef(false);
 
   useEffect(() => {
     autoAdvanceRef.current = autoAdvanceTracks ?? true;
@@ -180,7 +183,7 @@ export const useAudiobookPlayer = ({
 
   const lessonOwner = downloadedLesson?.owner ?? owner;
   const lessonPositionPrefix = lessonOwner ? `audioPos:lesson:${encodeURIComponent(lessonOwner)}` : 'audioPos:lesson';
-  const positionStorageKey = isBookMode
+  const positionStorageKey = isMultiUser() ? null : isBookMode
     ? (book?.bookId ? `audioPos:book:${book.bookId}` : null)
     : (textId ? `${lessonPositionPrefix}:${textId}` : null);
 
@@ -193,7 +196,7 @@ export const useAudiobookPlayer = ({
   const [isBuffering, setIsBuffering] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [volume, setVolume] = useState(() => {
-    const saved = localStorage.getItem('audioVolume');
+    const saved = privateStorage.getItem('audioVolume');
     return saved ? parseFloat(saved) : 1.0;
   });
 
@@ -300,7 +303,7 @@ export const useAudiobookPlayer = ({
     onFailure?: () => void;
   } = {}) => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || playerLockedRef.current || accountAbortSignal()?.aborted) return;
 
     if (options.forceIntent) {
       setAudioPlaybackIntent(audio, true);
@@ -410,6 +413,12 @@ export const useAudiobookPlayer = ({
 
   const buildTrackSrc = useCallback((track: AudiobookTrackLike | undefined): string => {
     let src: string | null | undefined = track?.isLesson ? track.url : track?.filePath;
+    if (isMultiUser()) {
+      if (track?.isLesson) return src ?? '';
+      return book?.bookId != null && track?.trackId != null
+        ? accountAudioSrc('audiobooks', book.bookId, track.trackId)
+        : '';
+    }
 
     if (src && !src.startsWith('http') && !src.startsWith('blob:')) {
       src = src.startsWith('/') ? src : `/${src}`;
@@ -421,7 +430,7 @@ export const useAudiobookPlayer = ({
     }
 
     return src || '';
-  }, []);
+  }, [book?.bookId]);
 
   // --- Source-swap effect ---
   // Sets audio.src as soon as we have a currentTrack. Intentionally NOT gated
@@ -431,7 +440,7 @@ export const useAudiobookPlayer = ({
   // If loadProgress selects a different saved track, this effect swaps the source.
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
+    if (!audio || !currentTrack || playerLockedRef.current || accountAbortSignal()?.aborted) return;
 
     // Consume the auto-advance intent at the top so it can't leak past an
     // early-return path (e.g. two playlist tracks pointing at the same file).
@@ -439,6 +448,7 @@ export const useAudiobookPlayer = ({
     pendingAutoAdvanceRef.current = false;
 
     const src = buildTrackSrc(currentTrack);
+    if (!src) return;
     const currentSrc = normalizeMediaSrc(audio.currentSrc || audio.src);
     const nextSrc = normalizeMediaSrc(src);
     const isSameSrc = currentSrc && currentSrc === nextSrc;
@@ -552,9 +562,12 @@ export const useAudiobookPlayer = ({
     suspendListening();
     resetSegmentPlayback();
     syncPlaybackState(false);
-  }, [suspendListening, resetSegmentPlayback, syncPlaybackState]);
+    if (isMultiUser() && !downloadedLesson && !playerLockedRef.current && navigator.onLine !== false)
+      window.dispatchEvent(new Event('linguaread:recheck'));
+  }, [suspendListening, resetSegmentPlayback, syncPlaybackState, downloadedLesson]);
 
   const reloadPlayback = useCallback((audio: HTMLAudioElement, options: { fromOnline?: boolean } = {}) => {
+    if (playerLockedRef.current || accountAbortSignal()?.aborted) return;
     const pendingSeek = initialSeekRef.current;
     const position = pendingSeek?.trackIndex === currentTrackIndex ? pendingSeek.position : audio.currentTime;
     const recovery = { position, fromOnline: Boolean(options.fromOnline) };
@@ -581,12 +594,13 @@ export const useAudiobookPlayer = ({
   }, [currentTrackIndex, initialSeekRef, markPlaybackFailed, requestAudioPlay, saveProgressRef, suspendListening, syncPlaybackState]);
 
   const handleError = useCallback((e: Event) => {
+    if (playerLockedRef.current) return false;
     const audio = e?.target as HTMLAudioElement | null;
     const mediaErr = audio?.error ?? null;
     const currentSrc = normalizeMediaSrc(audio?.currentSrc ?? audio?.src);
 
     if (isSourceSwapAbort(sourceSwapRef.current, currentSrc, mediaErr)) {
-      console.debug('[AudioPlayer] Ignoring media abort during source transition.', {
+      if (!isMultiUser()) console.debug('[AudioPlayer] Ignoring media abort during source transition.', {
         src: audio?.currentSrc ?? audio?.src,
         mediaErrorCode: mediaErr?.code,
         mediaErrorMessage: mediaErr?.message
@@ -594,7 +608,7 @@ export const useAudiobookPlayer = ({
       return false;
     }
 
-    console.error('Audio Error:', {
+    if (!isMultiUser()) console.error('Audio Error:', {
       event: e,
       src: audio?.currentSrc ?? audio?.src,
       networkState: audio?.networkState,
@@ -604,6 +618,33 @@ export const useAudiobookPlayer = ({
     });
     return true;
   }, []);
+
+  useEffect(() => {
+    if (!isMultiUser()) return;
+    const signal = accountAbortSignal();
+    const lockPlayback = () => {
+      playerLockedRef.current = true;
+      playRequestRef.current++;
+      pendingAutoAdvanceRef.current = false;
+      clearStallTimer();
+      const tracker = listeningTrackerRef.current;
+      tracker.clearCheckpoint();
+      tracker.stopPlayback();
+      const audio = audioRef.current ?? latestAudioElementRef.current;
+      if (!audio) return;
+      setAudioPlaybackIntent(audio, false);
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    };
+    if (signal?.aborted) lockPlayback();
+    signal?.addEventListener('abort', lockPlayback, { once: true });
+    window.addEventListener('linguaread:signing-out', lockPlayback);
+    return () => {
+      signal?.removeEventListener('abort', lockPlayback);
+      window.removeEventListener('linguaread:signing-out', lockPlayback);
+    };
+  }, [audioRef, clearStallTimer, listeningTrackerRef]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -769,7 +810,7 @@ export const useAudiobookPlayer = ({
   }, [volume, audioRef]);
 
   useEffect(() => {
-    const savedCallback = localStorage.getItem('audioPlaybackRate');
+    const savedCallback = privateStorage.getItem('audioPlaybackRate');
     if (savedCallback) {
       const r = parseFloat(savedCallback);
       if (!isNaN(r)) setPlaybackRate(r);
@@ -843,7 +884,7 @@ export const useAudiobookPlayer = ({
   // --- Transport controls ---
   const togglePlayPause = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || playerLockedRef.current || accountAbortSignal()?.aborted) return;
     if (needsReloadRef.current || audio.error) {
       playbackStartedContentKeyRef.current = contentKey;
       setAudioPlaybackIntent(audio, true);
@@ -886,7 +927,7 @@ export const useAudiobookPlayer = ({
     onSeekRef.current?.();
     audio.currentTime = newTime;
     setCurrentTime(newTime);
-    if (downloadedLesson) void saveProgressRef.current?.(true);
+    if (downloadedLesson || isMultiUser()) void saveProgressRef.current?.(true);
     if (onTimeUpdateRef.current) {
       onTimeUpdateRef.current(newTime);
     }
@@ -914,7 +955,8 @@ export const useAudiobookPlayer = ({
     setPlaybackRate(prev => {
       const newRate = parseFloat((prev + diff).toFixed(2));
       const clamped = Math.max(0.5, Math.min(newRate, 2.0));
-      safeLocalStorageSetItem('audioPlaybackRate', String(clamped));
+      if (isMultiUser()) privateStorage.setItem('audioPlaybackRate', String(clamped));
+      else safeLocalStorageSetItem('audioPlaybackRate', String(clamped));
       return clamped;
     });
   }, []);
@@ -922,7 +964,8 @@ export const useAudiobookPlayer = ({
   const handleVolumeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const newVolume = parseFloat(e.target.value);
     setVolume(newVolume);
-    safeLocalStorageSetItem('audioVolume', String(newVolume));
+    if (isMultiUser()) privateStorage.setItem('audioVolume', String(newVolume));
+    else safeLocalStorageSetItem('audioVolume', String(newVolume));
   }, []);
 
   useEffect(() => {

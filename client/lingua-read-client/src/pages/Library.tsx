@@ -1,4 +1,4 @@
-import { privateStorage, isMultiUser } from '../utils/accountSession';
+import { can, privateStorage, isMultiUser } from '../utils/accountSession';
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Container, Row, Col, Button, Spinner, Alert, Breadcrumb, Form, Badge, Dropdown, ListGroup } from 'react-bootstrap';
@@ -548,8 +548,8 @@ const Library = () => {
             <Dropdown.Menu>
               <LinkContainer to={withFolder('/books/create')}><Dropdown.Item>Add Book</Dropdown.Item></LinkContainer>
               <LinkContainer to={withFolder('/texts/create')}><Dropdown.Item>Add Text</Dropdown.Item></LinkContainer>
-              {!isMultiUser() && <LinkContainer to={withFolder('/texts/create-audio')}><Dropdown.Item>Add Audio Lesson</Dropdown.Item></LinkContainer>}
-              {!isMultiUser() && <LinkContainer to={withFolder('/texts/create-batch-audio')}><Dropdown.Item>Batch Audio</Dropdown.Item></LinkContainer>}
+              {(!isMultiUser() || can('audio')) && <LinkContainer to={withFolder('/texts/create-audio')}><Dropdown.Item>Add Audio Lesson</Dropdown.Item></LinkContainer>}
+              {(!isMultiUser() || can('audio')) && <LinkContainer to={withFolder('/texts/create-batch-audio')}><Dropdown.Item>Batch Audio</Dropdown.Item></LinkContainer>}
             </Dropdown.Menu>
           </Dropdown>
         </div>
@@ -615,7 +615,7 @@ const Library = () => {
           <option value="all">All types</option>
           <option value="books">Books</option>
           <option value="texts">Texts</option>
-          {!isMultiUser() && <option value="audio">Audio lessons</option>}
+          {(!isMultiUser() || can('audio')) && <option value="audio">Audio lessons</option>}
         </Form.Select>
         <Form.Select
           size="sm"

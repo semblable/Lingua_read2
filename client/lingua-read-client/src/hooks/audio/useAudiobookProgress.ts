@@ -11,10 +11,12 @@ import type { AudioElementRef, AudiobookBookLike, AudiobookTrackLike } from '../
 import type { ListeningActivityTracker } from '../../audio/listeningActivity';
 import type { DownloadedLesson } from '../../utils/offline/audioLessons';
 import { readOfflineAccount } from '../../utils/storage';
+import { offlineDownloadOwner } from '../../utils/offline/accountOffline';
 import { rememberDownloadPosition } from '../../utils/offline/downloadProgress';
 import { offlineSessionRevision } from '../../utils/offline/events';
+import { readAccountLessonPosition } from '../../utils/offline/syncQueue';
 import { newClientEventId } from '../../utils/offline/clientEventId';
-import { legacyOfflineRetired } from '../../utils/accountSession';
+import { accountAbortSignal, isMultiUser, legacyOfflineRetired } from '../../utils/accountSession';
 import { acknowledgeAudioPosition } from '../../utils/legacyAudioPositions';
 
 export type LatestPlaybackStateSnapshot = {
@@ -150,7 +152,12 @@ export const useAudiobookProgress = ({
         if (downloadedLesson) {
           // Let the player finish resetting for the new source before seeking.
           await Promise.resolve();
-          const progress = downloadedLesson.initialProgress;
+          const local = isMultiUser() && textId != null
+            ? await readAccountLessonPosition(downloadedLesson.owner, Number(textId))
+            : undefined;
+          if (!mounted) return;
+          const initial = downloadedLesson.initialProgress;
+          const progress = local && local.timestamp > (initial?.timestamp ?? 0) ? local : initial;
           if (progress) {
             savedPosition = progress.position;
             serverUpdateTime = progress.timestamp;
@@ -262,7 +269,7 @@ export const useAudiobookProgress = ({
   }, [book?.bookId, contentKey, downloadedLesson, isBookMode, positionStorageKey, queueInitialSeek, sourceTracks, textId, setCurrentTrackIndex, setIsInitialized, setIsLoading]);
 
   const saveProgress = useCallback(async (force = false) => {
-    if (legacyOfflineRetired()) return;
+    if (accountAbortSignal()?.aborted || (legacyOfflineRetired() && !isMultiUser())) return;
     const audio = audioRef.current || latestAudioElementRef.current;
     const {
       isBookMode: isBookModeSnapshot,
@@ -278,7 +285,7 @@ export const useAudiobookProgress = ({
     if (!force && audio.paused && !isPlayingSnapshot) return;
 
     const currentPos = audio.currentTime;
-    if (downloadedLesson && (readOfflineAccount()?.id !== downloadedLesson.owner ||
+    if (downloadedLesson && (offlineDownloadOwner(isMultiUser() ? null : readOfflineAccount()?.id) !== downloadedLesson.owner ||
         (playbackStartedContentKeyRef.current !== contentKey && userPositionIntentContentKeyRef.current !== contentKey))) return;
     // Lifecycle/StrictMode cleanup may run for a player that was only opened.
     // Preserve an intentional rewind or playback start at zero, but don't send

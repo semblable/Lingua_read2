@@ -13,6 +13,22 @@ fixtures. Do not benchmark by importing private production data into this repo.
 
 ## Multi-user pilot
 
+### Phase 5 review
+
+On 26 December 2026 the following `dev` runs each passed 13/13 jobs, including
+the synthetic restore and cutover drill, staging deployment and external smoke.
+
+| Commit | Staging | Scope |
+| --- | --- | --- |
+| `1612f930` | [51997280036](https://github.com/semblable/Lingua_read2/actions/runs/51997280036) | Phase 5 baseline |
+| `7ae52181` | [52009792666](https://github.com/semblable/Lingua_read2/actions/runs/52009792666/job/160812557116) | Restore recovery, logger shutdown and offline lease cleanup |
+| `eb8d55ec` | [52016236842](https://github.com/semblable/Lingua_read2/actions/runs/52016236842/job/160832990716) | Archive validation, quotas and concurrent transfers |
+
+Staging smoke tolerates self-signed certificates. Check trusted HTTPS and
+mail separately before enrollment. Keep real checkpoint records and all
+identifiers private. Follow the [owner cutover checks](BACKUP_AND_UPGRADE.md#owner-upgrade-and-invite-only-cutover)
+before promotion or conversion.
+
 ### Phase 4 release matrix
 
 On 21 December 2026 [Staging 50888046972](https://github.com/semblable/Lingua_read2/actions/runs/50888046972)

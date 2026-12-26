@@ -48,6 +48,89 @@ pending activity synchronize before taking a recovery checkpoint.
 Do not treat a successful download or a successful container start as proof of
 recoverability. Keep the source checkpoint until the restore has been checked.
 
+## Owner upgrade and invite-only cutover
+
+Use two separate maintenance windows. The first preserves the current login.
+The second changes it to a verified online operator account. Stop after the
+first window if mail, HTTPS or recovery is unproven. Keep invitations,
+redemption and learner access closed. The
+[promotion workflow](../.github/workflows/promote-prod.yml) also advances
+`main`. Obtain explicit approval for both before dispatching it with the
+reviewed staging tag. Promotion alone does not convert an account.
+
+### Private checkpoint record
+
+Name the recovery operator and record the freeze time in UTC, source release,
+candidate commit, immutable API, nginx, backup and PostgreSQL image digests,
+project, database target, mode and a unique checkpoint reference. Store the
+record privately with the deployment configuration. Record **pass, fail or
+pending** for each item below. A missing item blocks the change.
+
+| Check | Required evidence at each freeze |
+| --- | --- |
+| Browsers | Inventory every device and app window. Sync pending work, verify edits and listening positions online, close all tabs. Preserve ambiguous queues and postpone for missing devices. |
+| Writers | Restrict ingress, drain jobs, stop API replicas, imports, schedules and refresh. Keep PostgreSQL available. Confirm that no other process can write during capture. |
+| Database | Record a checksum of the custom dump, PostgreSQL version, migration history, exactly one expected legacy owner, library and SRS totals. Restore into a fresh isolated database with error handling enabled. |
+| Media | Capture all four named volumes above at the same freeze, including empty ones. Compare file counts, byte totals and per-file hashes after restore. Check links from the restored database and play and seek both audio types. Open an illustrated EPUB and check covers. |
+| Keys and configuration | Restore the separately protected key volume with original permissions and the matching configuration. Compare the key inventory privately. Verify decryption of a known protected setting without printing or sending it. Check the installation record if present. |
+| Recovery rehearsal | Use separate storage, ports and a private network with egress blocked. Disable external writes, mail delivery, backup and reporting. Verify the source release first, then the candidate, including repeat startup. Prove a return to the source release on another copy. |
+
+### Window 1 — preserve owner access
+
+1. Retain the complete pre-upgrade checkpoint. For a database without
+   `AccountInstallations`, verify the known legacy migration prefix and sole
+   seeded owner. There is no ID to copy from that dump. A ready host record
+   paired with a missing marker is a mismatch. Stop and investigate.
+2. Use the guarded build with `legacy-owner` and `start`, preserving existing
+   authentication. Keep the PostgreSQL downgrade guard. A first adoption
+   generates an installation ID. Never reuse an isolated rehearsal's ID.
+3. Run [host status](MULTI_USER_PILOT.md#host-commands-and-cutover) on the
+   guarded installation. Compare the private host record to the ready database
+   marker, including target, mode and ID. Check the sole user row against the
+   expected owner separately. Verify legacy sign-in, library totals, reviews,
+   media and decryption again after restart. Run the legacy browser preflight
+   on every device before scheduling conversion.
+
+### Window 2 — convert and verify the operator
+
+1. Freeze again. Take and restore-test a **new marked legacy checkpoint**.
+   Record the verified IDs and checkpoint reference. Confirm a trusted HTTPS
+   origin and working mail flow on a separate synthetic installation. Keep
+   real library copies disconnected from outbound services.
+2. With the API stopped, configure online network exposure, exact origin
+   and mail. Remove legacy auth options. Use the matching project and overlays
+   for `host convert <installation-id> <owner-id> online <checkpoint-reference>`.
+   Retry interrupted conversion only with the same arguments and signing
+   configuration. Verify the same IDs, new generation, online mode and
+   disabled operator with no pending conversion.
+3. Restrict access to the owner. Use `host bootstrap <installation-id>` and
+   its private one-time link to verify the mailbox and set a new password.
+   The previous password is cleared. Confirm one active operator with the
+   original user ID, successful fresh login after restart, denial of prior
+   sessions and MPV tokens, and denial of whole-instance web backup and restore.
+   Recheck the checkpoint comparisons. Verify account and preset controls.
+   Review provider settings and explicitly opt back into desired schedules.
+4. Require separate approval to admit one invited learner. Verify independent
+   libraries, denied peer reads and writes, sign-out and account switching,
+   phone study, reset delivery and next-day review. Check sustained latency
+   and disk headroom before expanding. Keep public registration closed.
+
+### Stop and recover
+
+For a failed preflight, resume the unchanged deployment. After writes begin,
+pause on any mismatch, failed revocation, lost data, unexpected outbound
+activity or cross-account access. Keep host recovery available. Preserve the
+failed state and browser storage, quantify later edits and get operator
+approval for any loss. Prefer a verified fix while paused. To return to the
+previous release, restore the checkpoint from **that window** with its
+matching database, media, keys, configuration and images. Restore the original
+unmarked state for a pre-marker release. Never run old binaries on the
+converted database. Rotate the legacy JWT key for a legacy return. For a
+marked recovery, refresh the generation, revoke sessions and grants, discard
+stale mail and reconcile credential changes and suspensions. Recheck the
+original browser, login, isolation, content, media and decryption before
+reopening. See the [rollback gates](MULTI_USER_IMPLEMENTATION_PLAN.md#cutover-and-rollback).
+
 ## Upgrade and verify
 
 For a source installation, after the checkpoint:
@@ -180,6 +263,9 @@ when the browser supports the save picker. The API needs private disk space
 for the archive and its staged media. The Compose volume
 `api_personal_backup` holds temporary restore data and recovery records.
 Keep that volume private and persistent across container restarts.
+Personal restore enforces a 512 MiB image limit and the destination audio
+quota. A final import can take an account over the image threshold while
+export remains available. Keep the source until a destination restore passes.
 
 For an existing owner installation, convert the verified database in place
 after taking a host checkpoint. Keep the existing media volumes and key ring.

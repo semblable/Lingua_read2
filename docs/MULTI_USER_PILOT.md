@@ -63,6 +63,10 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
 
 ## Choose a mode
 
+For an existing hosted library, use the [two-window owner upgrade](BACKUP_AND_UPGRADE.md#owner-upgrade-and-invite-only-cutover).
+Keep the current login through the guarded legacy upgrade, then convert the
+same user to the online operator after verifying a second checkpoint.
+
 - **legacy-owner** preserves the original owner login or password-free local
   access. Use [the single-owner instructions](../README.md#installation-docker).
 - **shared-local** starts with an empty profile picker. Anyone with access to
@@ -75,7 +79,7 @@ without adding a new EF migration. Read the upgrade notes before reusing a pilot
   An operator manages enrollment, learner access and language presets. Each
   account has its own study data.
 
-Use a live connection in the two new modes. Choose a language in settings,
+Sign in online before using offline features. Choose a language in settings,
 import a TXT or illustrated EPUB in the library, then open a word in the reader
 to save a definition and study the card. In Terms, select the language before
 importing a simple CSV. Preview the changes, including card counts. Status 0
@@ -87,8 +91,13 @@ Use **Lock and sign out** before changing readers. If sign-out cannot be
 confirmed, reconnect and retry it. Open local sessions expire after 12 hours.
 Protected local sessions also lock after 30 minutes idle. Online sessions last
 up to seven days with a 24-hour idle limit. Other tabs must reload after a
-switch. Audio, external integrations, background sync, downloads, offline
-study and in-app installation management are outside the pilot.
+switch. Both account modes support audio, MPV, decks, account-scoped offline
+study, provider settings, integrations and [personal backups](BACKUP_AND_UPGRADE.md#personal-backups-in-account-modes).
+After conversion, issue a new MPV token, review account credentials and
+opt back into scheduled Hardcover sync, Discord reports and news imports.
+Whole-installation backup and restore are host operations. Standalone bookmark
+import and global text maintenance are blocked in account modes. See the
+[route inventory](../server/LinguaReadApi.Tests/AccountRoutes.txt).
 
 ## Fresh shared-local installation
 

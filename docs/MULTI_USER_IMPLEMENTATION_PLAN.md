@@ -2,9 +2,11 @@
 
 ## First milestone
 
-**Phase 4 in progress.** See the [pilot guide](MULTI_USER_PILOT.md)
-for implemented behavior, test commands, and outstanding release checks.
-This document describes the target and the evidence required before rollout.
+**Phase 5 implementation and synthetic checks complete.** The
+[owner upgrade and invite-only cutover](BACKUP_AND_UPGRADE.md#owner-upgrade-and-invite-only-cutover)
+still requires the actual offline checkpoint, isolated rehearsal and operator
+sign-off. The early milestones below describe the original rollout sequence.
+For current capabilities see the [pilot guide](MULTI_USER_PILOT.md#choose-a-mode).
 
 Give each person a private library, vocabulary, saved sentences, review schedule,
 settings, and progress on the existing React, .NET, and PostgreSQL stack. The
@@ -29,10 +31,9 @@ Follow with the installation marker and recovery tooling, then implement
 profile selection through one protected settings read before widening access.
 
 Build and test each increment privately. Local release does not depend on mail.
-Public signup, shared libraries, account-scoped offline study, personal archives
-and third-party migration come later. Keep legacy functionality available on
-legacy installations. Before conversion show the owner which features will be
-unavailable, especially offline study, audio, integrations and in-app recovery.
+Public signup, shared libraries and third-party migration remain outside this
+rollout. Keep legacy functionality available on legacy installations. Explain
+the changes to sign-in, scheduled integrations and recovery before conversion.
 
 ## Account modes and network access
 
@@ -650,7 +651,7 @@ remaining external checks and release digests in
 
 ## Personal backups and installation recovery
 
-**The pilot provides vocabulary export and host recovery.** Today's web
+**Phase 5 provides personal archives and host recovery.** The legacy web
 `.backup` contains the entire database. Retain the existing workflow only in
 legacy mode. Guard legacy restore against importing a multi-user database
 into a running owner-only app. Validate a staged restore against the expected
@@ -659,8 +660,8 @@ for trusted whole-instance dumps before either new mode ships. Keep credentials
 and destinations on the host. Include media, keys and deployment configuration
 separately as described in [Backups and upgrades](BACKUP_AND_UPGRADE.md#what-to-preserve).
 
-**Later milestone.** Introduce account-only archives after the following
-round trip passes. Keep them distinct from PostgreSQL dumps and portable
+**Personal archive verification.** Repeat the following round trip when the
+format changes. Keep archives distinct from PostgreSQL dumps and portable
 [flashcard decks](VOCABULARY_EXPORT.md#linguaread-deck-packages).
 
 - **Download my backup.** Write a versioned archive of the verified account's

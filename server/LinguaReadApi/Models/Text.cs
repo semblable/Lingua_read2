@@ -14,7 +14,8 @@ namespace LinguaReadApi.Models
         [StringLength(200)]
         public string Title { get; set; } = string.Empty;
 
-        [Required]
+        // An EPUB chapter can contain only images and have no plain text.
+        [Required(AllowEmptyStrings = true)]
         public string Content { get; set; } = string.Empty;
 
         public string? StructuredContent { get; set; }

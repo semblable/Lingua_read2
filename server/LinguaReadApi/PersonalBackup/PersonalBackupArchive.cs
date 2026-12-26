@@ -1,0 +1,242 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Text.Json;
+using LinguaReadApi.Data;
+using LinguaReadApi.Models;
+using static LinguaReadApi.PersonalBackup.PersonalBackupSchema;
+
+namespace LinguaReadApi.PersonalBackup;
+
+internal sealed class PersonalBackupArchive : IAsyncDisposable
+{
+    private const string Manifest = "manifest.json";
+    internal const int ManifestLimit = 64 * 1024 * 1024;
+    internal const int EntryLimit = 25_001;
+    private readonly ZipArchive _zip;
+    private readonly Dictionary<string, ZipArchiveEntry> _media;
+    private readonly FileStream _stream;
+
+    private PersonalBackupArchive(FileStream stream, ZipArchive zip, Rows rows, Dictionary<string, ZipArchiveEntry> media)
+    {
+        _stream = stream;
+        _zip = zip;
+        _media = media;
+        Rows = rows;
+    }
+
+    internal Rows Rows { get; }
+    internal int MediaCount => _media.Count;
+    internal long MediaBytes => _media.Values.Sum(entry => entry.Length);
+
+    internal static async Task<PersonalBackupArchive> OpenAsync(
+        AppDbContext db, string path, Guid userId, long limit, CancellationToken ct)
+    {
+        var stream = File.OpenRead(path);
+        ZipArchive? zip = null;
+        try
+        {
+            Check(stream.Length <= limit, "The backup exceeds the size limit.");
+            // Bound directory allocation before ZipArchive reads the central directory.
+            var entryCount = await ReadDirectoryCountAsync(stream, ct);
+            zip = await ZipArchive.CreateAsync(stream, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding: null, cancellationToken: ct);
+            Check(zip.Entries.Count == entryCount, "The ZIP entry count is inconsistent.");
+            long total = 0;
+            var all = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+            foreach (var entry in zip.Entries)
+            {
+                Check(entry.Length >= 0 && entry.Length <= limit - total &&
+                    entry.CompressedLength >= 0 && entry.CompressedLength <= stream.Length,
+                    "The expanded backup exceeds the size limit.");
+                total += entry.Length;
+                Check(entry.FullName.Length <= 80 && all.TryAdd(entry.FullName, entry),
+                    "The backup has an invalid or duplicate ZIP entry.");
+            }
+            Check(all.Remove(Manifest, out var manifest) && manifest.Length is > 0 and <= ManifestLimit,
+                "The backup manifest is missing or exceeds 64 MiB.");
+            using var jsonStream = new MemoryStream((int)manifest!.Length);
+            await ReadEntryAsync(manifest, jsonStream, ct);
+            jsonStream.Position = 0;
+            var backup = await JsonSerializer.DeserializeAsync<PortableBackup>(jsonStream, Json, ct);
+            Check(backup != null, "The backup manifest is invalid.");
+            var rows = Decode(backup!, userId);
+            ValidateReferences(db, rows);
+
+            var referenced = new HashSet<string>(StringComparer.Ordinal);
+            PersonalBackupMedia.Transform(rows, userId, (entryName, use) =>
+            {
+                PersonalBackupMedia.ValidateEntryName(entryName, use.Folder);
+                Check(all.TryGetValue(entryName, out var entry) && entry.Length > 0,
+                    "An attached media entry is missing or empty.");
+                referenced.Add(entryName);
+                return entryName;
+            });
+            Check(all.Count == referenced.Count, "The backup contains unreferenced files.");
+            return new PersonalBackupArchive(stream, zip, rows, all);
+        }
+        catch
+        {
+            if (zip != null) await zip.DisposeAsync();
+            await stream.DisposeAsync();
+            throw;
+        }
+    }
+
+    internal async Task VerifyMediaAsync(CancellationToken ct)
+    {
+        foreach (var entry in _media.Values)
+            await ReadEntryAsync(entry, Stream.Null, ct);
+    }
+
+    internal async Task ExtractMediaAsync(string staging, CancellationToken ct)
+    {
+        Directory.CreateDirectory(staging);
+        foreach (var (name, entry) in _media)
+        {
+            await using var target = new FileStream(Path.Combine(staging, Path.GetFileName(name)),
+                FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, FileOptions.Asynchronous);
+            await ReadEntryAsync(entry, target, ct);
+        }
+    }
+
+    internal static async Task ExportAsync(string path, Rows rows, string webRoot, Guid userId, long limit, CancellationToken ct)
+    {
+        var files = new Dictionary<string, (string Entry, FileInfo File, long Bytes, DateTime Modified)>(StringComparer.Ordinal);
+        long expanded = 0;
+        PersonalBackupMedia.Transform(rows, userId, (filePath, use) =>
+        {
+            var file = PersonalBackupMedia.OwnedSource(webRoot, filePath, use);
+            if (files.TryGetValue(file.FullName, out var existing)) return existing.Entry;
+            Check(files.Count < EntryLimit - 1, "This account exceeds the backup file-count limit.");
+            Check(file.Length > 0 && file.Length <= limit - expanded, "This account exceeds the backup size limit or contains empty media.");
+            expanded += file.Length;
+            var name = $"files/{Guid.NewGuid():N}{file.Extension.ToLowerInvariant()}";
+            files.Add(file.FullName, (name, file, file.Length, file.LastWriteTimeUtc));
+            return name;
+        });
+
+        var manifest = rows.Manifest with
+        {
+            Study = Tables.ToDictionary(table => table.Name, table => rows.Data[table.Type].Select(table.Encode).ToList())
+        };
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, Json);
+        Check(bytes.Length <= ManifestLimit && bytes.Length <= limit - expanded, "This account exceeds the backup data limit.");
+
+        await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            128 * 1024, FileOptions.Asynchronous);
+        await using (var zip = await ZipArchive.CreateAsync(output, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: null, cancellationToken: ct))
+        {
+            await using (var manifestStream = await zip.CreateEntry(Manifest, CompressionLevel.Fastest).OpenAsync(ct))
+                await manifestStream.WriteAsync(bytes, ct);
+
+            foreach (var (name, file, size, modified) in files.Values)
+            {
+                file.Refresh();
+                Check(file.Exists && file.Length == size && file.LastWriteTimeUtc == modified,
+                    "An attached file changed during export. Try backing up again.");
+                await PersonalBackupMedia.CopyAttachedFileAsync(file, zip.CreateEntry(name, CompressionLevel.NoCompression), ct);
+            }
+        }
+
+        foreach (var (_, file, size, modified) in files.Values)
+        {
+            file.Refresh();
+            Check(file.Exists && file.Length == size && file.LastWriteTimeUtc == modified,
+                "An attached file changed during export. Try backing up again.");
+        }
+        Check(output.Length <= limit, "This account exceeds the backup size limit.");
+    }
+
+    internal static async Task<int> ReadDirectoryCountAsync(FileStream file, CancellationToken ct)
+    {
+        const int eocdLength = 22;
+        const uint eocdSignature = 0x06054b50;
+        const uint zip64Locator = 0x07064b50;
+        const uint zip64Record = 0x06064b50;
+        var tail = new byte[(int)Math.Min(file.Length, eocdLength + ushort.MaxValue)];
+        file.Position = file.Length - tail.Length;
+        await file.ReadExactlyAsync(tail, ct);
+        for (var index = tail.Length - eocdLength; index >= 0; index--)
+        {
+            var eocd = tail.AsSpan(index, eocdLength);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(eocd) != eocdSignature ||
+                BinaryPrimitives.ReadUInt16LittleEndian(eocd[20..]) != tail.Length - index - eocdLength)
+                continue;
+
+            Check(BinaryPrimitives.ReadUInt32LittleEndian(eocd[4..]) == 0, "Split ZIP archives are unsupported.");
+            long count = BinaryPrimitives.ReadUInt16LittleEndian(eocd[10..]);
+            Check(BinaryPrimitives.ReadUInt16LittleEndian(eocd[8..]) == count, "Split ZIP archives are unsupported.");
+            long directorySize = BinaryPrimitives.ReadUInt32LittleEndian(eocd[12..]);
+            long directoryOffset = BinaryPrimitives.ReadUInt32LittleEndian(eocd[16..]);
+            var footer = file.Length - tail.Length + index;
+            if (count == ushort.MaxValue || directorySize == uint.MaxValue || directoryOffset == uint.MaxValue)
+            {
+                var locator = new byte[20];
+                Check(footer >= locator.Length, "The ZIP64 header is missing.");
+                file.Position = footer - locator.Length;
+                await file.ReadExactlyAsync(locator, ct);
+                Check(BinaryPrimitives.ReadUInt32LittleEndian(locator) == zip64Locator &&
+                    BinaryPrimitives.ReadUInt32LittleEndian(locator.AsSpan(4)) == 0 &&
+                    BinaryPrimitives.ReadUInt32LittleEndian(locator.AsSpan(16)) == 1, "The ZIP64 header is invalid.");
+                var record = new byte[56];
+                var recordPosition = BinaryPrimitives.ReadInt64LittleEndian(locator.AsSpan(8));
+                Check(recordPosition >= 0 && recordPosition <= footer - locator.Length - record.Length, "The ZIP64 header is invalid.");
+                file.Position = recordPosition;
+                await file.ReadExactlyAsync(record, ct);
+                Check(BinaryPrimitives.ReadUInt32LittleEndian(record) == zip64Record &&
+                    BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(4)) == footer - locator.Length - recordPosition - 12 &&
+                    BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(16)) == 0, "The ZIP64 header is invalid.");
+                count = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(32));
+                Check(BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(24)) == count, "Split ZIP archives are unsupported.");
+                directorySize = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(40));
+                directoryOffset = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(48));
+                footer = recordPosition;
+            }
+
+            Check(count is > 0 and <= EntryLimit && directorySize > 0 && directorySize <= 8 * 1024 * 1024 &&
+                directoryOffset >= 0 && directoryOffset <= footer && directorySize == footer - directoryOffset,
+                "The ZIP directory is invalid or exceeds the file limit.");
+            return (int)count;
+        }
+        throw new InvalidDataException("This is not a complete LinguaRead personal backup ZIP.");
+    }
+
+    private static async Task ReadEntryAsync(ZipArchiveEntry entry, Stream target, CancellationToken ct)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
+            await using var source = await entry.OpenAsync(ct);
+            var crc = uint.MaxValue;
+            long remaining = entry.Length;
+            int read;
+            while ((read = await source.ReadAsync(buffer, ct)) != 0)
+            {
+                Check(read <= remaining, "A ZIP file expands beyond its declared length.");
+                remaining -= read;
+                for (var index = 0; index < read; index++)
+                    crc = (crc >> 8) ^ CrcTable[(crc ^ buffer[index]) & 255];
+                await target.WriteAsync(buffer.AsMemory(0, read), ct);
+            }
+            Check(remaining == 0 && ~crc == entry.Crc32, "A ZIP file is truncated or corrupt.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(index =>
+    {
+        var crc = (uint)index;
+        for (var bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xedb88320u);
+        return crc;
+    }).ToArray();
+
+    public async ValueTask DisposeAsync()
+    {
+        await _zip.DisposeAsync();
+        await _stream.DisposeAsync();
+    }
+}

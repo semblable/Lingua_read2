@@ -12,5 +12,6 @@ Thumbs.db
 keys
 wwwroot
 temp_backups
+.personal-backup
 *.backup
 appsettings.Local.json

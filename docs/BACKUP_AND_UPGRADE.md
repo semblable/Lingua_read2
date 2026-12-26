@@ -163,6 +163,31 @@ matching major-version `pg_dump` and `pg_restore` clients. For a local test run
 with multiple client versions installed, set `LINGUA_TEST_PGDUMP` and
 `LINGUA_TEST_PGRESTORE` to the matching executables.
 
+## Personal backups in account modes
+
+Open **Settings → Study settings and integrations → Data management** to save
+a personal ZIP. Sync offline work first. The archive contains the account’s
+synced study data and referenced media. Keep it private. The restore screen
+previews its contents and checks the destination language presets before
+restoring it into an empty signed-in account. Use a new local profile, a new
+invited learner, or a fresh installation for the destination.
+
+Configure provider keys and webhooks again after a personal restore. Use the
+separate host backup for installation recovery, including configuration, the
+key ring, the database and all media volumes. The personal archive limit is
+8 GiB including media. Chrome or Edge can stream a large download to a file
+when the browser supports the save picker. The API needs private disk space
+for the archive and its staged media. The Compose volume
+`api_personal_backup` holds temporary restore data and recovery records.
+Keep that volume private and persistent across container restarts.
+
+For an existing owner installation, convert the verified database in place
+after taking a host checkpoint. Keep the existing media volumes and key ring.
+Conversion preserves the original study account. Re-enable scheduled
+Hardcover sync, Discord reports and news imports after verifying sign-in
+and checking their settings. Enter any former server-level translation
+credentials you intend to use as account credentials.
+
 ### Staging nightly refresh
 
 Nightly refresh is scheduled at `00:47` (`backup/crontab`) and restricted to

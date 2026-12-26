@@ -84,6 +84,7 @@ GET api/lesson-study/{textId} Study
 GET api/media/audio-lessons/{textId:int} AudioMedia
 GET api/media/audiobooks/{bookId:int}/{trackId:int} AudioMedia
 GET api/mpv/languages Mpv
+GET api/personal-backup Study
 GET api/segmentation/jieba-v1/dictionary Study
 GET api/segmentation/thai-dict-v1/dictionary Study
 HEAD api/Health Health
@@ -94,6 +95,7 @@ PATCH api/Srs/cards/{cardId} Study
 PATCH api/auth/profiles/me ProfileOwner
 POST /api/internal/upload/admin Blocked
 POST /api/internal/upload/audio Study
+POST /api/internal/upload/personal-backup Study
 POST /api/internal/upload/session Study
 POST api/Admin/backup Blocked
 POST api/Admin/discord/weekly-report Blocked
@@ -193,6 +195,8 @@ POST api/lesson-study/{textId}/listen Study
 POST api/mpv/auto-translate Mpv
 POST api/mpv/lookup Mpv
 POST api/mpv/session Mpv
+POST api/personal-backup/preview Study
+POST api/personal-backup/restore Study
 PUT api/Books/{id} Study
 PUT api/Books/{id}/complete-lesson Study
 PUT api/Books/{id}/finish Study

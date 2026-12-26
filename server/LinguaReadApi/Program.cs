@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Http.Features; // Needed for FormOptions
 using Microsoft.AspNetCore.Server.Kestrel.Core; // Needed for KestrelServerOptions
 using DotNetEnv; // <-- Add this using directive
 using LinguaReadApi.Authorization;
+using LinguaReadApi.PersonalBackup;
 using LinguaReadApi.LegacyBackupImport; // LEGACY-BACKUP-IMPORT
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity; // Keep one Identity using
@@ -39,6 +40,7 @@ builder.Services.AddSingleton(accountRuntime);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<AccountThrottles>();
 builder.Services.AddScoped<AccountSessions>();
+builder.Services.AddPersonalBackup();
 builder.Services.AddScoped<AccountLifecycle>();
 builder.Services.AddScoped<OnlineAccounts>();
 builder.Services.AddSingleton<IAccountMail, SmtpAccountMail>();
@@ -1015,6 +1017,16 @@ uploadAuthorization.MapPost("/audio", async (HttpContext context, AccountRuntime
         await AccountEndpointGate.Reject(context, StatusCodes.Status403Forbidden, "upload_limit_exceeded");
         return Results.Empty;
     }
+    return Results.NoContent();
+});
+uploadAuthorization.MapPost("/personal-backup", (HttpContext context, AccountRuntime runtime,
+    Microsoft.Extensions.Options.IOptions<PersonalBackupOptions> options) =>
+{
+    if (!runtime.IsNewMode) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var raw = context.Request.Headers["X-Upload-Content-Length"];
+    if (!string.IsNullOrEmpty(raw) && (!long.TryParse(raw.ToString(), NumberStyles.None,
+        CultureInfo.InvariantCulture, out var length) || length > options.Value.MaxBytes))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
     return Results.NoContent();
 });
 uploadAuthorization.MapPost("/admin", () => Results.NoContent())

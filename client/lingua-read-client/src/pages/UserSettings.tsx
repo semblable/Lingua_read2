@@ -1,4 +1,5 @@
-import { isMultiUser, privateStorage } from '../utils/accountSession';
+import PersonalBackupSettings from '../components/settings/PersonalBackupSettings';
+import { can, isMultiUser, privateStorage } from '../utils/accountSession';
 import { BrowserPreparation } from '../components/BrowserPreparation';
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
@@ -1045,6 +1046,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           </SettingsSection>
 
           <SettingsSection id="data">
+            {isMultiUser() && can('personal-backup') && <PersonalBackupSettings />}
             <BrowserPreparation />
             <DataManagementSettings
               audioStorage={audioStorage}

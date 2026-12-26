@@ -134,6 +134,9 @@ internal static class AccountRouteInventory
         Add(study, "POST", "api/newsfeeds", "", "{id}/fetch", "{id}/import");
         Add(study, "POST", "api/usersettings", "discord/report");
         Add(study, "PUT", "api/newsfeeds", "{id}");
+        Add(study, "POST", "api/internal/upload", "personal-backup");
+        Add(study, "GET", "api/personal-backup", "");
+        Add(study, "POST", "api/personal-backup", "preview", "restore");
         // LEGACY-BACKUP-IMPORT
         Add(study, "POST", "api/legacy-backup-import", "preview", "commit");
         Add(study, "GET", "api/legacy-backup-import", "jobs/{jobid:guid}");

@@ -1,0 +1,286 @@
+using System.Reflection;
+using System.ComponentModel.DataAnnotations;
+using System.Linq.Expressions;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using LinguaReadApi.Data;
+using LinguaReadApi.Models;
+using LinguaReadApi.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+
+namespace LinguaReadApi.PersonalBackup;
+
+internal sealed record PortableLanguage(
+    string Code, string ParserType, string? CharacterSubstitutions, string SplitSentences,
+    string WordCharacters, List<string> SentenceSplitExceptions);
+
+internal sealed record PortableBackup(
+    int Version,
+    Dictionary<int, PortableLanguage> Languages,
+    Dictionary<string, List<Dictionary<string, JsonElement>>> Study,
+    Dictionary<int, string> StudyRevisions);
+
+internal static class PersonalBackupSchema
+{
+    internal const int Version = 1;
+    internal const int RowLimit = 300_000;
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 32,
+        AllowDuplicateProperties = false
+    };
+
+    // Archive fields are explicit. New application fields require a format review before inclusion.
+    internal static readonly Table[] Tables =
+    [
+        Owned<Folder>("FolderId", "FolderId Name ParentFolderId SortOrder Color LanguageId CreatedAt"),
+        Owned<Tag>("TagId", "TagId NormalizedName Name"),
+        Owned<Book>("BookId", "BookId Title Description CoverImagePath Author Isbn13 Publisher ReleaseDate PageCount CreatedAt LastReadPartId TotalWords KnownWords LearningWords LastReadAt IsFinished RereadStartedAt StatsUpdatedAt LanguageId LastReadTextId FolderId SortOrder"),
+        Owned<Text>("TextId", "TextId Title Content StructuredContent SegmentationProfile CreatedAt LastAccessedAt PartNumber Tag LanguageId BookId FolderId SortOrder SourceUrl ImagePath IsAudioLesson AudioFilePath SrtContent IsFinished LastCompletedAt WordLinkingStatus TotalWords KnownWords StatsUpdatedAt WordLinkingTokenizerVersion"),
+        Owned<Word>("WordId", "WordId Term Status CreatedAt LastEditedAt LastStatusEditedAt LastTranslationEditedAt LastManualStatusAt LanguageId"),
+        Child<WordTranslation>(null, "WordId Translation CreatedAt UpdatedAt", (db, user) => db.WordTranslations.Where(x => x.Word.UserId == user)),
+        Child<TextWord>("TextWordId", "TextWordId TextId WordId OccurrenceCount CreatedAt", (db, user) => db.TextWords.Where(x => x.Text.UserId == user)),
+        Child<BookTag>(null, "BookId TagId", (db, user) => db.BookTags.Where(x => x.Book.UserId == user)),
+        Child<AudiobookTrack>("Id", "Id BookId FilePath TrackNumber Duration", (db, user) => db.AudiobookTracks.Where(x => x.Book.UserId == user)),
+        Owned<UserBookProgress>(null, "BookId CurrentAudiobookTrackId CurrentAudiobookPosition UpdatedAt"),
+        Owned<UserAudioLessonProgress>(null, "TextId CurrentPosition UpdatedAt"),
+        Owned<UserSentenceProgress>(null, "TextId CreditedSegmentIndicesJson SourceCoverageJson CreditedWordCount LastSegmentIndex UpdatedAt"),
+        Owned<TextBookmark>(null, "TextId SentenceIndex IsActive BookmarkedAt UpdatedAt"),
+        Owned<LessonStudyEvent>("LessonStudyEventId", "LessonStudyEventId SourceTextId SourceTitle LanguageId SourceRevision ClientEventId Kind PassTenths PlaybackPasses TargetPassTenths ReconcilesSentenceCredit CreditedWords ReadingVolumeWords CreditedListeningSeconds CountingVersion CountsTowardStatistics IsCompletionCheckpoint CreatedAt"),
+        Owned<UserActivity>("ActivityId", "ActivityId LanguageId ActivityType WordCount Timestamp ListeningDurationSeconds ClientEventId"),
+        Owned<UserLanguageStatistics>("UserLanguageStatisticsId", "UserLanguageStatisticsId LanguageId TotalWordsRead TotalTextsCompleted TotalTextCompletions TotalBooksCompleted TotalSecondsListened LastUpdatedAt"),
+        Owned<UserGoal>("GoalId", "GoalId LanguageId GoalType Mode Recurrence TargetValue BaselineValue CurrentPeriodStart CurrentPeriodBaseline Deadline CreatedAt CreatedTzOffsetMin CompletedAt ArchivedAt Title"),
+        Child<UserGoalPeriod>("PeriodId", "PeriodId GoalId PeriodStart PeriodEnd FinalProgress TargetAtTime Completed ClosedAt", (db, user) => db.UserGoalPeriods.Where(x => x.Goal.UserId == user)),
+        Owned<SrsDeckSettings>(null, "LanguageId MaxNewCards MaxReviews NewCardsIgnoreReviewLimit ExampleSentenceDisplay TodayStudyDay TodayExpiresAt TodayMaxNewCards TodayMaxReviews"),
+        Owned<SrsNamedDeck>("SrsNamedDeckId", "SrsNamedDeckId LanguageId Name NormalizedName"),
+        Owned<SrsSavedSearch>("SrsSavedSearchId", "SrsSavedSearchId LanguageId DeckId Name FiltersJson"),
+        Owned<SrsPhrase>("SrsPhraseId", "SrsPhraseId WordId Sentence TextId TextTitle CreatedAt"),
+        Owned<SrsCardReview>("SrsCardReviewId", "SrsCardReviewId WordId NamedDeckId PortableSourceId Interval Repetitions Stability Difficulty Lapses LastReviewedAt NextReviewAt CreatedAt IsLearning CurrentLearningStepIndex IsRemoved IsSuspended SuspendReason BuriedUntil HasEverGraduated Flag Tags SelectedExamplePhraseId ExampleSentenceDisabled MetadataRevision SchedulingRevision"),
+        Owned<SrsReviewLog>("SrsReviewLogId", "SrsReviewLogId SrsCardReviewId Grade ReviewedAt SchedulingRevision IsImported StudyDay OldInterval OldRepetitions OldNextReviewAt OldIsLearning OldCurrentLearningStepIndex OldLastReviewedAt OldHasEverGraduated OldStability OldDifficulty OldLapses Kind NewInterval DurationMs WordStatusBefore WordStatusAfter WordStatusIntentAt ClientEventId"),
+        Owned<SrsDeckStudyEntry>("SrsDeckStudyEntryId", "SrsDeckStudyEntryId LanguageId StudyDay IsNewCard SrsReviewLogId"),
+        Owned<UserSettings>(null, """
+            Theme TextSize TextFont ReadingUiMode ReaderContentWidth ReadingDensity LineSpacing ParagraphSpacing
+            ShowWordInfoPanel TooltipOnlyForSavedWords ReaderParagraphIndent ReaderTextAlignment LeftPanelWidth
+            AutoTranslateWords AutoTranslateOnOpen AutoTranslateWordStatus PauseOnWordClick HighlightKnownWords
+            ReaderCharacterShortcutsEnabled ReaderStatusMarkersEnabled SentenceMode SentenceAudioRepeats
+            SentenceTtsEnabled SentenceTtsRate DefaultLanguageId TranslationTargetLanguageCode WordTranslationProvider
+            WiktionaryRichDisplay AutoAdvanceToNextLesson ShowProgressStats AutoMoveFinishedLessons ShowDesktopLessonControls
+            CurrentAudiobookTrackId CurrentAudiobookPosition AutoAdvanceAudiobookTracks AiProvider OpenRouterReasoningEnabled
+            OpenRouterReasoningEffort OpenRouterStoryReasoningEnabled OpenRouterStoryReasoningEffort CustomTranslationPrompt
+            CustomExplanationPrompt CustomStoryPrompt CustomSummarizationPrompt SrsMaxNewCards SrsMaxReviews SrsReviewOrder
+            SrsNewCardOrder SrsNewCardsIgnoreReviewLimit SrsDailyStudyDate SrsDailyNewCardsStudied SrsDailyReviewsStudied
+            SrsLearningStepMinutes SrsRelearningStepMinutes SrsMaxIntervalDays SrsLapseMinimumIntervalDays SrsDesiredRetention
+            SrsDayStartHour SrsFsrsWeights SrsAutoCreateCards SrsStatusSyncMode SrsStatusLevel3Days SrsStatusLevel4Days
+            SrsAutoKnownDays SrsKnownCardAction SrsLeechThreshold SrsLeechAction SrsCurrentStreak SrsLongestStreak
+            SrsCardType SrsAutoCaptureExampleSentence SrsExampleSentenceDisplay
+            """)
+    ];
+
+    internal sealed class Table(Type type, string? id, string properties,
+        Func<AppDbContext, Guid, CancellationToken, Task<List<object>>> load)
+    {
+        internal Type Type { get; } = type;
+        internal string Name => Type.Name;
+        internal PropertyInfo? Id { get; } = id == null ? null : Field(type, id);
+        internal PropertyInfo? Owner { get; } = type.GetProperty("UserId");
+        internal Dictionary<string, PropertyInfo> Fields { get; } =
+            properties.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .ToDictionary(name => name, name => Field(type, name), StringComparer.Ordinal);
+        internal Task<List<object>> LoadAsync(AppDbContext db, Guid userId, CancellationToken ct) => load(db, userId, ct);
+
+        internal Dictionary<string, JsonElement> Encode(object row) => Fields.ToDictionary(
+            pair => pair.Key, pair => JsonSerializer.SerializeToElement(pair.Value.GetValue(row), pair.Value.PropertyType, Json));
+
+        internal object Decode(Dictionary<string, JsonElement> raw, Guid owner)
+        {
+            Check(raw.Count == Fields.Count, $"The {Name} record has unexpected fields.");
+            var row = Activator.CreateInstance(Type)!;
+            Owner?.SetValue(row, owner);
+            foreach (var (name, field) in Fields)
+            {
+                Check(raw.TryGetValue(name, out var value), $"The {Name} record is missing a required field.");
+                if (value.ValueKind == JsonValueKind.Null && field.PropertyType.IsValueType)
+                    Check(Nullable.GetUnderlyingType(field.PropertyType) != null, $"The {Name} record contains an unexpected null.");
+                field.SetValue(row, value.Deserialize(field.PropertyType, Json));
+            }
+            Check(Validator.TryValidateObject(row, new ValidationContext(row), null, validateAllProperties: true),
+                $"The backup contains an invalid {Name} record.");
+            return row;
+        }
+    }
+
+    internal sealed class Rows(PortableBackup manifest, Dictionary<Type, List<object>> data)
+    {
+        public PortableBackup Manifest { get; } = manifest;
+        public Dictionary<Type, List<object>> Data { get; } = data;
+        public IEnumerable<TEntity> Get<TEntity>() where TEntity : class => Data[typeof(TEntity)].Cast<TEntity>();
+        public Dictionary<string, int> Counts() => Tables.ToDictionary(table => table.Name, table => Data[table.Type].Count);
+    }
+
+    internal static async Task<Dictionary<Type, List<object>>> LoadAsync(AppDbContext db, Guid userId, CancellationToken ct)
+    {
+        var counts = 0;
+        var data = new Dictionary<Type, List<object>>();
+        foreach (var table in Tables)
+        {
+            var rows = await table.LoadAsync(db, userId, ct);
+            counts += rows.Count;
+            Check(counts <= RowLimit, "This account exceeds the backup data limit.");
+            data.Add(table.Type, rows);
+        }
+        return data;
+    }
+
+    internal static Rows Decode(PortableBackup backup, Guid userId)
+    {
+        Check(backup.Version == Version, "This backup format version is unsupported.");
+        Check(backup.Study != null && backup.Languages != null && backup.StudyRevisions != null,
+            "The backup manifest is incomplete.");
+        Check(backup.Study!.Count == Tables.Length && backup.Study.Values.All(list => list != null) &&
+            backup.Study.Values.Sum(list => (long)list.Count) <= RowLimit, "This backup exceeds the data limit or has unsupported tables.");
+        Check(backup.Languages!.Count <= 250 && backup.StudyRevisions!.Count <= RowLimit, "The backup metadata exceeds its limit.");
+        var rows = new Dictionary<Type, List<object>>();
+        foreach (var table in Tables)
+        {
+            Check(backup.Study.TryGetValue(table.Name, out var raw), "The backup is missing a required table.");
+            Check(raw!.All(row => row != null), "The backup contains a null record.");
+            rows.Add(table.Type, raw!.Select(row => table.Decode(row, userId)).ToList());
+        }
+        Check(rows[typeof(UserSettings)].Count <= 1, "The backup contains multiple preference records.");
+        return new Rows(backup, rows);
+    }
+
+    internal static Dictionary<Type, HashSet<long>> Inventory(Rows rows) => Tables.Where(t => t.Id != null)
+        .ToDictionary(table => table.Type, table =>
+        {
+            var ids = rows.Data[table.Type].Select(row => Convert.ToInt64(table.Id!.GetValue(row))).ToHashSet();
+            Check(ids.Count == rows.Data[table.Type].Count && ids.All(id => id > 0),
+                $"The backup contains invalid or duplicate {table.Name} IDs.");
+            return ids;
+        });
+
+    internal static IEnumerable<(PropertyInfo Field, Type Target)> Relations(IModel model, Table table)
+    {
+        foreach (var relation in model.FindEntityType(table.Type)!.GetForeignKeys())
+        {
+            if (relation.Properties.Count == 1 && table.Fields.TryGetValue(relation.Properties[0].Name, out var field))
+                yield return (field, relation.PrincipalEntityType.ClrType);
+        }
+        if (table.Type == typeof(UserSettings))
+        {
+            yield return (table.Fields[nameof(UserSettings.DefaultLanguageId)], typeof(Language));
+            yield return (table.Fields[nameof(UserSettings.CurrentAudiobookTrackId)], typeof(AudiobookTrack));
+        }
+        if (table.Type == typeof(LessonStudyEvent))
+            yield return (table.Fields[nameof(LessonStudyEvent.LanguageId)], typeof(Language));
+        if (table.Type == typeof(SrsSavedSearch))
+            yield return (table.Fields[nameof(SrsSavedSearch.DeckId)], typeof(SrsNamedDeck));
+    }
+
+    internal static HashSet<int> ReferencedLanguages(AppDbContext db, Rows rows)
+    {
+        var result = new HashSet<int>();
+        foreach (var table in Tables)
+        {
+            foreach (var (field, _) in Relations(db.Model, table).Where(relation => relation.Target == typeof(Language)))
+                foreach (var row in rows.Data[table.Type])
+                    if (field.GetValue(row) is int id && id != 0) result.Add(id);
+        }
+        foreach (var progress in rows.Get<UserSentenceProgress>())
+            foreach (var coverage in Coverage(progress).Values)
+                if (coverage.Source is { LanguageId: not 0 } source) result.Add(source.LanguageId);
+        return result;
+    }
+
+    internal static Dictionary<string, SentenceSourceCoverage> Coverage(UserSentenceProgress progress)
+    {
+        if (string.IsNullOrWhiteSpace(progress.SourceCoverageJson)) return [];
+        using var document = JsonDocument.Parse(progress.SourceCoverageJson);
+        Check(document.RootElement.ValueKind == JsonValueKind.Object, "The backup contains unsupported sentence coverage.");
+        var coverage = SentenceSourceCoverage.ReadVersions(progress.SourceCoverageJson);
+        Check(coverage.Count > 0 || !document.RootElement.EnumerateObject().Any(), "The backup contains unsupported sentence coverage.");
+        // These offsets are used to index reader text and must be valid half-open ranges.
+        foreach (var item in coverage.Values)
+        {
+            Check(item.Ranges != null && item.LegacyIndices != null && item.CreditedWordCount >= 0 &&
+                item.Ranges.All(range => range != null && range.Start >= 0 && range.End > range.Start),
+                "The backup contains invalid sentence coverage.");
+        }
+        return coverage;
+    }
+
+    internal static void ValidateReferences(AppDbContext db, Rows rows)
+    {
+        var ids = Inventory(rows);
+        foreach (var table in Tables)
+        {
+            var relations = Relations(db.Model, table).ToArray();
+            foreach (var row in rows.Data[table.Type])
+            {
+                foreach (var (field, target) in relations)
+                {
+                    if (field.GetValue(row) is not int id || (table.Type == typeof(UserSettings) && id == 0)) continue;
+                    Check(target == typeof(Language) ? rows.Manifest.Languages.ContainsKey(id) :
+                        ids.TryGetValue(target, out var validIds) && validIds.Contains(id),
+                        $"A {table.Name} record references missing {target.Name} data.");
+                }
+            }
+        }
+
+        Check(ReferencedLanguages(db, rows).SetEquals(rows.Manifest.Languages.Keys),
+            "The backup language inventory does not match its study data.");
+        Check(ids[typeof(Text)].SetEquals(rows.Manifest.StudyRevisions.Keys.Select(id => (long)id)) &&
+            rows.Manifest.StudyRevisions.Values.All(revision => revision is { Length: 64 } && revision.All(Uri.IsHexDigit)),
+            "The backup text revision inventory is invalid.");
+
+        var booksByText = rows.Get<Text>().ToDictionary(text => text.TextId, text => text.BookId);
+        foreach (var book in rows.Get<Book>())
+            Check(book.LastReadTextId == null || booksByText[book.LastReadTextId.Value] == book.BookId,
+                "A book's saved reading position refers to a different book.");
+        var booksByTrack = rows.Get<AudiobookTrack>().ToDictionary(track => track.Id, track => track.BookId);
+        foreach (var progress in rows.Get<UserBookProgress>())
+            Check(progress.CurrentAudiobookTrackId == null || booksByTrack[progress.CurrentAudiobookTrackId.Value] == progress.BookId,
+                "An audiobook's saved position refers to a different book.");
+        var wordsByPhrase = rows.Get<SrsPhrase>().ToDictionary(phrase => phrase.SrsPhraseId, phrase => phrase.WordId);
+        foreach (var card in rows.Get<SrsCardReview>())
+            Check(card.SelectedExamplePhraseId == null || wordsByPhrase[card.SelectedExamplePhraseId.Value] == card.WordId,
+                "A card's selected sentence refers to a different word.");
+
+        var folderParents = rows.Get<Folder>().ToDictionary(folder => folder.FolderId, folder => folder.ParentFolderId);
+        var visited = new HashSet<int>();
+        foreach (var folder in folderParents.Keys)
+        {
+            var chain = new HashSet<int>();
+            for (int? cursor = folder; cursor.HasValue && !visited.Contains(cursor.Value); cursor = folderParents[cursor.Value])
+                Check(chain.Add(cursor.Value), "The backup contains a circular folder hierarchy.");
+            visited.UnionWith(chain);
+        }
+    }
+
+    internal static void Check(bool allowed, string message)
+    {
+        if (!allowed) throw new InvalidDataException(message);
+    }
+
+    private static PropertyInfo Field(Type entity, string name) =>
+        entity.GetProperty(name) ?? throw new InvalidOperationException($"Backup field {entity.Name}.{name} has no model property.");
+
+    private static Table Owned<TEntity>(string? id, string properties) where TEntity : class =>
+        Child<TEntity>(id, properties, (db, user) => db.Set<TEntity>().Where(x => EF.Property<Guid>(x, "UserId") == user));
+
+    private static Table Child<TEntity>(string? id, string properties,
+        Func<AppDbContext, Guid, IQueryable<TEntity>> query) where TEntity : class
+    {
+        var type = typeof(TEntity);
+        var row = Expression.Parameter(type);
+        var fields = properties.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(name => Field(type, name));
+        var body = Expression.MemberInit(Expression.New(type),
+            fields.Select(field => Expression.Bind(field, Expression.Property(row, field))));
+        var projection = Expression.Lambda<Func<TEntity, TEntity>>(body, row);
+        return new(type, id, properties, async (db, user, ct) =>
+            (await query(db, user).AsNoTracking().Select(projection).Take(RowLimit + 1).ToListAsync(ct)).Cast<object>().ToList());
+    }
+}

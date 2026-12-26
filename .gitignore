@@ -177,6 +177,7 @@ server/LinguaReadApi/node_modules/
 # "Ignore entire wwwroot as nothing else needs tracking and it contains user uploads"
 # This is a strong reason to keep it if it's true for this project.
 server/LinguaReadApi/wwwroot/
+server/LinguaReadApi/.personal-backup/
 
 # ===================================================================
 # Scripts and Data Files

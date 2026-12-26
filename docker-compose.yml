@@ -117,6 +117,7 @@ services:
       - api_epub_assets:/app/wwwroot/epub_assets
       - api_hardcover_covers:/app/wwwroot/hardcover-covers
       - api_dp_keys:/app/keys
+      - api_personal_backup:/app/.personal-backup
     expose:
       - "5000"
     healthcheck:
@@ -214,4 +215,5 @@ volumes:
   api_epub_assets:
   api_hardcover_covers:
   api_dp_keys:
+  api_personal_backup:
   backup_data:

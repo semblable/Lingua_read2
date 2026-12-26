@@ -602,10 +602,23 @@ public class MultiUserReviewRegressionTests
             await db.SaveChangesAsync();
         }
 
+        var installationId = Guid.NewGuid();
         var runtime = new AccountRuntime();
         runtime.Configure(AccountMode.SharedLocal, new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Auth:PublicOrigin"] = "http://localhost:5000" })
-            .Build(), Guid.NewGuid(), new byte[32]);
+            .Build(), installationId, new byte[32]);
+
+        await using (var db = target.Context())
+        {
+            db.AccountInstallations.Add(new AccountInstallation
+            {
+                Id = installationId,
+                Generation = Guid.NewGuid(),
+                Mode = AccountMode.SharedLocal,
+                Ready = true
+            });
+            await db.SaveChangesAsync();
+        }
 
         var sp = new ServiceCollection()
             .AddDbContext<AppDbContext>(o => o.UseNpgsql(target.ConnectionString, pg => pg.EnableRetryOnFailure()))
@@ -636,6 +649,13 @@ public class MultiUserReviewRegressionTests
         int targetTextId;
         await using (var db2 = target2.Context())
         {
+            db2.AccountInstallations.Add(new AccountInstallation
+            {
+                Id = installationId,
+                Generation = Guid.NewGuid(),
+                Mode = AccountMode.SharedLocal,
+                Ready = true
+            });
             db2.Users.Add(new User { Id = targetUser, UserName = "midfail", NormalizedUserName = "MIDFAIL" });
             db2.AccountAccess.Add(new AccountAccess { UserId = targetUser, Mode = AccountMode.SharedLocal, Role = AccountAccess.Profile, Enabled = true, DisplayName = "Mid", NormalizedProfileName = "MID" });
             var lang = new Language { Name = "English", Code = "en" };

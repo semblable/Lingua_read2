@@ -223,7 +223,8 @@ internal static class StagedDatabaseRestore
     internal static async Task EnsureNoOtherConnectionsAsync(NpgsqlConnectionStringBuilder liveSettings, CancellationToken ct,
         string operation = "host restore")
     {
-        await using var check = new NpgsqlConnection(liveSettings.ConnectionString);
+        var unpooled = new NpgsqlConnectionStringBuilder(liveSettings.ConnectionString) { Pooling = false };
+        await using var check = new NpgsqlConnection(unpooled.ConnectionString);
         await check.OpenAsync(ct);
         var lockClassId = (long)((ulong)InstallationStartup.AdvisoryLockKey >> 32);
         var lockObjId = (long)((ulong)InstallationStartup.AdvisoryLockKey & 0xFFFFFFFFUL);

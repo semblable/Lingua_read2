@@ -280,11 +280,12 @@ namespace LinguaReadApi.Services.News
             catch (NewsFetchException ex)
             {
                 if (!await CanContinueImportAsync(feed, scheduled, cancellationToken)) return Unavailable();
-                feed.LastError = Truncate(ex.Message, NewsFeed.MaxErrorLength);
+                var publicMessage = PublicFetchMessage(ex);
+                feed.LastError = Truncate(publicMessage, NewsFeed.MaxErrorLength);
                 feed.ConsecutiveFailures++;
                 await _context.SaveChangesAsync(cancellationToken);
                 _logger.LogInformation("News feed {FeedId} check failed: {Reason}", feed.NewsFeedId, ex.Message);
-                return new NewsImportResult(false, 0, 0, ex.Message);
+                return new NewsImportResult(false, 0, 0, publicMessage);
             }
 
             var entries = Keyed(parsed).ToList();
@@ -397,7 +398,7 @@ namespace LinguaReadApi.Services.News
             catch (NewsFetchException ex)
             {
                 // The user sees this at once; the feed's own check status is left to the checks.
-                return new NewsImportResult(false, 0, 0, ex.Message);
+                return new NewsImportResult(false, 0, 0, PublicFetchMessage(ex));
             }
 
             var now = UtcNow;
@@ -783,6 +784,11 @@ namespace LinguaReadApi.Services.News
             return null;
         }
 
+        private string PublicFetchMessage(NewsFetchException ex) =>
+            _accountRuntime?.IsNewMode == true && ex.InnerException is System.Net.Http.HttpRequestException or NotPublicAddressException
+                ? "Could not reach that address."
+                : ex.Message;
+
         private void TryDeleteFile(string path)
         {
             try
@@ -821,7 +827,7 @@ namespace LinguaReadApi.Services.News
             {
                 batch.FailuresInARow[link.Host] = batch.FailuresInARow.GetValueOrDefault(link.Host) + 1;
                 batch.Unreachable++;
-                batch.UnreachableReason ??= ex.Message;
+                batch.UnreachableReason ??= PublicFetchMessage(ex);
                 _logger.LogInformation("News article {Url} left for later: {Reason}", link, ex.Message);
                 return new PageRead(null, Retry: true);
             }

@@ -151,10 +151,14 @@ public sealed class HardcoverService : IHardcoverService
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Hardcover status check failed for user {UserId}", userId);
-            return new HardcoverConnectionResult(true, false, settings.HardcoverSyncEnabled, null, null,
-                _accountRuntime?.IsNewMode == true ? "Could not reach Hardcover." : ex.Message);
+            return new HardcoverConnectionResult(true, false, settings.HardcoverSyncEnabled, null, null, PublicErrorMessage(ex));
         }
     }
+
+    private string PublicErrorMessage(Exception ex) =>
+        _accountRuntime?.IsNewMode == true && ex is not HardcoverApiException
+            ? "Could not reach Hardcover."
+            : ex.Message;
 
     public async Task<HardcoverMatchResult> MatchBookAsync(
         Guid userId,
@@ -444,7 +448,7 @@ public sealed class HardcoverService : IHardcoverService
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Hardcover match failed for book {BookId}", book.BookId);
-                preFailures[book.BookId] = new HardcoverProgressSyncResult(book.BookId, false, false, 0, null, null, ex.Message);
+                preFailures[book.BookId] = new HardcoverProgressSyncResult(book.BookId, false, false, 0, null, null, PublicErrorMessage(ex));
             }
         }
 
@@ -471,7 +475,7 @@ public sealed class HardcoverService : IHardcoverService
             {
                 _logger.LogWarning(ex, "Hardcover library fetch failed during SyncAll for user {UserId}", userId);
                 await _context.SaveChangesAsync(CancellationToken.None);
-                return BuildAbortedSyncAllResult(books, preFailures, ex.Message);
+                return BuildAbortedSyncAllResult(books, preFailures, PublicErrorMessage(ex));
             }
         }
         else
@@ -525,7 +529,7 @@ public sealed class HardcoverService : IHardcoverService
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Hardcover sync failed for book {BookId}", book.BookId);
-                results.Add(new HardcoverProgressSyncResult(book.BookId, false, false, 0, null, null, ex.Message));
+                results.Add(new HardcoverProgressSyncResult(book.BookId, false, false, 0, null, null, PublicErrorMessage(ex)));
             }
         }
 

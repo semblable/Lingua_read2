@@ -52,7 +52,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     await resetOfflineDb();
   });
 
-  test('lockAccountOffline broadcasts vault-locked, dispatches before-vault-lock while key is still open, and avoids session-ended in connected mode', async () => {
+  test('lockAccountOfflineWithFlush awaits registered async flush while key is open, broadcasts vault-locked, and avoids session-ended in connected mode', async () => {
     const session = await import('../utils/accountSession');
     const offline = await import('../utils/offline/accountOffline');
     const events = await import('../utils/offline/events');
@@ -61,16 +61,18 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     await offline.openVerifiedOfflineVault('correct-horse-passphrase', true);
     expect(offline.captureAccountOffline()).toBeDefined();
 
-    let scopeOpenDuringBeforeLock = false;
+    let flushCompletedWithOpenScope = false;
     let sessionEndedFired = false;
-    const onBeforeLock = () => { scopeOpenDuringBeforeLock = !!offline.captureAccountOffline(); };
-    window.addEventListener('linguaread:before-vault-lock', onBeforeLock);
+    const stopFlush = offline.registerOfflineVaultFlush(async () => {
+      await Promise.resolve();
+      flushCompletedWithOpenScope = !!offline.captureAccountOffline();
+    });
     const stopEnded = events.subscribeOfflineEvent('session-ended', () => { sessionEndedFired = true; });
 
     const beforeMarker = localStorage.getItem(session.vaultLockedEvent);
-    offline.lockAccountOffline();
+    await offline.lockAccountOfflineWithFlush();
 
-    expect(scopeOpenDuringBeforeLock).toBe(true);
+    expect(flushCompletedWithOpenScope).toBe(true);
     expect(offline.captureAccountOffline()).toBeUndefined();
     expect(sessionEndedFired).toBe(false);
     expect(localStorage.getItem(session.vaultLockedEvent)).not.toBe(beforeMarker);
@@ -81,7 +83,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     window.dispatchEvent(new StorageEvent('storage', { key: session.vaultLockedEvent, newValue: 'sibling-lock' }));
     expect(offline.captureAccountOffline()).toBeUndefined();
 
-    window.removeEventListener('linguaread:before-vault-lock', onBeforeLock);
+    stopFlush();
     stopEnded();
   });
 
@@ -154,11 +156,19 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     expect(await queue.pending()).toBe(0);
     expect(await queue.readAccountLessonPosition('user-sync', 42)).toBeUndefined();
 
+    // Queue IDs remain strictly monotonic across empty-queue boundaries (no ID collision).
+    const nextOp = await queue.enqueue({
+      type: 'lastRead',
+      payload: { bookId: 1, textId: 2, clientUpdatedAt: '2026-12-26T10:05:00.000Z' },
+    });
+    expect(nextOp.id).toBeGreaterThan(1);
+    await queue.removePending(op => op.id === nextOp.id);
+
     offline.lockAccountOffline(false);
     expect(await offline.hasLockedAccountOfflinePending()).toBe(false);
   });
 
-  test('resetAccountOfflineVault wipes only the active account namespace and preserves peer profile data', async () => {
+  test('resetAccountOfflineVault wipes only the active account namespace, broadcasts lock from a locked tab, and preserves peer profile data', async () => {
     const session = await import('../utils/accountSession');
     const offline = await import('../utils/offline/accountOffline');
 
@@ -170,7 +180,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     expect(await offline.accountOfflineIsEnrolled()).toBe(true);
     offline.lockAccountOffline(false);
 
-    // Switch to a fresh module instance for User B and enroll + write data.
+    // Switch to a fresh module instance for User B, enroll, lock, and reset from the locked tab.
     vi.resetModules();
     const sessionB = await import('../utils/accountSession');
     const offlineB = await import('../utils/offline/accountOffline');
@@ -178,9 +188,11 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     await offlineB.openVerifiedOfflineVault('user-b-passphrase-2', true);
     const scopeB = offlineB.captureAccountOffline()!;
     await offlineB.writeVaultJson(scopeB, 'pending-study', 'queue', { next: 7, ops: [] });
+    offlineB.lockAccountOffline(false);
 
-    // Reset User B's vault only.
+    const beforeResetMarker = localStorage.getItem(sessionB.vaultLockedEvent);
     await offlineB.resetAccountOfflineVault();
+    expect(localStorage.getItem(sessionB.vaultLockedEvent)).not.toBe(beforeResetMarker);
     expect(await offlineB.accountOfflineIsEnrolled()).toBe(false);
 
     // User A's enrollment and encrypted record remain intact.

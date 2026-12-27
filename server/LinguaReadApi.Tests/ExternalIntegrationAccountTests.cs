@@ -241,7 +241,7 @@ public class ExternalIntegrationAccountTests
         var status = await hardcover.GetStatusAsync(OtherUserId);
         Assert.False(status.Connected);
         Assert.DoesNotContain("secret-internal-host", status.Message);
-        Assert.Equal("Could not reach Hardcover.", status.Message);
+        Assert.Equal("Could not reach Hardcover API.", status.Message);
 
         var chatClient = new LinguaReadApi.Services.Ai.OpenAiCompatibleChatClient(failingFactory,
             NullLogger<LinguaReadApi.Services.Ai.OpenAiCompatibleChatClient>.Instance);

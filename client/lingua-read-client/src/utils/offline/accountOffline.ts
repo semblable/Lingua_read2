@@ -34,6 +34,28 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let change = 0;
 let detach: (() => void) | undefined;
+const flushListeners = new Set<() => void | Promise<unknown>>();
+
+export function registerOfflineVaultFlush(listener: () => void | Promise<unknown>): () => void {
+  flushListeners.add(listener);
+  return () => { flushListeners.delete(listener); };
+}
+
+export async function lockAccountOfflineWithFlush(broadcast = true) {
+  if (current && flushListeners.size > 0) {
+    const tasks = Array.from(flushListeners).map(listener => {
+      try { return Promise.resolve(listener()).catch(() => undefined); }
+      catch { return Promise.resolve(); }
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(tasks),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, 250); }),
+    ]);
+    clearTimeout(timer);
+  }
+  lockAccountOffline(broadcast);
+}
 
 function identityFor(status: AccountStatus | undefined): AccountIdentity | undefined {
   if (!status?.isAuthenticated || !status.userId || !status.installationId || !status.sessionContext ||
@@ -123,10 +145,6 @@ export function subscribeOfflineVault(listener: () => void) {
 
 export function lockAccountOffline(broadcast = true) {
   const previous = current;
-  if (previous) {
-    // Allow mounted media hooks to flush progress synchronously before the key clears.
-    try { window.dispatchEvent(new Event('linguaread:before-vault-lock')); } catch { /* ignore */ }
-  }
   current = undefined;
   detach?.();
   detach = undefined;
@@ -172,14 +190,14 @@ function installScope(identity: Identity, key: CryptoKey, lease: Lease) {
       idleTimer = setTimeout(onIdleTimeout, disconnectedIdleLimit);
       return;
     }
-    lockAccountOffline(true);
+    void lockAccountOfflineWithFlush(true);
   };
   const onActivity = () => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(onIdleTimeout, disconnectedIdleLimit);
   };
   const onVisibility = () => {
-    if (document.hidden && identity.mode === 'shared-local') lockAccountOffline(true);
+    if (document.hidden && identity.mode === 'shared-local') void lockAccountOfflineWithFlush(true);
   };
   if (isOfflineAccountSession()) {
     window.addEventListener('pointerdown', onActivity);
@@ -246,7 +264,7 @@ export async function hasLockedAccountOfflinePending(): Promise<boolean> {
   const identity = identityFor(accountSession());
   if (!identity || !offlineVaultSupported() || isOfflineAccountSession()) return false;
   const key = await transact<IDBValidKey | undefined>('readonly',
-    store => store.getKey(idFor(namespaceFor(identity), 'pending-study', 'queue')));
+    store => store.getKey(idFor(namespaceFor(identity), 'pending-study', 'pending')));
   return key !== undefined;
 }
 
@@ -255,7 +273,17 @@ export async function resetAccountOfflineVault(): Promise<void> {
   if (!identity || !isAccountSessionOpen() || isOfflineAccountSession() || !offlineVaultSupported())
     throw new Error('Sign in before resetting offline study on this device.');
   const namespace = namespaceFor(identity);
+  // Notify any unlocked sibling tabs and clear any stored lease for this account
+  // BEFORE deleting IndexedDB records so peer tabs stop writing immediately.
   lockAccountOffline(true);
+  announceVaultLocked();
+  try {
+    const raw = JSON.parse(localStorage.getItem(offlineLeaseKey) ?? 'null') as { lease?: Identity } | null;
+    if (raw?.lease && typeof raw.lease.owner === 'string' && typeof raw.lease.installation === 'string' &&
+        isAccountMode(raw.lease.mode) && namespaceFor(raw.lease) === namespace) {
+      localStorage.removeItem(offlineLeaseKey);
+    }
+  } catch { /* ignore */ }
   await navigator.locks.request(idFor(namespace, 'lock', 'enrollment'), async () => {
     const keys = await transact<IDBValidKey[]>('readonly', store => store.getAllKeys());
     const ownedKeys = keys.filter(key => {
@@ -271,10 +299,6 @@ export async function resetAccountOfflineVault(): Promise<void> {
         return requests[requests.length - 1];
       });
     }
-    try {
-      const record = readLease();
-      if (record && namespaceFor(record.lease) === namespace) localStorage.removeItem(offlineLeaseKey);
-    } catch { /* ignore */ }
   });
   announceKeyChange();
 }

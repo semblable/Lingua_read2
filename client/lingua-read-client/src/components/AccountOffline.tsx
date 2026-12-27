@@ -8,7 +8,7 @@ import { SessionPortalContext } from '../contexts/SessionPortalContext';
 import { useOfflineVaultRevision } from '../hooks/useOfflineVaultRevision';
 import { pending } from '../utils/offline/syncQueue';
 import {
-  accountOfflineIsEnrolled, captureAccountOffline, lockAccountOffline, noteVerifiedOfflineAccount,
+  accountOfflineIsEnrolled, captureAccountOffline, lockAccountOfflineWithFlush, noteVerifiedOfflineAccount,
   offlineVaultSupported, openVerifiedOfflineVault, resetAccountOfflineVault, subscribeOfflineVault,
 } from '../utils/offline/accountOffline';
 import { unlockDisconnectedAccount } from '../utils/store';
@@ -80,7 +80,7 @@ export function AccountOfflineSettings() {
     {!offlineVaultSupported() || failed ? <p>This browser cannot open secure offline storage.</p> : opened ? <>
       <p>Offline study is unlocked. Open a text or start a review while connected to save it for offline use. Audio lessons can be downloaded from the reader.</p>
       {queued > 0 && <p>{queued} {queued === 1 ? 'change' : 'changes'} waiting to sync.</p>}
-      <Button variant="outline-secondary" onClick={() => lockAccountOffline()}>Lock offline study</Button>
+      <Button variant="outline-secondary" onClick={() => void lockAccountOfflineWithFlush()}>Lock offline study</Button>
       <Link to="/downloads" className="ms-3">Open downloads</Link>
     </> : enrolled !== undefined && <>
       <p>{enrolled ? 'Enter your offline passphrase to access saved study and sync queued changes.' :
@@ -154,7 +154,7 @@ export function AccountOfflineSession({ children }: { children: React.ReactNode 
           <Link to="/downloads">Downloads</Link>
           <Link to="/srs">Reviews</Link>
           <Button size="sm" variant="outline-primary" onClick={() => location.reload()}>Reconnect and sync</Button>
-          <Button size="sm" variant="outline-secondary" onClick={() => lockAccountOffline()}>Lock</Button>
+          <Button size="sm" variant="outline-secondary" onClick={() => void lockAccountOfflineWithFlush()}>Lock</Button>
         </nav>
         {children}
       </div>

@@ -3,6 +3,7 @@ import { accountAbortSignal, isMultiUser, privateStorage } from '../utils/accoun
 import { isInteractiveKeyboardTarget } from '../utils/keyboard';
 import { normalizeAuthUserId, useAuthStore } from '../utils/store';
 import type { DownloadedLesson } from '../utils/offline/audioLessons';
+import { registerOfflineVaultFlush } from '../utils/offline/accountOffline';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   accountAudioSrc,
@@ -869,7 +870,11 @@ export const useAudiobookPlayer = ({
     };
     window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
-    window.addEventListener('linguaread:before-vault-lock', handleUnload);
+    const stopVaultFlush = registerOfflineVaultFlush(() => {
+      flushListeningActivityRef.current?.(true);
+      listeningTrackerRef.current.clearCheckpoint();
+      return saveProgressRef.current?.(true);
+    });
     const handleHidden = () => {
       if (document.hidden && downloadedLesson) saveProgressRef.current?.(true);
     };
@@ -878,7 +883,7 @@ export const useAudiobookPlayer = ({
       lifecycleSaveRef.current = false;
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
-      window.removeEventListener('linguaread:before-vault-lock', handleUnload);
+      stopVaultFlush();
       document.removeEventListener('visibilitychange', handleHidden);
     };
   }, [downloadedLesson, flushListeningActivityRef, listeningTrackerRef, saveProgressRef]);

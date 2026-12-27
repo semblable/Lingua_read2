@@ -10,7 +10,7 @@ import type { SentenceReadSegment } from '../sentenceProgress';
 import { getConflictingWord, notifyWordReplay, offlineSessionRevision, type ConflictingWord } from './events';
 import { acknowledgeDownloadPosition } from './downloadProgress';
 import { acknowledgeSyncedAudioPosition } from '../legacyAudioPositions';
-import { captureAccountOffline, noteVerifiedOfflineAccount, readVaultJson, withVaultLock, writeVaultJson, writeVaultRecords } from './accountOffline';
+import { captureAccountOffline, noteVerifiedOfflineAccount, readVaultJson, withVaultLock, writeVaultRecords } from './accountOffline';
 
 const DB_NAME = 'lingua-read-offline';
 const DB_VERSION = 1;
@@ -38,16 +38,19 @@ export async function clearAccountLessonPosition(owner: string, textId: number) 
   });
 }
 
+const encoder = new TextEncoder();
+const pendingMarker = new Uint8Array([1]);
+
 const changeAccountQueue = <T>(scope: VaultScope, changeQueue: (queue: AccountQueue) => T) =>
   withVaultLock(scope, accountQueueGroup, async () => {
     const queue = await readAccountQueue(scope);
     const result = changeQueue(queue);
-    const hasPositions = !!queue.lessonPositions && Object.keys(queue.lessonPositions).length > 0;
-    if (queue.ops.length === 0 && !hasPositions) {
-      await writeVaultRecords(scope, accountQueueGroup, [['queue', undefined]]);
-    } else {
-      await writeVaultJson(scope, accountQueueGroup, 'queue', queue);
-    }
+    // Keep 'queue' so `queue.next` remains strictly monotonic across empty periods,
+    // and track non-empty pending work with a separate lightweight 'pending' key.
+    await writeVaultRecords(scope, accountQueueGroup, [
+      ['queue', encoder.encode(JSON.stringify(queue))],
+      ['pending', queue.ops.length > 0 ? pendingMarker : undefined],
+    ]);
     return result;
   });
 
@@ -411,11 +414,12 @@ export async function removePending(match: (op: StoredPendingOp) => boolean): Pr
   return matches.length;
 }
 
-async function deleteOp(id: number, scope?: VaultScope): Promise<void> {
+async function deleteOp(id: number, scope?: VaultScope, enqueuedAt?: number): Promise<void> {
   if (scope) return changeAccountQueue(scope, queue => {
-    const removed = queue.ops.find(op => op.id === id);
-    queue.ops = queue.ops.filter(op => op.id !== id);
-    if (removed?.type === 'audioLessonProgress' && queue.lessonPositions) {
+    const removed = queue.ops.find(op => op.id === id && (enqueuedAt === undefined || op.enqueuedAt === enqueuedAt));
+    if (!removed) return;
+    queue.ops = queue.ops.filter(op => !(op.id === id && (enqueuedAt === undefined || op.enqueuedAt === enqueuedAt)));
+    if (removed.type === 'audioLessonProgress' && queue.lessonPositions) {
       const key = String(removed.payload.textId);
       const stillQueued = queue.ops.some(op => op.type === 'audioLessonProgress' && String(op.payload.textId) === key);
       if (!stillQueued) delete queue.lessonPositions[key];
@@ -534,7 +538,7 @@ async function drainOnce(handlers: SyncHandlers, scope?: VaultScope): Promise<Sy
         await handlers.bookmarkSet(op);
       }
       if (!current()) break;
-      await deleteOp(op.id, scope);
+      await deleteOp(op.id, scope, op.enqueuedAt);
       if (!current()) break;
       if (!scope && op.type === 'audiobookProgress') {
         acknowledgeSyncedAudioPosition('book', op.origin?.owner, op.payload.bookId, op.payload.position, op.payload.trackId);
@@ -585,7 +589,7 @@ async function drainOnce(handlers: SyncHandlers, scope?: VaultScope): Promise<Sy
       if (kind === 'terminal') {
         // Permanent server-side rejection. Drop the op so the queue can
         // eventually drain instead of looping on the same bad payload.
-        try { await deleteOp(op.id, scope); } catch { /* swallow */ }
+        try { await deleteOp(op.id, scope, op.enqueuedAt); } catch { /* swallow */ }
         const code = typeof err === 'object' && err !== null && 'body' in err &&
           typeof err.body === 'object' && err.body !== null && 'code' in err.body
           ? err.body.code

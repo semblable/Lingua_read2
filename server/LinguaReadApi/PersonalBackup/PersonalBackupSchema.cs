@@ -112,10 +112,12 @@ internal static class PersonalBackupSchema
                 if (value.ValueKind == JsonValueKind.Null && field.PropertyType.IsValueType)
                     Check(Nullable.GetUnderlyingType(field.PropertyType) != null, $"The {Name} record contains an unexpected null.");
                 var parsed = value.Deserialize(field.PropertyType, Json);
-                if (parsed is DateTime dt && dt != DateTime.MinValue && dt != DateTime.MaxValue)
+                if (parsed is DateTime dt)
                 {
-                    Check(dt.Kind != DateTimeKind.Unspecified, $"The {Name} record contains a timestamp without UTC offset.");
-                    parsed = dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt;
+                    if (dt.Kind == DateTimeKind.Local)
+                        parsed = dt.ToUniversalTime();
+                    else if (dt.Kind == DateTimeKind.Unspecified)
+                        Check(dt == DateTime.MinValue || dt == DateTime.MaxValue, $"The {Name} record contains a timestamp without UTC offset.");
                 }
                 field.SetValue(row, parsed);
             }

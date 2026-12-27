@@ -34,6 +34,10 @@ def run(*args, data=None, failure=None, env=None, timeout=900):
         if result.returncode == 0 or failure not in (result.stdout + result.stderr).decode(errors="replace"):
             raise AssertionError("Expected refusal: " + failure)
     elif result.returncode:
+        if args[-1] == "browser":
+            # Report only test source locations and status codes, never URLs or proof links.
+            locations = re.findall(rb"online\.spec\.ts:\d+:\d+|HTTP \d{3}|(?:Expected|Received): \d{3}", result.stdout)
+            raise RuntimeError("Online check failed at " + ", ".join(item.decode() for item in locations))
         # Never include arguments, full configuration, host stdout or archive bytes.
         raise RuntimeError(result.stderr.decode(errors="replace")[-2000:])
     return result.stdout
@@ -53,19 +57,23 @@ class Stack:
 
     def configure(self, candidate=False, mode="legacy-owner", rotate=False, initialize=False):
         self.shared = mode == "shared-local"
+        self.online = mode == "online"
         tag = PROJECT if candidate else PROJECT + "-prior"
         environment = {"Auth__DeploymentIntent": "initialize" if initialize else "start", "Auth__AccountMode": mode}
         if rotate:
             environment["Jwt__Key"] = secrets.token_hex(32)
         self.override.write_text(json.dumps({"services": {
             "api": {"image": tag + "-api", "environment": environment},
-            "web": {"image": tag + "-web"}
+            "web": {"image": tag + "-web"},
+            **({"browser": {"image": PROJECT + "-browser"}} if self.online else {})
         }}), encoding="utf-8")
 
     def compose(self, *args, **kwargs):
         files = ["-f", "verification/compose.yml"]
         if self.shared:
             files.extend(["-f", "verification/compose.profiles.yml"])
+        if self.online:
+            files.extend(["-f", "verification/compose.online.yml"])
         return run("docker", "compose", "--env-file", self.empty_env, "-p", self.name,
                    *files, "-f", self.override, *args, env={**os.environ, "VERIFY_PORT": self.port}, **kwargs)
 
@@ -253,6 +261,8 @@ def rehearse(scenario):
         raise RuntimeError("Assertions must be enabled.")
     with tempfile.TemporaryDirectory(prefix="linguaread-cutover-") as directory, ExitStack() as cleanup:
         root = Path(directory)
+        cleanup.callback(subprocess.run, ["docker", "image", "rm", PROJECT + "-browser"],
+                         capture_output=True, check=False, timeout=60)
         for tag in (PROJECT, PROJECT + "-prior"):
             for service in ("api", "web"):
                 cleanup.callback(subprocess.run, ["docker", "image", "rm", tag + "-" + service],

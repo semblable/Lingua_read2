@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
 import { assertHostOperationsDenied, studyWorkflow } from './study';
 
 const password = 'synthetic-only-credential';
@@ -83,6 +84,24 @@ test('trusted HTTPS, STARTTLS enrollment, two private libraries, reset, suspensi
   await submit(page, 'Set up the operator account');
   await verify(page, operator);
   const op = await login(page, operator);
+  if (process.env.VERIFY_CONVERTED_AUDIO) {
+    const get = async (path: string) => {
+      const response = await page.request.get(path, { headers: op });
+      expect(response.status()).toBe(200);
+      return response;
+    };
+    expect((await (await get('/api/usersettings')).json()).hasGoogleTranslateApiKey).toBe(true);
+    expect(await (await get('/api/words/export')).text()).toContain('gato');
+    expect((await (await get('/api/srs/stats')).json()).totalCards).toBeGreaterThan(0);
+    const texts = await (await get('/api/texts')).json();
+    const audio = texts.find((text: { isAudioLesson: boolean }) => text.isAudioLesson);
+    const lesson = await (await get('/api/texts/' + audio.textId)).json();
+    const raw = '/' + lesson.audioFilePath.replace(/^\/+/, '');
+    expect((await page.request.get(raw, { headers: op })).status()).toBe(403);
+    const query = new URLSearchParams({ protocol: '1', context: op['X-LinguaRead-Context'] });
+    const bytes = await (await get('/api/media/audio-lessons/' + audio.textId + '?' + query)).body();
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(process.env.VERIFY_CONVERTED_AUDIO);
+  }
   await assertHostOperationsDenied(page, op);
   await page.goto('/settings');
   for (const name of ['Allow new invitations', 'Allow invitation redemption', 'Allow learner access']) {

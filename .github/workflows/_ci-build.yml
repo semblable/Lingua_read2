@@ -323,6 +323,10 @@ jobs:
         timeout-minutes: 20
         run: timeout --signal=INT --kill-after=90s 17m python3 -u verification/cutover.py
 
+      - name: Convert a populated owner, verify online enrollment and roll back
+        timeout-minutes: 14
+        run: timeout --signal=INT --kill-after=90s 12m python3 -u verification/online_cutover.py
+
       - name: Check cleanup and remove any interrupted rehearsal resources
         if: always()
         timeout-minutes: 2
@@ -343,7 +347,7 @@ jobs:
             fi
           done
           for tag in $tags; do
-            if [[ "$tag" =~ ^linguaread-cutover-[a-f0-9]{12}(-prior)?-(api|web):latest$ ]]; then
+            if [[ "$tag" =~ ^linguaread-cutover-[a-f0-9]{12}(-prior)?-(api|web|browser):latest$ ]]; then
               docker image rm "$tag"
               leaked=1
             fi

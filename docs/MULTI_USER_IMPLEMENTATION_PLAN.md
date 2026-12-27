@@ -617,8 +617,10 @@ remaining external checks and release digests in
 
 1. **Rehearse.** Use the [CI workflow](../.github/workflows/_ci-build.yml)
    and [promotion process](../.github/workflows/promote-prod.yml). In isolated
-   staging disable `REFRESH_FROM_PROD`, wait for any active refresh to finish
-   and use synthetic accounts and a mail sink. Rehearse a private restore
+   staging verify `REFRESH_FROM_PROD=0`, read-only media and the local backup
+   alias. Wait for any old refresh to finish. Run `python verification/online_cutover.py`
+   with Docker and the client dependencies for a synthetic owner conversion,
+   internal mail, two invited test learners and an independent rollback. Rehearse a private restore
    separately with outbound traffic blocked and backup/reporting jobs off.
    Keep the [PostgreSQL downgrade check](../.github/workflows/_deploy.yml#L280).
 2. **Checkpoint.** Verify the target and browser preflight. Pause traffic,

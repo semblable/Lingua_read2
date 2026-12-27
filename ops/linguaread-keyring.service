@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypt the LinguaRead installation record and data protection keys
+After=docker.service remote-fs.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/linguaread/keyring.env
+ExecStart=/bin/bash /usr/local/lib/linguaread/backup-keyring.sh
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+TimeoutStartSec=5min

@@ -26,6 +26,39 @@ See [Restore a marked archive from Drive](#restore-a-marked-archive-from-drive).
 Browser-only offline queues are not included in a server backup; reconnect and let
 pending activity synchronize before taking a recovery checkpoint.
 
+### Separate encrypted key-ring schedule
+
+The [host script](../ops/backup-keyring.sh) is opt-in. It requires a marked
+installation, a local Docker volume, GNU tar, OpenSSL 3 with CMS support and
+an independently mounted, access-controlled off-host destination. Keep the
+private key offline with the recovery operator. Keep both the destination
+and its credentials separate from the database backup store.
+
+1. On the offline recovery machine create a dedicated RSA encryption certificate
+   and encrypted private key. Transfer only the public PEM certificate to the
+   host. Compare fingerprints privately and schedule certificate renewal.
+2. Install the script under `/usr/local/lib/linguaread/` and the
+   [service](../ops/linguaread-keyring.service) and
+   [timer](../ops/linguaread-keyring.timer) under `/etc/systemd/system/`.
+   Keep them root-owned. In root-only `/etc/linguaread/keyring.env`, set
+   `KEY_VOLUME` to the verified project volume ending in `_api_dp_keys`,
+   `KEY_CERTIFICATE` to the absolute public certificate path and
+   `KEY_DESTINATION` to the dedicated mount point. Verify the mounted source
+   independently and configure remote retention and failure alerts.
+3. After approval, run `systemctl daemon-reload` and
+   `systemctl start linguaread-keyring.service`. Recover the new ciphertext
+   on the disconnected recovery machine in a private, encrypted workspace.
+   Run `umask 077`, then
+   `openssl cms -decrypt -binary -inform DER -in snapshot.cms -recip recipient.pem -inkey private.pem -out verified.tar`.
+   Only after successful decryption inspect the inventory and extract into an
+   empty directory. Compare every key and the installation record and prove
+   decryption of a known setting in a matching isolated restore.
+4. Enable `systemctl enable --now linguaread-keyring.timer` only after a
+   successful rehearsal. Check the first scheduled copy at 00:15 UTC and
+   monitor failures, missing snapshots and expiry. Repeat after key changes.
+   A daily snapshot can differ from the database dump. Capture a fresh
+   matching set with writers stopped at each maintenance window.
+
 ## Before an upgrade
 
 1. Read the release/commit notes, including PostgreSQL major-version requirements.
@@ -257,8 +290,14 @@ invited learner, or a fresh installation for the destination.
 
 Configure provider keys and webhooks again after a personal restore. Use the
 separate host backup for installation recovery, including configuration, the
-key ring, the database and all media volumes. The personal archive limit is
-8 GiB including media. Chrome or Edge can stream a large download to a file
+key ring, the database and all media volumes. Set `PERSONAL_BACKUP_MAX_BYTES`
+to a positive byte limit up to 8589934592 (8 GiB including media) and
+`ACCOUNT_MEDIA_QUOTA_GIB` to a positive whole GiB per account (default 16).
+Measure current media, database, WAL, snapshots and free space first. Budget
+for planned accounts, concurrent exports, uploads, extraction and publication,
+plus a complete rollback copy and operating reserve. Test the largest intended
+restore and verify disk headroom before opening invitations. A compressed
+archive limit alone cannot bound the extracted data. Chrome or Edge can stream a large download to a file
 when the browser supports the save picker. The API needs private disk space
 for the archive and its staged media. The Compose volume
 `api_personal_backup` holds temporary restore data and recovery records.
@@ -274,21 +313,25 @@ Hardcover sync, Discord reports and news imports after verifying sign-in
 and checking their settings. Enter any former server-level translation
 credentials you intend to use as account credentials.
 
-### Staging nightly refresh
+### Staging isolation and old refresh recovery
 
-Nightly refresh is scheduled at `00:47` (`backup/crontab`) and restricted to
-staging in ready legacy-owner mode. `backup.sh` takes a shared lock with retry
+Managed staging pins `REFRESH_FROM_PROD=0`, mounts all four media volumes
+read-only and uses a credential-free local rclone alias under
+`/backups/staging-local`. The nightly refresh entry is inert. Local copies
+share the host failure domain. Verify the staging sidecar mounts after deploy.
+Before production conversion, retire any historical shared credential and
+sanitize historical staging copies under a separate approved retention plan.
+The Docker socket grants host-level access, so unmounting a credential alone
+cannot protect it from a compromised host. Use independent credentials and a
+separate destination if off-host staging backups are needed.
+
+`backup.sh` takes a shared lock with retry
 loops compatible with BusyBox `flock`, handles `INT`/`TERM` traps to remove
 partial dumps and `/tmp/rclone.conf`, excludes `*.partial` from uploads, and
 runs under `stop_grace_period: 60s`. Managed deployments stage files and `.env`
 in `.deploy-staging` under `umask 077` (`predeploy` mode `0700`, `*.dump` mode
 `0600`) and promote them only after all refresh, cutover and dynamic
-`__EFMigrationsHistory` compatibility guards pass. Refresh checks
-the staging host record and source archive before changing live files. It
-preserves the staging owner password, revokes legacy sessions, and keeps only
-staging's lookup and AI credentials. Configure sufficient disk space for the
-staged database, the downloaded media and a temporary copy of staging's media.
-Keep `REFRESH_FROM_PROD` disabled during a pilot conversion or restore.
+`__EFMigrationsHistory` compatibility guards pass.
 
 A handled cutover failure puts the original staging database, media and
 installation record back. If the sidecar or host stops abruptly and leaves

@@ -370,7 +370,9 @@ jobs:
         run: docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile backup --profile monitoring config --quiet
 
       - name: Check password-free local boundary
-        run: python3 verification/local_mode_config.py
+        run: |
+          python3 verification/local_mode_config.py
+          python3 verification/test_deploy.py
 
       - name: Test capacity counters and offline pilot TLS guards
         run: |
@@ -386,7 +388,10 @@ jobs:
       # Host-side scripts run unattended (cron, first boot) where a typo only surfaces
       # as a missing backup or a half-provisioned host — lint them here instead.
       - name: Lint shell scripts
-        run: shellcheck -S warning backup/backup.sh backup/refresh-from-prod.sh backup/health-watch.sh backup/notify.sh backup/test/*.sh ops/bootstrap-host.sh setup.sh
+        run: shellcheck -S warning backup/backup.sh backup/refresh-from-prod.sh backup/health-watch.sh backup/notify.sh backup/test/*.sh ops/bootstrap-host.sh ops/backup-keyring.sh verification/test-keyring.sh setup.sh
+
+      - name: Test offline key-ring encryption and recovery
+        run: bash verification/test-keyring.sh
 
       - name: Test Dependabot staging handoff
         run: node --test .github/scripts/dependabot-staging.test.mjs

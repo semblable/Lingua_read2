@@ -19,7 +19,7 @@ using Xunit;
 namespace LinguaReadApi.Tests;
 
 [Collection("Postgres study database")]
-public sealed class PersonalBackupTests
+public sealed partial class PersonalBackupTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [PostgresStudyFact]
     public async Task Publication_BlocksDestinationWritesButAllowsPeerFoldersAndSettings()
@@ -625,7 +625,7 @@ public sealed class PersonalBackupTests
         private readonly AccountInstallation _installation;
 
         private Installation(string admin, string database, DirectoryInfo root, AppDbContext db, string mode, int languageId,
-            IDataProtectionProvider protection)
+            IDataProtectionProvider protection, long maxBytes, int quotaGiB)
         {
             _admin = admin;
             _database = database;
@@ -634,10 +634,11 @@ public sealed class PersonalBackupTests
             LanguageId = languageId;
             _installation = new AccountInstallation { Id = Guid.NewGuid(), Generation = Guid.NewGuid(), Mode = mode,
                 Ready = true, LearnerAccessEnabled = true };
-            Storage = new PersonalBackupStorage(new TestHost(root.FullName), Options.Create(new PersonalBackupOptions()),
+            Storage = new PersonalBackupStorage(new TestHost(root.FullName), Options.Create(new PersonalBackupOptions { MaxBytes = maxBytes }),
                 NullLogger<PersonalBackupStorage>.Instance);
             Service = new PersonalBackupService(db, new AccountRuntime { Mode = mode, InstallationId = _installation.Id },
-                Storage, protection, TimeProvider.System, NullLogger<PersonalBackupService>.Instance);
+                Storage, protection, TimeProvider.System, NullLogger<PersonalBackupService>.Instance,
+                new Microsoft.Extensions.Configuration.ConfigurationManager { ["AccountMedia:QuotaGiB"] = quotaGiB.ToString() });
         }
 
         internal AppDbContext Db { get; }
@@ -645,7 +646,8 @@ public sealed class PersonalBackupTests
         internal PersonalBackupService Service { get; }
         internal PersonalBackupStorage Storage { get; }
 
-        internal static async Task<Installation> CreateAsync(string mode, int languageId)
+        internal static async Task<Installation> CreateAsync(string mode, int languageId,
+            long maxBytes = PersonalBackupOptions.MaxArchiveBytes, int quotaGiB = 16)
         {
             var admin = Environment.GetEnvironmentVariable("LINGUA_STUDY_TEST_POSTGRES")!;
             var connection = new NpgsqlConnectionStringBuilder(admin);
@@ -657,7 +659,7 @@ public sealed class PersonalBackupTests
             var root = Directory.CreateTempSubdirectory("lingua-personal-tests-");
             var protection = new EphemeralDataProtectionProvider();
             var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection.ConnectionString).Options, protection);
-            var result = new Installation(admin, database, root, db, mode, languageId, protection);
+            var result = new Installation(admin, database, root, db, mode, languageId, protection, maxBytes, quotaGiB);
             try
             {
                 await db.Database.MigrateAsync();

@@ -176,6 +176,30 @@ readable previous study data, and one complete import after releasing the
 reserve. The WAL, the remaining database and the host disk stay outside
 the full mount. This does not configure deployment quotas.
 
+## Large personal archives
+
+The regular PostgreSQL tests run a small round trip across the link insert
+batch boundary. To exercise a multi-GiB personal archive, use a disposable
+PostgreSQL 18 `studycheck` server with the same private
+`LINGUA_STUDY_TEST_POSTGRES` configuration as the server tests. Allow at least
+24 GiB free in the temporary directory and additional DB and WAL space.
+Run from the repository root in a fresh shell.
+
+```bash
+LINGUA_PERSONAL_CAPACITY=1 dotnet test server/LinguaReadApi.Tests -c Release \
+  --filter 'FullyQualifiedName~LargeLibrary_RestoresAcrossBatchesWhileDownloadIsOpen' \
+  --logger 'console;verbosity=detailed'
+```
+
+The synthetic online accounts use 2,100 texts, 80,000 words, 52,000
+translations, 682,500 links, 4,500 cards and 3,736 MiB of generated files.
+The test holds a download during preview and restore, checks concurrent
+restore refusal and successful retry, and compares media hashes and account
+ownership. Record the ZIP, expanded manifest, durations and peak process
+memory from test output. Sample free space separately. This exercises the
+service and PostgreSQL. Verify the browser, proxy, actual library, decoder
+and target-host load separately before admitting learners.
+
 ## Pilot certificate rehearsal
 
 Run `python -B verification/pilot_tls.py --web-image "$WEB_IMAGE"` with

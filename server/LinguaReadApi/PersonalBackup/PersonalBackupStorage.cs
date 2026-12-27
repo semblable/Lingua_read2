@@ -193,12 +193,17 @@ public sealed class PersonalBackupStorage(IWebHostEnvironment host, IOptions<Per
         {
             var fullPath = MediaPath(destination, create: true);
             var sourcePath = Path.Combine(staging, Path.GetFileName(entry));
-            await using var input = File.OpenRead(sourcePath);
-            await using var output = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                128 * 1024, FileOptions.Asynchronous);
-            await input.CopyToAsync(output, ct);
-            await output.FlushAsync(ct);
-            output.Flush(flushToDisk: true);
+            await using (var input = File.OpenRead(sourcePath))
+            await using (var output = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                128 * 1024, FileOptions.Asynchronous))
+            {
+                await input.CopyToAsync(output, ct);
+                await output.FlushAsync(ct);
+                output.Flush(flushToDisk: true);
+            }
+            // Each validated entry has one destination. Keep the ZIP for retry,
+            // but release its unpacked copy as soon as the new file is durable.
+            File.Delete(sourcePath);
         }
     }
 

@@ -11,7 +11,7 @@ namespace LinguaReadApi.PersonalBackup;
 internal sealed class PersonalBackupArchive : IAsyncDisposable
 {
     private const string Manifest = "manifest.json";
-    internal const int ManifestLimit = 64 * 1024 * 1024;
+    internal const int ManifestLimit = 192 * 1024 * 1024;
     internal const int EntryLimit = 25_001;
     private readonly ZipArchive _zip;
     private readonly Dictionary<string, ZipArchiveEntry> _media;
@@ -59,15 +59,12 @@ internal sealed class PersonalBackupArchive : IAsyncDisposable
                     "The backup has an invalid or duplicate ZIP entry.");
             }
             Check(all.Remove(Manifest, out var manifest) && manifest.Length is > 0 and <= ManifestLimit,
-                "The backup manifest is missing or exceeds 64 MiB.");
+                "The backup manifest is missing or exceeds 192 MiB.");
             Rows rows;
             using (var jsonStream = new MemoryStream((int)manifest!.Length))
             {
                 await ReadEntryAsync(manifest, jsonStream, ct);
-                jsonStream.Position = 0;
-                var backup = await JsonSerializer.DeserializeAsync<PortableBackup>(jsonStream, Json, ct);
-                Check(backup != null, "The backup manifest is invalid.");
-                rows = Decode(backup!, userId);
+                rows = Decode(jsonStream.GetBuffer().AsSpan(0, (int)jsonStream.Length), userId, ct);
             }
             ValidateReferences(db, rows);
 

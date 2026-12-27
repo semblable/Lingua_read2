@@ -297,7 +297,28 @@ Measure current media, database, WAL, snapshots and free space first. Budget
 for planned accounts, concurrent exports, uploads, extraction and publication,
 plus a complete rollback copy and operating reserve. Test the largest intended
 restore and verify disk headroom before opening invitations. A compressed
-archive limit alone cannot bound the extracted data. Chrome or Edge can stream a large download to a file
+archive limit alone cannot bound the extracted data.
+
+The personal ZIP limit applies independently to the downloaded file and its
+expanded contents, including the study manifest. Leave room above the audio
+quota for images and study data. A 4 GiB audio quota with a 5 GiB archive
+limit allows 512 MiB of images and up to 192 MiB of study JSON with room
+for ZIP overhead. Check the actual library before applying this example.
+Version 1 supports up to 300,000 study rows plus 1,000,000 text-word links
+and 25,000 attached files. Each link stores the occurrence count of a word
+in a text. Larger archives retain the same format but older builds with
+lower limits can reject them. Keep a compatible restore build.
+
+With one API process, restores serialize. Pending previews and incoming
+uploads share one archive budget. Downloads have a separate aggregate
+budget. During restore, also allow for the extracted media and one extra
+copy of the largest file while publishing it. The original ZIP stays
+available for retry until completion or expiry. Allow additional space for
+imports, DB and WAL growth, interrupted jobs and operational reserves. Run
+the [large synthetic rehearsal](../verification/README.md#large-personal-archives)
+before increasing quotas.
+
+Chrome or Edge can stream a large download to a file
 when the browser supports the save picker. The API needs private disk space
 for the archive and its staged media. The Compose volume
 `api_personal_backup` holds temporary restore data and recovery records.

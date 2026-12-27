@@ -18,13 +18,14 @@ internal sealed record PortableLanguage(
 internal sealed record PortableBackup(
     int Version,
     Dictionary<int, PortableLanguage> Languages,
-    Dictionary<string, List<Dictionary<string, JsonElement>>> Study,
+    Dictionary<Type, List<object>> Study,
     Dictionary<int, string> StudyRevisions);
 
 internal static class PersonalBackupSchema
 {
     internal const int Version = 1;
     internal const int RowLimit = 300_000;
+    internal const int LinkLimit = 1_000_000;
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -101,17 +102,20 @@ internal static class PersonalBackupSchema
             writer.WriteEndObject();
         }
 
-        internal object Decode(Dictionary<string, JsonElement> raw, Guid owner)
+        internal object Decode(ref Utf8JsonReader reader, Guid owner, HashSet<string> seen)
         {
-            Check(raw.Count == Fields.Count, $"The {Name} record has unexpected fields.");
+            Check(reader.TokenType == JsonTokenType.StartObject, "A study record is invalid.");
+            seen.Clear();
             var row = Activator.CreateInstance(Type)!;
             Owner?.SetValue(row, owner);
-            foreach (var (name, field) in Fields)
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
             {
-                Check(raw.TryGetValue(name, out var value), $"The {Name} record is missing a required field.");
-                if (value.ValueKind == JsonValueKind.Null && field.PropertyType.IsValueType)
+                var name = reader.GetString()!;
+                if (!Fields.TryGetValue(name, out var field) || !seen.Add(name) || !reader.Read())
+                    throw new InvalidDataException($"The {Name} record has unexpected or duplicate fields.");
+                if (reader.TokenType == JsonTokenType.Null && field.PropertyType.IsValueType)
                     Check(Nullable.GetUnderlyingType(field.PropertyType) != null, $"The {Name} record contains an unexpected null.");
-                var parsed = value.Deserialize(field.PropertyType, Json);
+                var parsed = JsonSerializer.Deserialize(ref reader, field.PropertyType, Json);
                 if (parsed is DateTime dt)
                 {
                     if (dt.Kind == DateTimeKind.Local)
@@ -121,6 +125,8 @@ internal static class PersonalBackupSchema
                 }
                 field.SetValue(row, parsed);
             }
+            Check(reader.TokenType == JsonTokenType.EndObject && seen.Count == Fields.Count,
+                $"The {Name} record is missing a required field.");
             Check(Validator.TryValidateObject(row, new ValidationContext(row), null, validateAllProperties: true),
                 $"The backup contains an invalid {Name} record.");
             return row;
@@ -137,35 +143,78 @@ internal static class PersonalBackupSchema
 
     internal static async Task<Dictionary<Type, List<object>>> LoadAsync(AppDbContext db, Guid userId, CancellationToken ct)
     {
-        var counts = 0;
+        var budget = new RowBudget();
         var data = new Dictionary<Type, List<object>>();
         foreach (var table in Tables)
         {
             var rows = await table.LoadAsync(db, userId, ct);
-            counts += rows.Count;
-            Check(counts <= RowLimit, "This account exceeds the backup data limit.");
+            budget.Reserve(table.Type, rows.Count);
             data.Add(table.Type, rows);
         }
         return data;
     }
 
-    internal static Rows Decode(PortableBackup backup, Guid userId)
+    // TextWord is a many-to-many index. Keep its growth independent of the
+    // more expensive study records, with identical limits in both directions.
+    internal sealed class RowBudget
     {
-        Check(backup.Version == Version, "This backup format version is unsupported.");
-        Check(backup.Study != null && backup.Languages != null && backup.StudyRevisions != null,
-            "The backup manifest is incomplete.");
-        Check(backup.Study!.Count == Tables.Length && backup.Study.Values.All(list => list != null) &&
-            backup.Study.Values.Sum(list => (long)list.Count) <= RowLimit, "This backup exceeds the data limit or has unsupported tables.");
-        Check(backup.Languages!.Count <= 250 && backup.StudyRevisions!.Count <= RowLimit, "The backup metadata exceeds its limit.");
-        var rows = new Dictionary<Type, List<object>>();
-        foreach (var table in Tables)
+        private int _study = RowLimit;
+        private int _links = LinkLimit;
+
+        internal void Reserve(Type type, int count)
         {
-            Check(backup.Study.TryGetValue(table.Name, out var raw), "The backup is missing a required table.");
-            Check(raw!.All(row => row != null), "The backup contains a null record.");
-            rows.Add(table.Type, raw!.Select(row => table.Decode(row, userId)).ToList());
+            if (type == typeof(TextWord))
+                Check((_links -= count) >= 0, "The backup exceeds the text-word link limit.");
+            else
+                Check((_study -= count) >= 0, "The backup exceeds the study record limit.");
         }
-        Check(rows[typeof(UserSettings)].Count <= 1, "The backup contains multiple preference records.");
-        return new Rows(backup with { Study = [] }, rows);
+    }
+
+    // Read the original v1 JSON directly into the allowlisted model. Materializing a
+    // dictionary of JsonElements for every row can exhaust a small host before validation.
+    private sealed class StudyReader(Guid owner, CancellationToken ct) : JsonConverter<Dictionary<Type, List<object>>>
+    {
+        public override Dictionary<Type, List<object>> Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            Check(reader.TokenType == JsonTokenType.StartObject, "The study data is invalid.");
+            var data = new Dictionary<Type, List<object>>();
+            var budget = new RowBudget();
+            var fields = new HashSet<string>(StringComparer.Ordinal);
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var name = reader.GetString();
+                var table = Tables.SingleOrDefault(t => t.Name == name);
+                if (table == null || !data.TryAdd(table.Type, []) ||
+                    !reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+                    throw new InvalidDataException("The backup contains an unsupported or duplicate table.");
+                var rows = data[table.Type];
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    budget.Reserve(table.Type, 1);
+                    rows.Add(table.Decode(ref reader, owner, fields));
+                }
+                Check(reader.TokenType == JsonTokenType.EndArray, "The study data is incomplete.");
+            }
+            Check(reader.TokenType == JsonTokenType.EndObject && data.Count == Tables.Length,
+                "The backup is missing a required table.");
+            return data;
+        }
+
+        public override void Write(Utf8JsonWriter writer, Dictionary<Type, List<object>> value, JsonSerializerOptions options)
+            => throw new NotSupportedException();
+    }
+
+    internal static Rows Decode(ReadOnlySpan<byte> manifest, Guid userId, CancellationToken ct)
+    {
+        var options = new JsonSerializerOptions(Json) { Converters = { new StudyReader(userId, ct) } };
+        var backup = JsonSerializer.Deserialize<PortableBackup>(manifest, options);
+        Check(backup?.Version == Version, "This backup format version is unsupported.");
+        Check(backup!.Study != null && backup.Languages != null && backup.StudyRevisions != null,
+            "The backup manifest is incomplete.");
+        Check(backup.Languages!.Count <= 250 && backup.StudyRevisions!.Count <= RowLimit, "The backup metadata exceeds its limit.");
+        Check(backup.Study![typeof(UserSettings)].Count <= 1, "The backup contains multiple preference records.");
+        return new Rows(backup with { Study = [] }, backup.Study);
     }
 
     internal static Dictionary<Type, HashSet<long>> Inventory(Rows rows) => Tables.Where(t => t.Id != null)
@@ -368,7 +417,8 @@ internal static class PersonalBackupSchema
         var body = Expression.MemberInit(Expression.New(type),
             fields.Select(field => Expression.Bind(field, Expression.Property(row, field))));
         var projection = Expression.Lambda<Func<TEntity, TEntity>>(body, row);
+        var limit = type == typeof(TextWord) ? LinkLimit : RowLimit;
         return new(type, id, properties, async (db, user, ct) =>
-            (await query(db, user).AsNoTracking().Select(projection).Take(RowLimit + 1).ToListAsync(ct)).Cast<object>().ToList());
+            (await query(db, user).AsNoTracking().Select(projection).Take(limit + 1).ToListAsync(ct)).Cast<object>().ToList());
     }
 }

@@ -186,6 +186,25 @@ internal static class PersonalBackupDatabase
 
         foreach (var table in Tables.Where(table => table.Type != typeof(UserSettings)))
         {
+            if (table.Type == typeof(TextWord))
+            {
+                // These links can outnumber all other rows combined. Insert the
+                // validated, remapped values in the same publication transaction
+                // without tracking hundreds of thousands of individual inserts.
+                foreach (var batch in rows.Get<TextWord>().Chunk(10_000))
+                {
+                    var ids = batch.Select(link => link.TextWordId).ToArray();
+                    var texts = batch.Select(link => link.TextId).ToArray();
+                    var words = batch.Select(link => link.WordId).ToArray();
+                    var counts = batch.Select(link => link.OccurrenceCount).ToArray();
+                    var dates = batch.Select(link => link.CreatedAt).ToArray();
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO "TextWords" ("TextWordId", "TextId", "WordId", "OccurrenceCount", "CreatedAt")
+                        SELECT * FROM unnest({ids}, {texts}, {words}, {counts}, {dates})
+                        """, ct);
+                }
+                continue;
+            }
             foreach (var batch in rows.Data[table.Type].Chunk(500))
             {
                 db.AddRange(batch);

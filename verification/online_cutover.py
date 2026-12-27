@@ -38,7 +38,11 @@ def drill(source, rollback, private):
     rollback.stop()
 
     print("Checking the busy database refusal and online conversion", flush=True)
+    # The online overlay drops the legacy ingress network from the Compose
+    # model. Remove it while it is still visible, retaining all named volumes.
+    source.compose("down")
     source.configure(candidate=True, mode="online")
+    source.compose("up", "--detach", "--no-build", "--wait", "db")
     source.compose("--profile", "test", "build", "browser")
     convert = ("convert", installation, OWNER, "online", "synthetic-online-checkpoint")
     source.compose("exec", "-d", "db", "psql", "-U", "fixture", "-c", "SELECT pg_sleep(60)")

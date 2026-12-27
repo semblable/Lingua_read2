@@ -22,6 +22,35 @@ namespace LinguaReadApi.Tests;
 public sealed class PersonalBackupTests
 {
     [PostgresStudyFact]
+    public async Task Publication_BlocksDestinationWritesButAllowsPeerFoldersAndSettings()
+    {
+        await using var shared = await Installation.CreateAsync(AccountMode.Online, languageId: 271);
+        var target = (await shared.AddAccountAsync()).User.Id;
+        var peer = (await shared.AddAccountAsync()).User.Id;
+        shared.Db.AddRange(new UserSettings { UserId = target }, new UserSettings { UserId = peer });
+        await shared.Db.SaveChangesAsync();
+        await using var writer = new NpgsqlConnection(shared.Db.Database.GetConnectionString());
+        await writer.OpenAsync();
+        await using var timeout = new NpgsqlCommand("SET lock_timeout = '500ms'", writer);
+        await timeout.ExecuteNonQueryAsync();
+        await using var tx = await shared.Db.Database.BeginTransactionAsync();
+        await PersonalBackupDatabase.LockContentWritesAsync(shared.Db, target, default);
+        foreach (var sql in new[]
+        {
+            """INSERT INTO "Folders" ("UserId","Name","SortOrder","CreatedAt") VALUES ($1,'peer',0,now())""",
+            """UPDATE "UserSettings" SET "Theme" = 'light' WHERE "UserId" = $1"""
+        })
+        {
+            await using var command = new NpgsqlCommand(sql, writer);
+            command.Parameters.AddWithValue(peer);
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+            command.Parameters[0].Value = target;
+            var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+            Assert.Equal(PostgresErrorCodes.LockNotAvailable, error.SqlState);
+        }
+    }
+
+    [PostgresStudyFact]
     public async Task RoundTrip_BetweenAccountModes_RewritesStudyAndMediaWithoutMovingCredentials()
     {
         await using var shared = await Installation.CreateAsync(AccountMode.SharedLocal, languageId: 271);

@@ -70,18 +70,27 @@ internal static class PersonalBackupDatabase
             !await db.NewsFeeds.AnyAsync(row => row.UserId == owner, ct);
     }
 
-    internal static async Task LockContentWritesAsync(AppDbContext db, CancellationToken ct)
+    internal static async Task LockContentWritesAsync(AppDbContext db, Guid owner, CancellationToken ct)
     {
-        // The user advisory lock also serializes the legacy importer and account-scoped jobs.
-        // The relation locks cover older writers that don't take the advisory lock. They still
-        // permit reads while restore publishes.
+        // Even writers outside the account advisory lock need KEY SHARE on the user
+        // for a new direct FK. Wait for in-flight inserts before rechecking emptiness
+        // at READ COMMITTED. Settings can already exist, so protect updates too.
+        await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '10s'", ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""SELECT "Id" FROM "Users" WHERE "Id" = {owner} FOR UPDATE""", ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""SELECT "UserId" FROM "UserSettings" WHERE "UserId" = {owner} FOR UPDATE""", ct);
+
+        // Keep the conservative fallback for indirect children, shared presets and
+        // any future table without a required FK to this user.
         var helper = db.GetService<ISqlGenerationHelper>();
         var names = Tables.Select(table => table.Type).Concat([typeof(SrsBulkOperation), typeof(NewsFeed),
             typeof(Language), typeof(LanguageSentenceSplitException)])
             .Select(type => db.Model.FindEntityType(type)!)
+            .Where(type => !type.GetForeignKeys().Any(fk => fk.IsRequired &&
+                fk.PrincipalEntityType.ClrType == typeof(User) && fk.Properties is [{ Name: "UserId" }]))
             .Select(type => helper.DelimitIdentifier(type.GetTableName()!, type.GetSchema()))
             .Distinct().Order(StringComparer.Ordinal);
-        await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '10s'", ct);
         var command = "LOCK TABLE " + string.Join(", ", names) + " IN SHARE ROW EXCLUSIVE MODE";
         await db.Database.ExecuteSqlRawAsync(command, ct);
     }

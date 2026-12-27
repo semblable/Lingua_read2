@@ -287,7 +287,7 @@ public sealed class PersonalBackupService(
             // committed account rows, and any uncommitted file can be removed using this journal.
             await PersonalBackupStorage.WriteAsync(directory, JournalRecord, new PersonalBackupStorage.Journal(owner, [.. paths.Keys]), ct);
             await storage.InstallAsync(unpacked, paths.Values, ct);
-            await PersonalBackupDatabase.LockContentWritesAsync(live, ct);
+            await PersonalBackupDatabase.LockContentWritesAsync(live, owner, ct);
             await VerifySessionAsync(live, account, lockForCommit: true, ct);
             if (!await PersonalBackupDatabase.IsEmptyAsync(live, owner, ct))
                 throw new PersonalBackupConflict(409, "Study data was added while the backup was restoring. Choose a new profile and try again.");

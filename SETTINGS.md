@@ -111,7 +111,9 @@ Adjust security bounds and Discord scheduler configurations.
 | `DISCORD_ALLOWED_REPORT_RELAY_HOSTS` | *None* | Optional comma-separated allowlist of custom HTTPS report relay hostnames for `/webhook/report/...` endpoints; direct `discord.com` webhooks do not need to be listed. |
 | `HEALTHCHECK_URL` | *None* | **Optional.** healthchecks.io-style ping URL for the backup sidecar; `backup.sh` pings it on start/success/failure so silent backup failures raise an alert. |
 | `BACKUP_WEBHOOK_URL` | *None* | **Optional.** Discord/report webhook URL (`POST {"content": "..."}`) for the backup sidecar; `backup.sh`, staging's `refresh-from-prod.sh`, and the 5-minute `health-watch.sh` check ping it on backup failure, degraded log collection, stale production dump (>36 h), host disk/RAM pressure, external HTTPS/TLS issues, or stopped/unhealthy/OOM-killed containers (plus recovery). |
-| `EXTERNAL_HEALTH_URL` | *None* | **Optional (GitHub environment variable).** HTTPS URL (e.g. `https://projektgitops.forum/api/Health/ready`) probed every 5 minutes by `health-watch.sh` from a separate host (staging) to alert on external HTTP/TLS failure or certificate expiry (<14 days). |
+| `EXTERNAL_HEALTH_URL` | *None* | Optional HTTPS probe for independent monitoring. Managed staging clears this setting. |
+| `ACCOUNT_MEDIA_QUOTA_GIB` | 16 | Per-account audio allowance in whole GiB. |
+| `PERSONAL_BACKUP_MAX_BYTES` | 8589934592 | Positive archive size in bytes, at most 8 GiB. Size both limits against measured disk headroom before admitting learners. |
 | `BACKUP_ENV` | *None* | **Set by the deploy workflow** to the GitHub environment name. Selects the backup sidecar's Drive folder (`lingua-read-backups/<BACKUP_ENV>/`); `backup.sh` refuses to run without it so two environments can never share (and overwrite) one folder. |
 | `MONITORING` | *unset* | **GitHub environment variable**, not `.env`. `true` makes the deploy start the Beszel + Dozzle dashboard (production). |
 | `POSTGRES_SHARED_BUFFERS` | `1GB` | Postgres cache, sized for a ~4 GB host (about 25% of RAM). Deployed hosts set it as a GitHub environment variable, which the deploy appends to `.env`. |

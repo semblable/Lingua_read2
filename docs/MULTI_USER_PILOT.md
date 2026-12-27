@@ -268,7 +268,8 @@ Keep the old domain under operator control until links can no longer be used.
 
 ## Deployment and refresh safeguards
 
-Deploy and nightly staging refresh share an exclusive file lock on the
+Managed staging disables production refresh and uses a credential-free local
+backup alias. Deploy and any older staging refresh share an exclusive file lock on the
 Compose project's `backup_data` volume. The first upgrade also acquires the
 running older sidecar's private lock. The deploy checks the durable
 `/backups/prod-refresh/cutover` marker even if the backup container has
@@ -291,6 +292,20 @@ database connectivity and migration history if the guard fails. Roll back
 across schema boundaries only by restoring an offline checkpoint with
 matching media, keys, configuration and images. The automatic database dump
 alone is insufficient.
+
+The hosted deploy also checks the ready database mode against the resolved
+Compose environment. Use `start` with omitted or explicit `legacy-owner`
+for a legacy upgrade. After explicit offline conversion, set the host and
+environment `DOTENV` to `online` before resuming automated deploys. Remove
+legacy passwords, tokens and loopback settings. Set the exact lowercase HTTPS
+DNS origin on port 443 without a trailing slash and supply complete STARTTLS
+mail settings. Match the smoke URL and check certificate coverage for both
+the canonical and alternate www names. The guard renders a fixed 308 redirect
+in the staged nginx file. For a manual switch, pipe the proposed
+`docker compose … --profile backup config --format json` directly into
+`python3 ops/validate_deploy.py online production <staged-nginx-file>` from
+the deployment directory. Use a fresh template, keep the resolved configuration
+private, and check both hostnames before allowing ingress.
 
 On legacy hosts with a custom web root, include the old working directory's
 `wwwroot/epub_assets/<owner>/news/` in backups until those photos have been

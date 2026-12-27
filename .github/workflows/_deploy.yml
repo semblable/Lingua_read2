@@ -70,13 +70,22 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
+      # Use the workflow revision for policy, even when deploying an older tag.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: deploy-guards
+          sparse-checkout: ops/validate_deploy.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Copy docker-compose and config files via SCP into staging directory
         uses: appleboy/scp-action@v1.0.0
         with:
           host: ${{ env.TARGET_HOST }}
           username: ${{ env.TARGET_USER }}
           key: ${{ env.TARGET_SSH_KEY }}
-          source: "docker-compose.yml,docker-compose.prod.yml,client/lingua-read-client/nginx.ssl.conf,setup.sh"
+          source: "docker-compose.yml,docker-compose.prod.yml,client/lingua-read-client/nginx.ssl.conf,setup.sh,deploy-guards/ops/validate_deploy.py"
           target: "${{ env.TARGET_PATH }}/.deploy-staging"
 
       - name: SSH deploy
@@ -133,9 +142,10 @@ jobs:
             ${{ vars.POSTGRES_EFFECTIVE_CACHE_SIZE && format('POSTGRES_EFFECTIVE_CACHE_SIZE={0}', vars.POSTGRES_EFFECTIVE_CACHE_SIZE) || '' }}
             ${{ vars.API_MEMSWAP_LIMIT && format('API_MEMSWAP_LIMIT={0}', vars.API_MEMSWAP_LIMIT) || '' }}
             ${{ inputs.environment == 'staging' && 'EXTERNAL_WRITES_DISABLED=true' || '' }}
-            ${{ inputs.environment == 'staging' && vars.REFRESH_FROM_PROD == '1' && 'REFRESH_FROM_PROD=1' || '' }}
-            ${{ inputs.environment == 'staging' && vars.REFRESH_FROM_PROD == '1' && 'BACKUP_MEDIA_MOUNT=rw' || 'BACKUP_MEDIA_MOUNT=ro' }}
-            ${{ vars.EXTERNAL_HEALTH_URL && format('EXTERNAL_HEALTH_URL={0}', vars.EXTERNAL_HEALTH_URL) || '' }}
+            REFRESH_FROM_PROD=0
+            BACKUP_MEDIA_MOUNT=ro
+            BACKUP_RCLONE_FILE=${{ inputs.environment == 'staging' && 'staging-local.conf' || 'rclone.conf' }}
+            ${{ inputs.environment == 'staging' && 'EXTERNAL_HEALTH_URL=' || (vars.EXTERNAL_HEALTH_URL && format('EXTERNAL_HEALTH_URL={0}', vars.EXTERNAL_HEALTH_URL) || '') }}
             ${{ vars.DISCORD_REPORTS_ENABLED && format('DISCORD_REPORTS_ENABLED={0}', vars.DISCORD_REPORTS_ENABLED) || '' }}
             ${{ (secrets.DISCORD_ALLOWED_REPORT_RELAY_HOSTS || vars.DISCORD_ALLOWED_REPORT_RELAY_HOSTS) && format('DISCORD_ALLOWED_REPORT_RELAY_HOSTS={0}', secrets.DISCORD_ALLOWED_REPORT_RELAY_HOSTS || vars.DISCORD_ALLOWED_REPORT_RELAY_HOSTS) || '' }}
             EOF
@@ -337,6 +347,18 @@ jobs:
               *) echo "::error::Unexpected account schema result. API recreation refused."; exit 1 ;;
             esac
             # END account schema guard
+            # BEGIN account mode guard
+            saved_mode=unmarked
+            if [ "$marker" = t ]; then
+              saved_mode=$(dc exec -T db sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+            SELECT CASE WHEN count(*) = 1 AND bool_and("Ready") THEN min("Mode") ELSE 'invalid' END
+            FROM public."AccountInstallations";
+            SQL
+              )
+            fi
+            backup_file=$(dc --profile backup config --format json | python3 "$STAGING_DIR/deploy-guards/ops/validate_deploy.py" \
+              "$saved_mode" "${{ inputs.environment }}" "$STAGING_DIR/client/lingua-read-client/nginx.ssl.conf")
+            # END account mode guard
             require_refresh_guard
             # All guards passed; promote staged compose, nginx config and .env into live host dir.
             mkdir -p client/lingua-read-client
@@ -400,7 +422,7 @@ jobs:
 
             # Start backup service only after rclone is configured (run setup.sh once to enable).
             # Uses --profile backup so the service is invisible to normal dc up/pull/ps commands.
-            if [ -f "secrets/rclone.conf" ]; then
+            if [ -f "$backup_file" ]; then
               dc --profile backup pull backup
               require_refresh_guard
               dc --profile backup up -d --force-recreate backup
@@ -441,7 +463,7 @@ jobs:
             if [ -n "${guard_pid:-}" ]; then
               exec {guard_input}>&-
               guard_input=""
-              if [ "$generation" = legacy ] && [ -f "secrets/rclone.conf" ]; then
+              if [ "$generation" = legacy ] && [ -f "$backup_file" ]; then
                 wait "$guard_pid" || true
               else
                 wait "$guard_pid"

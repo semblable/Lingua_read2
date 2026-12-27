@@ -67,6 +67,7 @@ services:
       # record with the protected key ring, independent of the database volume.
       Auth__AccountMode: ${LINGUAREAD_ACCOUNT_MODE:-}
       AccountMedia__QuotaGiB: ${ACCOUNT_MEDIA_QUOTA_GIB:-16}
+      PersonalBackup__MaxBytes: ${PERSONAL_BACKUP_MAX_BYTES:-8589934592}
       Auth__DeploymentIntent: ${LINGUAREAD_DEPLOYMENT_INTENT:-start}
       # LEGACY-BACKUP-IMPORT (temporary opt-in for migrating old single-owner .backup files)
       LegacyBackupImport__Enabled: ${LINGUAREAD_ENABLE_LEGACY_IMPORT:-false}
@@ -173,21 +174,19 @@ services:
       - HEALTHCHECK_URL
       # Optional Discord/report webhook URL (POST {"content": "..."}) for backup/refresh failure alerts.
       - BACKUP_WEBHOOK_URL
-      # Staging only: 1 = refresh-from-prod.sh replaces staging's data with production's backup nightly.
-      - REFRESH_FROM_PROD
+      # Never import production data from the scheduled backup container.
+      - REFRESH_FROM_PROD=0
       # Optional external HTTPS endpoint (e.g. production /api/Health/ready) probed by health-watch.sh from staging.
       - EXTERNAL_HEALTH_URL
       - DOCKER_HOST=unix:///var/run/docker-host/docker.sock
     volumes:
       - backup_data:/backups
-      - ./secrets/rclone.conf:/rclone/rclone.conf:ro
-      # Media volumes, mirrored to Drive by backup.sh (the DB dump alone can't restore uploads).
-      # Read-only everywhere except staging with REFRESH_FROM_PROD, which writes production's media
-      # into them (_deploy.yml sets BACKUP_MEDIA_MOUNT=rw only there).
-      - api_audio_lessons:/srv/media/audio_lessons:${BACKUP_MEDIA_MOUNT:-ro}
-      - api_audiobooks:/srv/media/audiobooks:${BACKUP_MEDIA_MOUNT:-ro}
-      - api_epub_assets:/srv/media/epub_assets:${BACKUP_MEDIA_MOUNT:-ro}
-      - api_hardcover_covers:/srv/media/hardcover-covers:${BACKUP_MEDIA_MOUNT:-ro}
+      - ./secrets/${BACKUP_RCLONE_FILE:-rclone.conf}:/rclone/rclone.conf:ro
+      # Staging uses a local alias without Drive access. Always mirror media read-only.
+      - api_audio_lessons:/srv/media/audio_lessons:ro
+      - api_audiobooks:/srv/media/audiobooks:ro
+      - api_epub_assets:/srv/media/epub_assets:ro
+      - api_hardcover_covers:/srv/media/hardcover-covers:ro
       # No api_dp_keys: those keys decrypt secrets in the DB dump and must not go to Drive with it.
       # Mount the parent /var/run directory rather than the single /var/run/docker.sock file:
       # with live-restore on, an unattended docker-ce upgrade restarts docker.socket/dockerd

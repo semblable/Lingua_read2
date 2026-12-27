@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import textwrap
 import uuid
 
@@ -25,6 +26,30 @@ def check(name, script, expected, **settings):
     if (result.returncode == 0) != expected or ("guard passed" in result.stdout) != expected:
         raise AssertionError(f"{name} returned {result.returncode}\n{result.stdout}\n{result.stderr}")
     print(f"ok {name}")
+
+
+snapshot = r"""
+cd "$FIXTURE"
+dc() {
+  case "$*" in
+    "ps -q db") if [ "$CASE" = inspect_error ]; then return 2; fi
+                 if [ "$CASE" != stopped ]; then echo running; fi ;;
+    *pg_dump*) if [ "$CASE" != empty ]; then echo archive; fi
+               test "$CASE" != dump_failed ;;
+    *pg_restore*) grep -qx archive && test "$CASE" != unreadable ;;
+    *) exit 99 ;;
+  esac
+}
+""" + block("safety snapshot").replace("${{ inputs.environment }}", "production")
+with tempfile.TemporaryDirectory(prefix="lr-snapshots-") as directory:
+    saved = Path(directory) / "predeploy"
+    saved.mkdir()
+    for i in range(3):
+        (saved / f"pre-{i}.dump").write_bytes(b"historical")
+    for case in ("inspect_error", "stopped", "dump_failed", "empty", "unreadable", "success"):
+        check("snapshot_" + case, snapshot, case == "success", CASE=case, FIXTURE=directory)
+        assert len(list(saved.glob("*.dump"))) == (4 if case == "success" else 3)
+        assert all((saved / f"pre-{i}.dump").read_bytes() == b"historical" for i in range(3))
 
 
 db = r"""

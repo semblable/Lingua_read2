@@ -112,6 +112,7 @@ services:
       # true = never write to outside accounts (Hardcover progress/ratings, Discord posts).
       # _deploy.yml sets it for staging, which runs on a copy of production's data.
       ExternalWrites__Disabled: ${EXTERNAL_WRITES_DISABLED:-false}
+      NewsFeeds__Disabled: ${NEWS_FEEDS_DISABLED:-false}
     volumes:
       - api_audio_lessons:/app/wwwroot/audio_lessons
       - api_audiobooks:/app/wwwroot/audiobooks

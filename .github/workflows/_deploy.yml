@@ -141,7 +141,6 @@ jobs:
             ${{ vars.POSTGRES_SHARED_BUFFERS && format('POSTGRES_SHARED_BUFFERS={0}', vars.POSTGRES_SHARED_BUFFERS) || '' }}
             ${{ vars.POSTGRES_EFFECTIVE_CACHE_SIZE && format('POSTGRES_EFFECTIVE_CACHE_SIZE={0}', vars.POSTGRES_EFFECTIVE_CACHE_SIZE) || '' }}
             ${{ vars.API_MEMSWAP_LIMIT && format('API_MEMSWAP_LIMIT={0}', vars.API_MEMSWAP_LIMIT) || '' }}
-            ${{ inputs.environment == 'staging' && 'EXTERNAL_WRITES_DISABLED=true' || '' }}
             REFRESH_FROM_PROD=0
             BACKUP_MEDIA_MOUNT=ro
             BACKUP_RCLONE_FILE=${{ inputs.environment == 'staging' && 'staging-local.conf' || 'rclone.conf' }}
@@ -149,6 +148,11 @@ jobs:
             ${{ vars.DISCORD_REPORTS_ENABLED && format('DISCORD_REPORTS_ENABLED={0}', vars.DISCORD_REPORTS_ENABLED) || '' }}
             ${{ (secrets.DISCORD_ALLOWED_REPORT_RELAY_HOSTS || vars.DISCORD_ALLOWED_REPORT_RELAY_HOSTS) && format('DISCORD_ALLOWED_REPORT_RELAY_HOSTS={0}', secrets.DISCORD_ALLOWED_REPORT_RELAY_HOSTS || vars.DISCORD_ALLOWED_REPORT_RELAY_HOSTS) || '' }}
             EOF
+            # Keep validation quiet across API recreation. The host-only file
+            # survives the staged configuration swap and is checked below.
+            if [ "${{ inputs.environment }}" = staging ] || [ -e secrets/maintenance-ip ] || [ -L secrets/maintenance-ip ]; then
+              printf '%s\n' EXTERNAL_WRITES_DISABLED=true DISCORD_REPORTS_ENABLED=false NEWS_FEEDS_DISABLED=true >> "$STAGING_DIR/.env"
+            fi
             chmod 600 "$STAGING_DIR/.env"
 
             # Ensure TLS certs exist for the SSL Nginx config.
@@ -260,22 +264,28 @@ jobs:
             }
             # END refresh guard
 
-            # Safety snapshot before rolling the stack (protects against bad migrations
-            # and the Postgres minor-version pull below). Keeps the last 3 dumps.
+            # BEGIN safety snapshot
+            # Preserve previous checkpoints. Retention is an operator decision.
             mkdir -p predeploy
             chmod 700 predeploy
             chmod 600 predeploy/*.dump 2>/dev/null || true
-            if [ -n "$(dc ps -q db)" ]; then
-              ts=$(date +%Y%m%d-%H%M%S)
-              if dc exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "predeploy/pre-$ts.dump"; then
-                chmod 600 "predeploy/pre-$ts.dump"
-                echo "Pre-deploy DB dump saved: predeploy/pre-$ts.dump"
-                ls -1t predeploy/pre-*.dump 2>/dev/null | tail -n +4 | xargs -r rm -f
-              else
-                rm -f "predeploy/pre-$ts.dump"
-                echo "WARN: pre-deploy pg_dump failed; continuing (db may be empty/first boot)"
+            db_id=$(dc ps -q db)
+            if [ -n "$db_id" ]; then
+              partial=$(mktemp "predeploy/pre-$(date -u +%Y%m%d-%H%M%S)-XXXXXXXX.partial")
+              if ! dc exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$partial" ||
+                 [ ! -s "$partial" ] || ! dc exec -T db pg_restore --list < "$partial" >/dev/null; then
+                echo "::error::Failed to save a readable database snapshot. Check the private partial file on the host."
+                exit 1
               fi
+              # link fails rather than replacing an existing snapshot
+              ln "$partial" "${partial%.partial}.dump"
+              unlink "$partial"
+              echo "Pre-deploy DB dump saved and listed."
+            elif [ "${{ inputs.environment }}" = production ]; then
+              echo "::error::Keep the production database running for the safety snapshot."
+              exit 1
             fi
+            # END safety snapshot
 
             # Refuse to move Postgres BACKWARDS. Since the deploy ships the promoted commit's
             # compose file, rolling back to an older release also rolls back the image pin, and
@@ -377,7 +387,6 @@ jobs:
             if [ -z "$api_container_id" ]; then
               echo "Could not resolve api container id after recreate"
               dc ps
-              dc logs --no-color --tail=200 api || true
               exit 1
             fi
 
@@ -395,9 +404,8 @@ jobs:
             if [ "$ok" = "yes" ]; then
               echo "Readiness check OK (database + default user)"
             else
-              echo "Readiness check FAILED (expected HTTP 200 from /api/Health/ready); dumping status/logs"
+              echo "Readiness check FAILED. Inspect service logs privately on the host."
               dc ps
-              dc logs --no-color --tail=200 api || true
               exit 1
             fi
 
@@ -415,8 +423,7 @@ jobs:
               sleep 1
             done
             if [ -z "$nginx_ok" ]; then
-              echo "Nginx failed to reach running state within 15s; last 50 log lines:"
-              dc logs --no-color --tail=50 nginx || true
+              echo "Nginx failed to reach running state within 15s. Inspect logs privately on the host."
               exit 1
             fi
 
@@ -441,7 +448,6 @@ jobs:
               if [ -z "$backup_ok" ]; then
                 echo "::error::The backup container cannot reach dockerd through /var/run/docker-host/docker.sock"
                 dc --profile backup ps backup || true
-                dc --profile backup logs --no-color --tail=50 backup || true
                 exit 1
               fi
               # Alpine's /var/run is a symlink to /run, so the target shows up as /run/docker-host.
@@ -455,7 +461,7 @@ jobs:
               fi
               echo "Backup sidecar reaches dockerd $($DOCKER version --format '{{.Server.Version}}') via a non-recursive /var/run bind"
             else
-              echo "Skipping backup service: secrets/rclone.conf not found (run setup.sh to enable)"
+              echo "Skipping backup service: $backup_file not found (run setup.sh to enable)"
             fi
 
             # The first upgrade stops the old lock holder when replacing it.

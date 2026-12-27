@@ -1,4 +1,5 @@
 """Read the resolved Compose JSON on stdin. Never log it or its values."""
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -14,7 +15,43 @@ def positive(value, maximum):
     return re.fullmatch(r"[1-9][0-9]{0,9}", value or "") and int(value) <= maximum
 
 
-def redirect(api, nginx):
+def maintenance(api, saved, template):
+    control = Path("secrets/maintenance-ip")
+    require(not control.is_symlink(), "Invalid maintenance file.")
+    try:
+        control.stat()
+    except FileNotFoundError:
+        require(saved != "unmarked", "Set secrets/maintenance-ip before the first production upgrade.")
+        return template
+    require(control.is_file() and control.stat().st_size <= 64, "Invalid maintenance file.")
+    owner = control.read_text(encoding="ascii").strip()
+    if owner != "closed":
+        # One direct client only. Never trust a forwarded header or a network range.
+        address = ipaddress.ip_address(owner)
+        require("%" not in owner and address.is_global and not address.is_multicast,
+                "Use closed or one public client IP for maintenance.")
+        owner = str(address)
+    require(api.get("ExternalWrites__Disabled") == api.get("NewsFeeds__Disabled") == "true"
+            and api.get("Discord__Enabled") == "false", "Pause scheduled integrations for maintenance.")
+    require(all(template.count(key) == 1 for key in ("# MAINTENANCE_MAP", "# MAINTENANCE_GATE")),
+            "Missing maintenance template.")
+    # Keep the original request URI across the internal redirect to index.html.
+    # Only the smoke check needs public access while the installation is paused.
+    entry = "" if owner == "closed" else f"{owner} 1;"
+    rules = """geo $maintenance_owner {
+        default 0;
+        %s
+    }
+    map "$maintenance_owner:$request_method:$request_uri" $maintenance_block {
+        default 1;
+        ~^1: 0;
+        ~^0:(GET|HEAD):(/|/healthz|/api/Health|/api/Health/ready)$ 0;
+    }""" % entry
+    return template.replace("# MAINTENANCE_MAP", rules).replace(
+        "# MAINTENANCE_GATE", "if ($maintenance_block) { return 503; }")
+
+
+def redirect(api, template):
     origin = api.get("Auth__PublicOrigin", "")
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     match = re.fullmatch(rf"https://({label}(?:\.{label})+)", origin)
@@ -24,16 +61,15 @@ def redirect(api, nginx):
     alternate = host[4:] if host.startswith("www.") else "www." + host
     require("." in alternate, "Invalid alternate DNS name.")
     marker = "# ONLINE_CANONICAL_REDIRECT"
-    template = nginx.read_text(encoding="utf-8")
     require(template.count(marker) == 1, "Missing canonical redirect template.")
-    nginx.write_text(template.replace(marker, f"""server {{
+    return template.replace(marker, f"""server {{
         listen 8080;
         listen 8443 ssl;
         server_name {alternate};
         ssl_certificate /etc/nginx/certs/fullchain.pem;
         ssl_certificate_key /etc/nginx/certs/privkey.pem;
         return 308 {origin}$request_uri;
-    }}"""), encoding="utf-8")
+    }}""")
 
 
 def validate(services, saved, environment, nginx):
@@ -51,16 +87,18 @@ def validate(services, saved, environment, nginx):
             all(mounts["/srv/media/" + folder].get("read_only")
                 for folder in ("audio_lessons", "audiobooks", "epub_assets", "hardcover-covers")),
             "Unsafe backup configuration or writable media.")
+    create_alias = False
     if staging:
         require(not settings.get("EXTERNAL_HEALTH_URL") and api.get("ExternalWrites__Disabled") == "true",
                 "Staging isolation is missing.")
-        config.parent.mkdir(mode=0o700, exist_ok=True)
         require(not config.parent.is_symlink() and not config.is_symlink(), "Unexpected staging alias path.")
         alias = b"[gdrive]\ntype = alias\nremote = /backups/staging-local\n"
-        if not config.exists():
-            with config.open("xb") as file:
-                file.write(alias)
-        require(config.is_file() and config.read_bytes() == alias, "Unexpected staging alias contents.")
+        create_alias = not config.exists()
+        if not create_alias:
+            require(config.is_file() and config.read_bytes() == alias, "Unexpected staging alias contents.")
+    else:
+        require(not config.parent.is_symlink() and not config.is_symlink() and config.is_file()
+                and config.stat().st_size > 0, "Missing or unsafe production backup configuration.")
 
     mode = api.get("Auth__AccountMode") or "legacy-owner"
     require(saved in ("legacy-owner", "online", "unmarked") and
@@ -79,7 +117,19 @@ def validate(services, saved, environment, nginx):
                 positive(api.get("Mail__Port"), 65535) and api.get("Mail__StartTls") == "true" and
                 bool((api.get("Mail__Username") or "").strip()) == bool((api.get("Mail__Password") or "").strip()),
                 "Incomplete online SMTP settings.")
-        redirect(api, nginx)
+
+    # Render in memory. A rejected deployment must leave the template and
+    # staging backup configuration untouched, including on first deployment.
+    template = nginx.read_text(encoding="utf-8")
+    rendered = template if staging else maintenance(api, saved, template)
+    if mode == "online":
+        rendered = redirect(api, rendered)
+    if create_alias:
+        config.parent.mkdir(mode=0o700, exist_ok=True)
+        with config.open("xb") as file:
+            file.write(alias)
+    if rendered != template:
+        nginx.write_text(rendered, encoding="utf-8")
     return config
 
 

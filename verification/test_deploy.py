@@ -17,6 +17,7 @@ def fixture(directory, target):
     env.update(BACKUP_ENV=target, REFRESH_FROM_PROD="1", BACKUP_MEDIA_MOUNT="rw",
                BACKUP_RCLONE_FILE="staging-local.conf" if target == "staging" else "rclone.conf",
                EXTERNAL_WRITES_DISABLED="true", EXTERNAL_HEALTH_URL="",
+               NEWS_FEEDS_DISABLED="true", DISCORD_REPORTS_ENABLED="false",
                LINGUAREAD_ACCOUNT_MODE="online", LINGUAREAD_PUBLIC_ORIGIN="https://reader.example.test",
                LINGUAREAD_MAIL_HOST="mail", LINGUAREAD_MAIL_FROM="test@example.test",
                LINGUAREAD_MAIL_USERNAME="fixture", LINGUAREAD_MAIL_PASSWORD="never-log-this",
@@ -35,29 +36,63 @@ with tempfile.TemporaryDirectory(prefix="lr-guards-") as folder:
     root = Path(folder)
     nginx = root / "nginx.conf"
     template = TEMPLATE.read_bytes()
+    control = root / "secrets/maintenance-ip"
+    backup = root / "secrets/rclone.conf"
+    alias = root / "secrets/staging-local.conf"
     for target in ("staging", "production"):
         base = fixture(folder, target)
 
-        def check(mode, ok, changes=None, data=None):
+        def check(mode, ok, changes=None, data=None, original=template):
             data = copy.deepcopy(data or base)
             data["services"]["api"]["environment"].update(changes or {})
-            nginx.write_bytes(template)
+            nginx.write_bytes(original)
+            before = alias.read_bytes() if alias.exists() else None
             result = subprocess.run([sys.executable, SCRIPT, mode, target, nginx], cwd=folder,
                                     input=json.dumps(data).encode(), capture_output=True)
             assert b"never-log-this" not in result.stderr + result.stdout
             assert (result.returncode == 0) == ok, (mode, result.stderr)
-            if ok and mode == "online":
+            if not ok:
+                assert (alias.read_bytes() if alias.exists() else None) == before
+            if ok and (mode == "online" or control.exists()):
                 content = nginx.read_text(encoding="utf-8")
-                assert "server_name www.reader.example.test;" in content
-                assert "return 308 https://reader.example.test$request_uri;" in content
+                if mode == "online":
+                    assert "server_name www.reader.example.test;" in content
+                    assert "return 308 https://reader.example.test$request_uri;" in content
+                if control.exists():
+                    assert 'if ($maintenance_block) { return 503; }' in content
+                    assert "geo $maintenance_owner" in content
+                    assert ("8.8.8.8 1;" in content) == (control.read_text() == "8.8.8.8")
             else:
-                assert nginx.read_bytes() == template
+                assert nginx.read_bytes() == original
 
+        if target == "staging":
+            check("online", False, {"Mail__StartTls": "false"})
+            check("online", False, original=template.replace(b"# ONLINE_CANONICAL_REDIRECT", b""))
+            assert not alias.parent.exists()
+        else:
+            check("online", False)
+            backup.write_text("fixture")
+            check("unmarked", False, {"Auth__AccountMode": ""})
+            for value in ("", "0.0.0.0/0", "127.0.0.1", "8.8.8.8\nreturn 200;", "ff02::1"):
+                control.write_text(value)
+                check("legacy-owner", False, {"Auth__AccountMode": ""})
+            for value in ("closed", "8.8.8.8"):
+                control.write_text(value)
+                check("unmarked", True, {"Auth__AccountMode": ""})
+                check("legacy-owner", True, {"Auth__AccountMode": ""})
+                check("online", True)
+                check("online", False, {"Mail__StartTls": "false"})
+                check("online", False, {"Auth__PublicOrigin": "http://reader.example.test"})
+                check("online", False, original=template.replace(b"# ONLINE_CANONICAL_REDIRECT", b""))
+            for key, value in (("Discord__Enabled", "true"), ("NewsFeeds__Disabled", "false"),
+                               ("ExternalWrites__Disabled", "false")):
+                check("online", False, {key: value})
+            control.unlink()
         check("online", True)
         for saved in ("unmarked", "", "invalid", "shared-local", "legacy-owner", "online\nonline"):
             check(saved, False)
         for saved in ("unmarked", "legacy-owner"):
-            check(saved, True, {"Auth__AccountMode": ""})
+            check(saved, target == "staging" or saved != "unmarked", {"Auth__AccountMode": ""})
         for key, value in [("Auth__AccountMode", ""), ("Auth__AccountMode", "legacy-owner"),
                            ("Auth__DeploymentIntent", "initialize"), ("Auth__InitialPassword", "old"),
                            ("Auth__Exposure", "loopback"), ("Auth__PublicOrigin", "http://reader.example.test"),
@@ -70,7 +105,6 @@ with tempfile.TemporaryDirectory(prefix="lr-guards-") as folder:
         unsafe["services"]["backup"]["environment"]["REFRESH_FROM_PROD"] = "1"
         check("online", False, data=unsafe)
         if target == "staging":
-            alias = root / "secrets/staging-local.conf"
             assert b"/backups/staging-local" in alias.read_bytes()
             alias.write_text("unexpected", encoding="ascii")
             check("online", False)

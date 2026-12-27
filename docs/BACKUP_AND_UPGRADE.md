@@ -110,6 +110,35 @@ pending** for each item below. A missing item blocks the change.
 
 ### Window 1 — preserve owner access
 
+For managed production, stop public ingress and the API before the freeze.
+Leave PostgreSQL running. In the private deployment directory create
+`secrets/maintenance-ip` (0600) containing `closed` before promoting an
+unmarked installation. The deployment validator requires this file for
+first adoption and checks for a nonempty production backup configuration.
+While the file exists the workflow disables scheduled news, Discord and
+external integration writes. It renders a restricted TLS server in the
+staged nginx configuration. Only GET and HEAD of `/`, `/healthz`,
+`/api/Health` and `/api/Health/ready` are public for smoke checks. HTTP
+continues to redirect and serve the health probe. Confirm private routes
+return 503 from an independent address before opening owner access.
+
+For private sign-in tests use one verified public source IP in place of
+`closed` only with direct ingress and a dedicated trusted network. All
+clients behind that address still require normal authentication. To
+change the restriction, re-render a **fresh** template using the
+[host validator](MULTI_USER_PILOT.md#deployment-and-refresh-safeguards)
+and current saved mode. Test the configuration, replace the host file
+and recreate nginx to refresh the single-file bind mount. Editing the
+control file alone has no immediate effect. For approved reopening, retire
+the control file, restore the intended schedule settings from the private
+configuration, validate again with the marked mode and recreate the API
+and nginx. Recheck access, readiness and jobs.
+
+The managed deploy also saves and lists a separate custom database dump
+in `predeploy` before rolling an active database. Failure stops deployment.
+Older snapshots are retained. Monitor free space and review retention
+privately. A successful archive listing does not establish recoverability.
+
 1. Retain the complete pre-upgrade checkpoint. For a database without
    `AccountInstallations`, verify the known legacy migration prefix and sole
    seeded owner. There is no ID to copy from that dump. A ready host record

@@ -627,8 +627,8 @@ remaining external checks and release digests in
    imports, scheduled tasks and background writers before changing deployed
    files, images or schema. Capture the database, all four media volumes,
    installation record, configuration and image digests. Preserve the Data
-   Protection key ring separately. The [current dump](../.github/workflows/_deploy.yml#L260)
-   is best effort. Require the complete checkpoint and a verified isolated
+   Protection key ring separately. The [deployment dump](../.github/workflows/_deploy.yml#L260)
+   covers the database alone. Require the complete checkpoint and a verified isolated
    restore before conversion. If either fails, resume the unchanged deployment.
 3. **Convert.** Record the checkpoint, source installation, target mode and
    completed steps durably. Keep old writers stopped. Run the guarded upgrade

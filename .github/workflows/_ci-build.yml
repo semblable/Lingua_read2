@@ -343,6 +343,11 @@ jobs:
           for project in $projects; do
             if [[ "$project" =~ ^linguaread-cutover-[a-f0-9]{12}(-rollback)?$ ]]; then
               docker compose -p "$project" -f verification/compose.yml down --volumes --remove-orphans
+              extra_volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=$project")"
+              if [ -n "$extra_volumes" ]; then
+                # shellcheck disable=SC2086 # volume names are space/newline separated ids
+                docker volume rm $extra_volumes
+              fi
               leaked=1
             fi
           done

@@ -18,6 +18,9 @@ echo 'do not include' > "$fixture/other"
 if mounted=yes bash "$script"; then exit 1; fi
 echo '{}' > "$fixture/installation.json"
 if mounted=no bash "$script"; then exit 1; fi
+mkdir "$fixture/key-dir.xml"
+if mounted=yes bash "$script"; then exit 1; fi
+rmdir "$fixture/key-dir.xml"
 mounted=yes bash "$script"
 openssl cms -decrypt -binary -inform DER -in "$KEY_DESTINATION"/*.cms \
     -recip "$KEY_CERTIFICATE" -inkey "$root/private.pem" -out "$root/verified.tar"

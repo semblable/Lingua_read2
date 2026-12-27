@@ -12,11 +12,11 @@ openssl x509 -in "$KEY_CERTIFICATE" -checkend 86400 -noout >/dev/null
 source_dir=$(docker volume inspect --format '{{.Mountpoint}}' "$KEY_VOLUME")
 [[ "$source_dir" == /* && -d "$source_dir" ]]
 cd "$source_dir"
-[[ -s installation.json && ! -L installation.json ]]
+[[ -f installation.json && -s installation.json && ! -L installation.json ]]
 shopt -s nullglob
 keys=(key-*.xml)
 (( ${#keys[@]} > 0 ))
-for key in "${keys[@]}"; do [[ -s "$key" && ! -L "$key" ]]; done
+for key in "${keys[@]}"; do [[ -f "$key" && -s "$key" && ! -L "$key" ]]; done
 # Archive only the installation record and ASP.NET XML keys. No temporary
 # plaintext archive. Publish only after both sides of the pipeline succeed.
 tmp=$(mktemp "$KEY_DESTINATION/.keyring.XXXXXXXXXX")

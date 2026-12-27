@@ -161,7 +161,10 @@ internal static class PersonalBackupDatabase
             SELECT nextval(pg_get_serial_sequence(@table, @column)::regclass)
             FROM generate_series(1, @count)
             """, (NpgsqlConnection)db.Database.GetDbConnection(),
-            (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction());
+            (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction())
+        {
+            CommandTimeout = db.Database.GetCommandTimeout() ?? 60
+        };
         cmd.Parameters.AddWithValue("table", relation);
         cmd.Parameters.AddWithValue("column", column!);
         cmd.Parameters.AddWithValue("count", sourceIds.Length);

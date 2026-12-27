@@ -34,10 +34,11 @@ def run(*args, data=None, failure=None, env=None, timeout=900):
         if result.returncode == 0 or failure not in (result.stdout + result.stderr).decode(errors="replace"):
             raise AssertionError("Expected refusal: " + failure)
     elif result.returncode:
-        if args[-1] == "browser":
+        if "run" in args and args[-1] == "browser":
             # Report only test source locations and status codes, never URLs or proof links.
-            locations = re.findall(rb"online\.spec\.ts:\d+:\d+|HTTP \d{3}|(?:Expected|Received): \d{3}", result.stdout)
-            raise RuntimeError("Online check failed at " + ", ".join(item.decode() for item in locations))
+            locations = re.findall(rb"(?:online\.spec|study)\.ts:\d+:\d+|HTTP \d{3}|(?:Expected|Received): \d{3}", result.stdout)
+            detail = ", ".join(item.decode() for item in locations) or f"exit {result.returncode}"
+            raise RuntimeError("Online check failed at " + detail)
         # Never include arguments, full configuration, host stdout or archive bytes.
         raise RuntimeError(result.stderr.decode(errors="replace")[-2000:])
     return result.stdout

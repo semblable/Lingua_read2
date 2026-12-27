@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 
 import smoke
 from cutover import CLIENT, OWNER, VOLUMES, check_legacy, legacy_snapshot, rehearse
@@ -46,6 +47,12 @@ def drill(source, rollback, private):
     source.compose("--profile", "test", "build", "browser")
     convert = ("convert", installation, OWNER, "online", "synthetic-online-checkpoint")
     source.compose("exec", "-d", "db", "psql", "-U", "fixture", "-c", "SELECT pg_sleep(60)")
+    for _ in range(40):
+        if source.sql("SELECT count(*) FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(60)'") == "1":
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError("Busy database fixture connection did not appear.")
     source.host(*convert, failure="other database connections")
     assert source.sql('SELECT "Mode" FROM "AccountInstallations"') == "legacy-owner"
     source.sql("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(60)'")

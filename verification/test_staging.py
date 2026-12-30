@@ -10,6 +10,17 @@ import deploy_staging as stage
 
 
 class Staging(unittest.TestCase):
+    def test_only_pinned_test_installation_generation_and_owner_pass(self):
+        ids = [str(stage.UUID(int=i)) for i in range(1, 4)]
+        pinned = "|".join(ids)
+        stage.check_identity(pinned, pinned)
+        for invalid in ("", "t", pinned + "\n" + pinned, *[pinned.replace(i, str(stage.UUID(int=4))) for i in ids]):
+            with self.assertRaises(ValueError):
+                stage.check_identity(invalid, pinned)
+        for malformed in ("", "||", "a|b|c", ids[0]):
+            with self.assertRaises(ValueError):
+                stage.check_identity(malformed, malformed)
+
     def test_only_inactive_dozzle_version_is_ignored(self):
         path = Path("docker-compose.prod.yml")
         def content(image, suffix=b""):

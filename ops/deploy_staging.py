@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from uuid import UUID
 
 PROJECT = "linguaread-synthetic-w2"
 ROOT = Path("/opt") / PROJECT
@@ -72,19 +73,30 @@ def check_config(cfg):
     require(api["NewsFeeds__Disabled"] == "true" and api["Discord__Enabled"] == "false" and not api["Mail__Host"])
 
 
+def check_identity(actual, expected):
+    # Pin the original synthetic installation, generation and owner. Testers
+    # can add books and reviews without making the next release fail.
+    require(len(expected.split("|")) == 3)
+    require("|".join(str(UUID(part)) for part in expected.split("|")) == expected)
+    require(actual == expected)
+
+
 def check_db(db):
     info = json.loads(run("docker", "inspect", db))[0]
     require(info["Config"]["Labels"]["com.docker.compose.project"] == PROJECT)
     require(any(m.get("Name") == PROJECT + "_db_data_pg18" and m["Destination"] == "/var/lib/postgresql"
                 for m in info["Mounts"]))
-    query = '''SELECT count(*)=1 AND bool_and("Mode"='legacy-owner' AND "Ready"
-               AND NOT ("IssuanceEnabled" OR "RedemptionEnabled" OR "LearnerAccessEnabled"))
+    query = '''SELECT i."Id", i."Generation", u."Id"
+               FROM "AccountInstallations" i CROSS JOIN "Users" u
+               WHERE i."Mode"='legacy-owner' AND i."Ready"
+               AND NOT (i."IssuanceEnabled" OR i."RedemptionEnabled" OR i."LearnerAccessEnabled")
+               AND (SELECT count(*)=1 FROM "AccountInstallations")
                AND (SELECT count(*)=1 FROM "Users")
-               AND NOT EXISTS (SELECT FROM "Books") AND NOT EXISTS (SELECT FROM "Words")
-               AND NOT EXISTS (SELECT FROM "SrsReviewLogs")
-               FROM "AccountInstallations"'''
-    require(run("docker", "exec", db, "psql", "-XAtq", "-U", "synthetic", "-d", "synthetic",
-                "-v", "ON_ERROR_STOP=1", "-c", query).strip() == b"t")
+               AND NOT EXISTS (SELECT FROM "AccountAccess")
+               AND u."PasswordHash" <> '' '''
+    row = run("docker", "exec", db, "psql", "-XAtq", "-U", "synthetic", "-d", "synthetic",
+              "-v", "ON_ERROR_STOP=1", "-c", query).decode("ascii").strip()
+    check_identity(row, (ROOT / "staging-identity").read_text(encoding="ascii").strip())
 
 
 def verify(cfg, db):

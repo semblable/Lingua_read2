@@ -3,12 +3,26 @@ import copy
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
 import deploy_staging as stage
 
 
 class Staging(unittest.TestCase):
+    def test_only_inactive_dozzle_version_is_ignored(self):
+        path = Path("docker-compose.prod.yml")
+        def content(image, suffix=b""):
+            raw = b"  dozzle:\n    image: " + image + b"\n    profiles: [monitoring]\n" + suffix
+            with patch.object(Path, "read_bytes", return_value=raw):
+                return stage.config_bytes(path)
+
+        original = content(b"amir20/dozzle:v11.5.0")
+        self.assertEqual(original, content(b"amir20/dozzle:v11.6.6"))
+        self.assertNotEqual(original, content(b"amir20/dozzle:v12.0.0"))
+        self.assertNotEqual(original, content(b"other/dozzle:v11.6.6"))
+        self.assertNotEqual(original, content(b"amir20/dozzle:v11.6.6", b"    privileged: true\n"))
+
     def test_release(self):
         rev, config = "a" * 40, "b" * 64
         digests = ["sha256:" + digit * 64 for digit in "123"]

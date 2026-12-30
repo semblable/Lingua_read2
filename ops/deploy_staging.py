@@ -20,9 +20,18 @@ def require(ok):
         raise ValueError("Staging guard failed")
 
 
+def config_bytes(path):
+    data = path.read_bytes()
+    if path == Path("docker-compose.prod.yml"):
+        # The monitoring profile is never enabled here. Leave all other bytes
+        # covered, including the image repository, major version and profile.
+        data = re.sub(rb"(?m)^(  dozzle:\n    image: amir20/dozzle:v11)\.\d+\.\d+$", rb"\1", data)
+    return data
+
+
 def fingerprint():
     files = [Path(name) for name in CONFIG] + [Path(__file__)]
-    return hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in files)).hexdigest()
+    return hashlib.sha256(b"".join(hashlib.sha256(config_bytes(p)).digest() for p in files)).hexdigest()
 
 
 def release(line, expected):
@@ -64,8 +73,15 @@ def check_config(cfg):
 
 
 def check_db(db):
+    info = json.loads(run("docker", "inspect", db))[0]
+    require(info["Config"]["Labels"]["com.docker.compose.project"] == PROJECT)
+    require(any(m.get("Name") == PROJECT + "_db_data_pg18" and m["Destination"] == "/var/lib/postgresql"
+                for m in info["Mounts"]))
     query = '''SELECT count(*)=1 AND bool_and("Mode"='legacy-owner' AND "Ready"
                AND NOT ("IssuanceEnabled" OR "RedemptionEnabled" OR "LearnerAccessEnabled"))
+               AND (SELECT count(*)=1 FROM "Users")
+               AND NOT EXISTS (SELECT FROM "Books") AND NOT EXISTS (SELECT FROM "Words")
+               AND NOT EXISTS (SELECT FROM "SrsReviewLogs")
                FROM "AccountInstallations"'''
     require(run("docker", "exec", db, "psql", "-XAtq", "-U", "synthetic", "-d", "synthetic",
                 "-v", "ON_ERROR_STOP=1", "-c", query).strip() == b"t")

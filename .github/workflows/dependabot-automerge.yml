@@ -1,6 +1,6 @@
 name: Dependabot Auto-Merge
 
-# Automatically approves and enables auto-merge for Dependabot patch and security updates.
+# Auto-merge patches, security fixes, and minor Dozzle and grouped Actions updates.
 # If a security alert PR targets `main`, it is retargeted to `dev` so it goes through Staging first.
 # The PR is only merged into `dev` AFTER all CI checks in pr.yml pass 100%.
 # dependabot-staging.yml reconciles bot merges whose events GITHUB_TOKEN suppresses.
@@ -76,11 +76,23 @@ jobs:
         with:
           github-token: "${{ secrets.DEPENDABOT_AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}"
 
-      - name: Approve and enable auto-merge (patch & security)
-        if: steps.retarget.outputs.open == 'true' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.retarget.outputs.security == 'true')
+      - name: Approve and enable protected auto-merge
+        if: >-
+          steps.retarget.outputs.open == 'true' &&
+          (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+           steps.retarget.outputs.security == 'true' ||
+           (steps.metadata.outputs.update-type == 'version-update:semver-minor' &&
+            ((steps.metadata.outputs.package-ecosystem == 'github_actions' &&
+              steps.metadata.outputs.dependency-group == 'actions') ||
+             (steps.metadata.outputs.package-ecosystem == 'docker_compose' &&
+              steps.metadata.outputs.dependency-names == 'amir20/dozzle'))))
         run: |
           gh pr review --approve "$PR_URL" || echo "Notice: Review approval skipped or already submitted."
-          gh pr merge --auto --squash "$PR_URL" || echo "Notice: Auto-merge already enabled or not permitted."
+          if ! gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"; then
+            gh pr view "$PR_URL" --json state,autoMergeRequest,headRefOid |
+              jq -e --arg sha "$HEAD_SHA" '.state != "OPEN" or (.headRefOid == $sha and .autoMergeRequest != null)'
+          fi
         env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.DEPENDABOT_AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}

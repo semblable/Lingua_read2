@@ -22,7 +22,6 @@ permissions:
 
 jobs:
   # Runs before ci_build, which pushes images (:latest included) for whatever branch it is on.
-  # _deploy.yml also refuses a non-dev staging deploy, but only once the build is done.
   branch_guard:
     name: Check branch is dev
     runs-on: ubuntu-latest
@@ -42,11 +41,42 @@ jobs:
       push_images: true
 
   deploy:
-    name: Deploy
+    name: Deploy and verify private staging
     needs: [ ci_build ]
-    uses: ./.github/workflows/_deploy.yml
-    with:
-      environment: staging
-      image_tag: ${{ needs.ci_build.outputs.image_tag }}
-      use_sudo: true
-    secrets: inherit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging-private
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Deploy current dev images through the restricted staging key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_HOST: ${{ secrets.STAGING_HOST }}
+          STAGING_KEY: ${{ secrets.STAGING_KEY }}
+          STAGING_KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+          API: ${{ needs.ci_build.outputs.api_digest }}
+          NGINX: ${{ needs.ci_build.outputs.nginx_digest }}
+          BACKUP: ${{ needs.ci_build.outputs.backup_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/dev" --jq .commit.sha)" != "$GITHUB_SHA" ]]; then
+            echo "::error::This build has been superseded. Deploy the current dev tip."
+            exit 1
+          fi
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$STAGING_KEY" > "$tmp/key"
+          printf '%s\n' "$STAGING_KNOWN_HOSTS" > "$tmp/hosts"
+          unset STAGING_KEY STAGING_KNOWN_HOSTS GH_TOKEN
+          config=$(python3 -IB ops/deploy_staging.py --fingerprint)
+          printf '%s %s %s %s %s\n' "$GITHUB_SHA" "$config" "$API" "$NGINX" "$BACKUP" |
+            ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+              -o ServerAliveInterval=20 -o HostKeyAlias=linguaread-staging \
+              -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+              -o UserKnownHostsFile="$tmp/hosts" -i "$tmp/key" "ubuntu@$STAGING_HOST"

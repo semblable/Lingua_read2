@@ -1,0 +1,162 @@
+"""Root-owned forced SSH command for the private synthetic Compose project."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+PROJECT = "linguaread-synthetic-w2"
+ROOT = Path("/opt") / PROJECT
+ORIGIN = "synthetic.linguaread.invalid"
+NGINX = "client/lingua-read-client/nginx.ssl.conf"
+CONFIG = ("docker-compose.yml", "docker-compose.prod.yml", NGINX, "ops/validate_deploy.py")
+SERVICES = ("api", "nginx", "backup")
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Staging guard failed")
+
+
+def fingerprint():
+    files = [Path(name) for name in CONFIG] + [Path(__file__)]
+    return hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in files)).hexdigest()
+
+
+def release(line, expected):
+    match = re.fullmatch(r"([0-9a-f]{40}) ([0-9a-f]{64})" + r" (sha256:[0-9a-f]{64})" * 3 + "\n", line)
+    require(match and match[2] == expected)
+    images = {name: {"image": f"ghcr.io/semblable/lingua-read-{name}@{digest}"}
+              for name, digest in zip(SERVICES, match.groups()[2:])}
+    return match[1], {"services": images}
+
+
+def run(*args, data=b"", timeout=240):
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8"}
+    return subprocess.run(args, input=data, capture_output=True, check=True,
+                          timeout=timeout, env=env).stdout
+
+
+def compose(*args, overlay):
+    return run("docker", "compose", "-p", PROJECT, "--env-file", ".env",
+               "-f", CONFIG[0], "-f", CONFIG[1], "-f", "staging-isolated.yml", "-f", "-",
+               "--profile", "backup", *args, data=json.dumps(overlay).encode())
+
+
+def check_config(cfg):
+    services = cfg["services"]
+    require(cfg["name"] == PROJECT and set(services) == {"db", *SERVICES})
+    require(set(cfg["networks"]) == {"default"} and cfg["networks"]["default"]["internal"])
+    for service in services.values():
+        require(not service.get("ports") and not service.get("privileged") and service["pull_policy"] == "never")
+        for mount in service["volumes"]:
+            if mount["type"] == "volume":
+                volume = cfg["volumes"][mount["source"]]
+                require(not volume.get("external") and volume["name"] == PROJECT + "_" + mount["source"])
+            else:
+                require(mount["type"] == "bind" and mount["read_only"]
+                        and Path(mount["source"]).resolve().is_relative_to(ROOT))
+    require(services["backup"]["environment"]["DOCKER_HOST"] == "unix:///nonexistent/socket")
+    api = services["api"]["environment"]
+    require(api["NewsFeeds__Disabled"] == "true" and api["Discord__Enabled"] == "false" and not api["Mail__Host"])
+
+
+def check_db(db):
+    query = '''SELECT count(*)=1 AND bool_and("Mode"='legacy-owner' AND "Ready"
+               AND NOT ("IssuanceEnabled" OR "RedemptionEnabled" OR "LearnerAccessEnabled"))
+               FROM "AccountInstallations"'''
+    require(run("docker", "exec", db, "psql", "-XAtq", "-U", "synthetic", "-d", "synthetic",
+                "-v", "ON_ERROR_STOP=1", "-c", query).strip() == b"t")
+
+
+def verify(cfg, db):
+    network = PROJECT + "_default"
+    net = json.loads(run("docker", "network", "inspect", network))[0]
+    require(net["Internal"] and len(net["Containers"]) == 4 and db in net["Containers"])
+    rows = json.loads(run("docker", "inspect", *net["Containers"]))
+    seen = set()
+    for row in rows:
+        name = row["Config"]["Labels"]["com.docker.compose.service"]
+        seen.add(name)
+        image = cfg["services"][name]["image"]
+        require(row["Image"] == json.loads(run("docker", "image", "inspect", image))[0]["Id"])
+        require(row["State"]["Running"] and row["State"].get("Health", {}).get("Status", "healthy") == "healthy")
+        require(not row["HostConfig"]["PortBindings"] and not row["HostConfig"]["Privileged"])
+        require(set(row["NetworkSettings"]["Networks"]) == {network})
+        if name == "nginx":
+            addr = row["NetworkSettings"]["Networks"][network]["IPAddress"]
+    require(seen == set(cfg["services"]))
+    check_db(db)
+    for path in ("/", "/healthz", "/api/Health/ready", "/api/auth/status", "/api/books"):
+        status = run("curl", "-q", "--noproxy", "*", "--max-time", "10", "--silent",
+                     "--cacert", "certs/fullchain.pem", "--resolve", f"{ORIGIN}:8443:{addr}",
+                     "-o", "/dev/null", "-w", "%{http_code}", f"https://{ORIGIN}:8443{path}")
+        require(status == (b"401" if path == "/api/books" else b"200"))
+
+
+def deploy():
+    import fcntl
+
+    os.umask(0o077)
+    require(ROOT.resolve() == ROOT and ROOT.stat().st_uid == 0 and ROOT.stat().st_mode & 0o777 == 0o700)
+    os.chdir(ROOT)
+    revision, overlay = release(sys.stdin.buffer.readline(384).decode("ascii"), fingerprint())
+    lock = open(".deploy.lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    approved = json.loads(Path("approved.json").read_bytes())
+    require(set(approved) == {*CONFIG, "staging-isolated.yml", "staging-crontab", ".env",
+                              "certs/fullchain.pem", "certs/privkey.pem", "secrets/staging-local.conf"})
+    for name, digest in approved.items():
+        path = ROOT / name
+        require(path.resolve() == path and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
+    raw = compose("config", "--format", "json", overlay=overlay)
+    cfg = json.loads(raw)
+    check_config(cfg)
+    run("/usr/bin/python3", "-IB", "ops/validate_deploy.py", "legacy-owner", "staging", NGINX, data=raw)
+    db = compose("ps", "-q", "db", overlay=overlay).decode().strip()
+    require(re.fullmatch("[0-9a-f]{64}", db))
+    check_db(db)
+
+    print("Pulling the three CI digests and checking revision labels", flush=True)
+    for name, spec in overlay["services"].items():
+        image = spec["image"]
+        require(cfg["services"][name]["image"] == image)
+        run("docker", "pull", image)
+        info = json.loads(run("docker", "image", "inspect", image))[0]
+        require(info["Config"]["Labels"]["org.opencontainers.image.revision"] == revision)
+
+    # Share the backup script's lock so container replacement cannot interrupt a dump.
+    volume = json.loads(run("docker", "volume", "inspect", PROJECT + "_backup_data"))[0]
+    require(volume["Driver"] == "local")
+    pending = Path(volume["Mountpoint"]) / ".refresh-from-prod.lock"
+    backup_lock = os.open(pending, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(backup_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("Saving the pre-deployment synthetic database", flush=True)
+    dump = run("docker", "exec", db, "pg_dump", "-U", "synthetic", "-Fc", "synthetic")
+    run("docker", "exec", "-i", db, "pg_restore", "-f", "/dev/null", data=dump)
+    Path("before-deploy.tmp").write_bytes(dump)
+    os.replace("before-deploy.tmp", "before-deploy.dump")
+
+    print("Updating staging without replacing the database", flush=True)
+    up = ("up", "-d", "--no-build", "--pull", "never", "--no-deps", "--wait", "--wait-timeout", "160")
+    compose(*up, "api", overlay=overlay)
+    # nginx resolves its API upstream when it starts.
+    compose(*up, "--force-recreate", "nginx", "backup", overlay=overlay)
+    print("Checking runtime isolation, TLS, readiness and authentication", flush=True)
+    verify(cfg, db)
+    Path("release.tmp").write_text(json.dumps(overlay) + "\n")
+    os.replace("release.tmp", "staging-release.json")
+    print("Verified staging", revision)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--fingerprint"]:
+        print(fingerprint())
+    else:
+        try:
+            deploy()
+        except Exception as error:
+            # Never forward Docker output, credentials or tracebacks to public Actions logs.
+            sys.exit(f"Private staging failed at line {error.__traceback__.tb_next.tb_lineno}. Check the host.")

@@ -58,8 +58,15 @@ def compose(*args, overlay):
 def check_config(cfg):
     services = cfg["services"]
     require(cfg["name"] == PROJECT and set(services) == {"db", *SERVICES})
-    require(set(cfg["networks"]) == {"default"} and cfg["networks"]["default"]["internal"])
-    for service in services.values():
+    networks = cfg["networks"]
+    require(set(networks) == {"default", "outbound"} and networks["default"]["internal"])
+    require(not networks["outbound"].get("internal"))
+    for key, network in networks.items():
+        require(network["name"] == PROJECT + "_" + key and not network.get("external")
+                and network.get("driver", "bridge") == "bridge")
+    for name, service in services.items():
+        allowed = {"default", "outbound"} if name == "api" else {"default"}
+        require(set(service.get("networks", {})) == allowed and not service.get("network_mode"))
         require(not service.get("ports") and not service.get("privileged") and service["pull_policy"] == "never")
         for mount in service["volumes"]:
             if mount["type"] == "volume":
@@ -70,7 +77,8 @@ def check_config(cfg):
                         and Path(mount["source"]).resolve().is_relative_to(ROOT))
     require(services["backup"]["environment"]["DOCKER_HOST"] == "unix:///nonexistent/socket")
     api = services["api"]["environment"]
-    require(api["NewsFeeds__Disabled"] == "true" and api["Discord__Enabled"] == "false" and not api["Mail__Host"])
+    require(api["NewsFeeds__Disabled"] == api["ExternalWrites__Disabled"] == "true"
+            and api["Discord__Enabled"] == "false" and not api["Mail__Host"])
 
 
 def check_identity(actual, expected):
@@ -101,8 +109,10 @@ def check_db(db):
 
 def verify(cfg, db):
     network = PROJECT + "_default"
-    net = json.loads(run("docker", "network", "inspect", network))[0]
+    outbound = PROJECT + "_outbound"
+    net, uplink = json.loads(run("docker", "network", "inspect", network, outbound))
     require(net["Internal"] and len(net["Containers"]) == 4 and db in net["Containers"])
+    require(uplink["Driver"] == "bridge" and not uplink["Internal"])
     rows = json.loads(run("docker", "inspect", *net["Containers"]))
     seen = set()
     for row in rows:
@@ -112,7 +122,10 @@ def verify(cfg, db):
         require(row["Image"] == json.loads(run("docker", "image", "inspect", image))[0]["Id"])
         require(row["State"]["Running"] and row["State"].get("Health", {}).get("Status", "healthy") == "healthy")
         require(not row["HostConfig"]["PortBindings"] and not row["HostConfig"]["Privileged"])
-        require(set(row["NetworkSettings"]["Networks"]) == {network})
+        expected = {network, outbound} if name == "api" else {network}
+        require(set(row["NetworkSettings"]["Networks"]) == expected)
+        if name == "api":
+            require(set(uplink["Containers"]) == {row["Id"]})
         if name == "nginx":
             addr = row["NetworkSettings"]["Networks"][network]["IPAddress"]
     require(seen == set(cfg["services"]))

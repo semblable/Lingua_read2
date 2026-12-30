@@ -48,11 +48,26 @@ class Staging(unittest.TestCase):
                 stage.release(invalid, config)
 
     def test_isolation(self):
-        services = {k: {"pull_policy": "never", "volumes": []} for k in ("api", "backup", "db", "nginx")}
-        services["api"]["environment"] = {"NewsFeeds__Disabled": "true", "Discord__Enabled": "false", "Mail__Host": ""}
+        services = {k: {"pull_policy": "never", "volumes": [], "networks": {"default": {}}}
+                    for k in ("api", "backup", "db", "nginx")}
+        services["api"]["networks"]["outbound"] = {}
+        services["api"]["environment"] = {"NewsFeeds__Disabled": "true", "Discord__Enabled": "false",
+                                          "ExternalWrites__Disabled": "true", "Mail__Host": ""}
         services["backup"]["environment"] = {"DOCKER_HOST": "unix:///nonexistent/socket"}
-        cfg = {"name": stage.PROJECT, "networks": {"default": {"internal": True}}, "services": services}
+        networks = {"default": {"name": stage.PROJECT + "_default", "internal": True},
+                    "outbound": {"name": stage.PROJECT + "_outbound", "driver": "bridge"}}
+        cfg = {"name": stage.PROJECT, "networks": networks, "services": services}
         stage.check_config(cfg)
+        for name in services:
+            unsafe = copy.deepcopy(cfg)
+            unsafe["services"][name]["networks"] = {"default"} if name == "api" else {"default", "outbound"}
+            with self.assertRaises(ValueError):
+                stage.check_config(unsafe)
+        for change in ({"internal": True}, {"external": True}, {"name": "other"}, {"driver": "host"}):
+            unsafe = copy.deepcopy(cfg)
+            unsafe["networks"]["outbound"].update(change)
+            with self.assertRaises(ValueError):
+                stage.check_config(unsafe)
         for service, override in [("nginx", {"ports": [443]}), ("api", {"privileged": True}),
                                   ("backup", {"volumes": [{"type": "bind", "source": "/var/run/docker.sock",
                                                            "read_only": True}]})]:

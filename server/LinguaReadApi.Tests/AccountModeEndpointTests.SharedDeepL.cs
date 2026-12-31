@@ -4,10 +4,7 @@ using LinguaReadApi.Authorization;
 using LinguaReadApi.Data;
 using LinguaReadApi.Services;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
 using Xunit;
 
 namespace LinguaReadApi.Tests;
@@ -31,7 +28,8 @@ public partial class AccountModeEndpointTests
 
     private static async Task CheckSharing(string? connection)
     {
-        using var fixture = new Fixture(AccountMode.Online, connection);
+        using var handler = new QuotaHandler();
+        using var fixture = new Fixture(AccountMode.Online, connection, providerHandler: handler);
         using var browser = fixture.Client();
         var (owner, learner) = await EnrollOnlineAccountsAsync(fixture, browser);
         var other = await EnrollOnlineLearnerAsync(fixture, browser, owner, "other@example.test");
@@ -53,17 +51,10 @@ public partial class AccountModeEndpointTests
         Assert.Equal(HttpStatusCode.BadRequest, await Save(owner, true, 0, 3));
         Assert.Equal(HttpStatusCode.BadRequest, await Save(owner, true, 4, 3));
 
-        using var handler = new QuotaHandler();
-        using var client = new HttpClient(handler);
         async Task<bool> Lookup(SignedIn user, string text, bool batch = false)
         {
             using var scope = fixture.Services.CreateScope();
-            var services = scope.ServiceProvider;
-            var provider = new DeepLTranslationService(client, new ConfigurationBuilder().Build(),
-                NullLogger<DeepLTranslationService>.Instance, Mock.Of<ILanguageService>());
-            var factory = new WordTranslationServiceFactory(provider, null!, null!, null!,
-                services.GetRequiredService<AppDbContext>(), services.GetRequiredService<AccountRuntime>(),
-                services.GetRequiredService<SharedDeepLQuota>());
+            var factory = scope.ServiceProvider.GetRequiredService<IWordTranslationServiceFactory>();
             var service = await factory.GetServiceForUserAsync(user.Status.UserId!.Value);
             try
             {
@@ -78,7 +69,13 @@ public partial class AccountModeEndpointTests
         Assert.Equal(HttpStatusCode.OK, await Save(owner, true, 2, 3));
         Assert.False(await Lookup(learner, "a", batch: true));
         Assert.False(await Lookup(learner, "a\nb"));
-        Assert.True(await Lookup(learner, "𠮷a"));
+        var translated = await Send(browser, HttpMethod.Post, "/api/translation", new
+        {
+            text = "𠮷a", sourceLanguageCode = "JA", targetLanguageCode = "EN", sentenceContext = "private context"
+        }, learner);
+        translated.EnsureSuccessStatusCode();
+        var body = await translated.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("lucky", body.GetProperty("translatedText").GetString());
         Assert.False(await Lookup(learner, "a"));
         Assert.Equal(new SharedDeepLStatus(true, 2, 2, true, null), await Status(learner));
         Assert.Equal(0, (await Status(other)).Used);
@@ -121,7 +118,13 @@ public partial class AccountModeEndpointTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var key = request.Headers.GetValues("Authorization").Single();
-            Requests.Enqueue((key, await request.Content!.ReadAsStringAsync(ct)));
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            Requests.Enqueue((key, body));
+            if (body.Contains("source_lang=JA"))
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new { translations = new[] { new { text = "lucky" } } })
+                };
             return new HttpResponseMessage(key.Contains(OperatorKey) ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden);
         }
     }

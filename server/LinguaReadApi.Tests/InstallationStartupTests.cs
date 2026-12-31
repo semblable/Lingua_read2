@@ -21,6 +21,21 @@ public sealed class InstallationStartupTests
     private static readonly Guid Installation = Guid.NewGuid();
 
     [Fact]
+    public void PreviousDeepLRelease_RequiresAllTablesExceptQuotasBeforeUpgrade()
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=localhost;Database=model_only").Options);
+        var known = db.Database.GetMigrations().ToArray();
+        const string previous = "20261222090000_AddAccountDeepLKey";
+        var tables = db.Model.GetEntityTypes().Select(x => x.GetTableName()).OfType<string>()
+            .Where(x => x != "AccountDeepLQuotas").Append("__EFMigrationsHistory").ToArray();
+        InstallationStartup.CheckSchema(db, State([previous], tables), known);
+        var incomplete = State([previous], tables.Where(x => x != "WordTranslations").ToArray());
+        var error = Assert.Throws<InvalidOperationException>(() => InstallationStartup.CheckSchema(db, incomplete, known));
+        Assert.Contains("WordTranslations", error.Message);
+    }
+
+    [Fact]
     public void Classifier_OnlyInitializesAnExplicitEmptyTarget()
     {
         var empty = State();

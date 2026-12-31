@@ -299,7 +299,9 @@ internal static class InstallationStartup
         {
             all.RemoveWhere(x => x.StartsWith("Account", StringComparison.Ordinal) || x == "TermsImportReceipts");
         }
-        if (applied != LegacyBaseline && applied != AccountModesBaseline && applied != knownHistory[^1])
+        if (string.CompareOrdinal(applied, "20261231165036_SharedDeepLQuotas") < 0)
+            all.Remove("AccountDeepLQuotas");
+        if (applied != LegacyBaseline && string.CompareOrdinal(applied, AccountModesBaseline) < 0 && applied != knownHistory[^1])
         {
             // Earlier supported releases legitimately have a subset of the
             // current tables. EF still requires their exact history prefix.

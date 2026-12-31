@@ -1,3 +1,4 @@
+import { canBulkTranslate } from '../utils/bulkTranslation';
 import { accountHeaders, can, checkSessionResponse, isMultiUser, isOfflineAccountSession, withAccountAbort } from '../utils/accountSession';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useContext, useId } from 'react';
 import { Container, Card, Spinner, Alert, Button, Row, Col, Badge, ProgressBar, Tooltip } from 'react-bootstrap';
@@ -140,6 +141,7 @@ const TextDisplay = () => {
   const [isFullTextTranslating, setIsFullTextTranslating] = useState(false);
   // Use SettingsContext instead of local state for settings that are now global
   const { settings: globalSettings, updateSetting } = useContext(SettingsContext);
+  const bulkTranslationAvailable = providerActionsAvailable && canBulkTranslate(globalSettings);
   const translationTargetLanguageCode = (globalSettings.translationTargetLanguageCode || 'EN').toUpperCase();
   const [showSummaryPopup, setShowSummaryPopup] = useState(false);
   const [summaryText, setSummaryText] = useState('');
@@ -2210,7 +2212,7 @@ const TextDisplay = () => {
   useEffect(() => {
     let cancelled = false;
     if (
-      providerActionsAvailable && globalSettings.autoTranslateOnOpen &&
+      bulkTranslationAvailable && globalSettings.autoTranslateOnOpen &&
       bulkWordsReady &&
       text?.content &&
       text?.languageId &&
@@ -2228,7 +2230,7 @@ const TextDisplay = () => {
       });
     }
     return () => { cancelled = true; };
-  }, [bulkWordsReady, text, providerActionsAvailable, globalSettings.autoTranslateOnOpen]);
+  }, [bulkWordsReady, text, bulkTranslationAvailable, globalSettings.autoTranslateOnOpen]);
 
   const handleSetWordStatusFromKeyboard = useCallback(
     (term: string, status: WordStatus) => {
@@ -2572,6 +2574,7 @@ const TextDisplay = () => {
   }, [summaryTargetLanguage, text?.content, text?.languageCode, text?.textId]);
 
   const handleTranslateUnknownWords = async ({ silent = false } = {}) => {
+    if (!bulkTranslationAvailable) return;
     // Saved rows are merged into the word list; the list's own load, if still running, would
     // replace them with what it read before the save.
     if (!text || !text.content || !text.languageId || !bulkWordsReady) return;

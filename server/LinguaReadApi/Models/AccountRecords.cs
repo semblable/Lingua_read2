@@ -30,6 +30,19 @@ public sealed class AccountAccess
     public string? NormalizedProfileName { get; set; }
 }
 
+// One current UTC month per account. The operator owns the policy and aggregate
+// counter, so removing or suspending a learner cannot replenish the pool.
+public sealed class AccountDeepLQuota
+{
+    [System.ComponentModel.DataAnnotations.Key]
+    public Guid UserId { get; set; }
+    public bool Enabled { get; set; }
+    public int LearnerLimit { get; set; } = 50_000;
+    public int TotalLimit { get; set; } = 250_000;
+    public int Month { get; set; }
+    public int Used { get; set; }
+}
+
 public sealed class AccountEmailClaim
 {
     public const string Verified = "verified";

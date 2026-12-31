@@ -752,7 +752,8 @@ public partial class AccountModeEndpointTests
         private readonly WebApplicationFactory<Program> _factory;
         private readonly Guid _installation = Guid.NewGuid();
 
-        public Fixture(string mode, string? connection = null, bool useTrustedProxy = false, InstallationRecord? existing = null, string? webRootPath = null)
+        public Fixture(string mode, string? connection = null, bool useTrustedProxy = false, InstallationRecord? existing = null,
+            string? webRootPath = null, HttpMessageHandler? providerHandler = null)
         {
             if (existing != null) _installation = existing.Id;
             var dbName = Guid.NewGuid().ToString();
@@ -785,6 +786,8 @@ public partial class AccountModeEndpointTests
                         if (connection == null) options.UseInMemoryDatabase(dbName);
                         else options.UseNpgsql(connection, pg => pg.EnableRetryOnFailure());
                     });
+                    if (providerHandler != null)
+                        services.AddHttpClient("AiProvider").ConfigurePrimaryHttpMessageHandler(() => providerHandler);
                     services.RemoveAll<TimeProvider>();
                     services.AddSingleton<TimeProvider>(Clock);
                     services.RemoveAll<IAccountMail>();

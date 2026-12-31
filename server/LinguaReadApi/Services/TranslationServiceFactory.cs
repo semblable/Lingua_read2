@@ -109,14 +109,18 @@ namespace LinguaReadApi.Services
         private readonly AppDbContext _context;
         private readonly bool _accountScoped;
 
+        private readonly SharedDeepLQuota? _sharedQuota;
+
         public WordTranslationServiceFactory(
             DeepLTranslationService deepLService,
             WiktionaryTranslationService wiktionaryService,
             AzureTranslationService azureService,
             GoogleTranslationService googleService,
             AppDbContext context,
-            AccountRuntime? runtime = null)
+            AccountRuntime? runtime = null,
+            SharedDeepLQuota? sharedQuota = null)
         {
+            _sharedQuota = runtime?.Mode == AccountMode.Online ? sharedQuota : null;
             _deepLService = deepLService;
             _wiktionaryService = wiktionaryService;
             _azureService = azureService;
@@ -142,6 +146,8 @@ namespace LinguaReadApi.Services
                     _googleService.UseApiKey(userSettings!.GoogleTranslateApiKey);
                     return _googleService;
                 default:
+                    if (_sharedQuota != null && string.IsNullOrWhiteSpace(userSettings?.DeepLApiKey))
+                        return new SharedDeepLQuota.Lookup(_sharedQuota, userId, _deepLService);
                     if (_accountScoped) _deepLService.UseAccountKey(userSettings?.DeepLApiKey);
                     return _deepLService;
             }

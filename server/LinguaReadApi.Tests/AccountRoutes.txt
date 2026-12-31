@@ -72,6 +72,7 @@ GET api/Words/{id} Study
 GET api/accounts/controls Operator
 GET api/accounts/invites Operator
 GET api/accounts/learners Operator
+GET api/accounts/shared-deepl Study
 GET api/activity/audiobookprogress/{bookId} Study
 GET api/activity/audiolessonprogress/{textId} Study
 GET api/activity/listening Study
@@ -219,6 +220,7 @@ PUT api/UserSettings Study
 PUT api/UserSettings/audiobook-progress Study
 PUT api/Words/{id} Study
 PUT api/accounts/controls Operator
+PUT api/accounts/shared-deepl Operator
 PUT api/activity/audiobookprogress Study
 PUT api/activity/audiolessonprogress Study
 PUT api/bookmarks/{textId:int}/{sentenceIndex:int} Study

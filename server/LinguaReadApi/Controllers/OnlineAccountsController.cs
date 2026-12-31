@@ -1,4 +1,5 @@
 using LinguaReadApi.Authorization;
+using LinguaReadApi.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -61,6 +62,24 @@ public sealed class OnlineAccountsController(AccountRuntime runtime, OnlineAccou
 [ApiController, Authorize, Route("api/accounts"), RequestSizeLimit(8192)]
 public sealed class OperatorAccountsController(AccountRuntime runtime, OnlineAccounts accounts) : ControllerBase
 {
+    [HttpGet("shared-deepl")]
+    public async Task<IActionResult> SharedDeepL([FromServices] SharedDeepLQuota quota)
+    {
+        if (runtime.Mode != AccountMode.Online) return NotFound();
+        if (VerifiedAccountSession.Get(HttpContext) is not { } session) return Unauthorized();
+        return Ok(await quota.StatusAsync(session.Access));
+    }
+
+    [HttpPut("shared-deepl")]
+    public async Task<IActionResult> SharedDeepL(SharedDeepLPolicy policy, [FromServices] SharedDeepLQuota quota)
+    {
+        if (runtime.Mode != AccountMode.Online) return NotFound();
+        if (VerifiedAccountSession.Get(HttpContext) is not { IsOperator: true } session) return Forbid();
+        if (!await quota.ConfigureAsync(session.Access.UserId, policy))
+            return BadRequest(new { message = "Check your limits and save your DeepL key before enabling sharing." });
+        return Ok(await quota.StatusAsync(session.Access));
+    }
+
     [HttpGet("learners")]
     public async Task<ActionResult<IReadOnlyList<LearnerAccount>>> Learners()
     {

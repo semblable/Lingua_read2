@@ -83,8 +83,6 @@ public class WiktionaryTranslationServiceTests
 
         Assert.Equal(string.Empty, await service.TranslateTextAsync("chien", sourceLang, "EN"));
         Assert.Empty(await service.GetDefinitionsAsync("chien", sourceLang));
-        var batch = await service.TranslateBatchAsync(new List<string> { "chien" }, "EN", sourceLang);
-        Assert.Equal(string.Empty, batch["chien"]);
     }
 
     [Fact]
@@ -130,16 +128,15 @@ public class WiktionaryTranslationServiceTests
     }
 
     [Fact]
-    public async Task TranslateBatch_MapsEachWord()
+    public async Task TranslateBatch_RejectsBeforeAnyRequest()
     {
-        var handler = new StubHandler(_ => Ok(ChienJson));
+        var calls = 0;
+        var handler = new StubHandler(_ => { calls++; return Ok(ChienJson); });
         using var httpClient = new HttpClient(handler, disposeHandler: false);
         var service = CreateService(httpClient);
-
-        var result = await service.TranslateBatchAsync(new List<string> { "chien", "chat" }, "EN", "fr");
-
-        Assert.Equal("dog", result["chien"]);
-        Assert.Equal("dog", result["chat"]);
+        await Assert.ThrowsAsync<TranslationProviderNotConfiguredException>(
+            () => service.TranslateBatchAsync(["chien", "chat"], "EN", "fr"));
+        Assert.Equal(0, calls);
     }
 
     [Fact]
@@ -172,17 +169,6 @@ public class WiktionaryTranslationServiceTests
 
         Assert.Equal("dog", result);
         Assert.Equal(2, calls);
-    }
-
-    [Fact]
-    public async Task TranslateBatch_RateLimited_Throws()
-    {
-        var handler = new StubHandler(_ => RateLimited(retryAfterSeconds: 10));
-        using var httpClient = new HttpClient(handler, disposeHandler: false);
-        var service = CreateService(httpClient);
-
-        await Assert.ThrowsAsync<WiktionaryRateLimitException>(
-            () => service.TranslateBatchAsync(new List<string> { "chien", "chat" }, "EN", "fr"));
     }
 
     [Fact]

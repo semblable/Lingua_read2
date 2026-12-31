@@ -53,16 +53,6 @@ namespace LinguaReadApi.Services
         private const string UnsetSecretSentinel = "SET_IN_DOTENV";
         // Keep glosses short; a clicked word does not need every sense.
         private const int MaxSensesPerGloss = 3;
-        // Politeness / latency cap when fanning a batch out into individual requests. Wikimedia's
-        // anonymous REST guidance is 3 or fewer concurrent requests; authenticating does not lift
-        // the concurrency advice, so keep this at 3 regardless of token.
-        private const int MaxConcurrentRequests = 3;
-        // Wiktionary has no batch endpoint, so a batch becomes one upstream request per word — all
-        // from the server's single shared IP. Cap the fan-out per call so a very large
-        // auto-translate-on-open can't hammer Wikimedia into rate-limiting (or blocking) the whole
-        // instance, and to bound latency. Words past the cap are left untranslated (same as a
-        // not-found), which the reader already handles gracefully.
-        private const int MaxBatchLookups = 200;
         // On HTTP 429 we honor Retry-After once, but never wait longer than this — a clicked
         // word should fail fast rather than hang. Used as the fallback delay when the header
         // is absent.
@@ -122,68 +112,9 @@ namespace LinguaReadApi.Services
             return BuildGloss(entries);
         }
 
-        public async Task<Dictionary<string, string>> TranslateBatchAsync(List<string> words, string targetLang, string? sourceLang = null)
-        {
-            var translations = new Dictionary<string, string>();
-            if (words == null || words.Count == 0)
-            {
-                return translations;
-            }
-
-            // Wiktionary has no batch endpoint, so issue per-word requests with a bounded
-            // concurrency to stay polite and avoid rate limiting on auto-translate-on-open.
-            using var gate = new SemaphoreSlim(MaxConcurrentRequests);
-            // If any word gets rate-limited, cancel the in-flight siblings and surface a single
-            // rate-limit error rather than silently returning a half-empty batch.
-            using var cts = new CancellationTokenSource();
-            var rateLimited = 0;
-            var distinctWords = words.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct().ToList();
-            if (distinctWords.Count > MaxBatchLookups)
-            {
-                _logger.LogWarning(
-                    "Wiktionary batch has {Count} words, above the per-request cap of {Cap}; the extra words are skipped.",
-                    distinctWords.Count, MaxBatchLookups);
-                distinctWords = distinctWords.Take(MaxBatchLookups).ToList();
-            }
-
-            var lookups = distinctWords.Select(async word =>
-            {
-                await gate.WaitAsync();
-                try
-                {
-                    var entries = await FetchEntriesAsync(word, sourceLang, cts.Token);
-                    return (word, gloss: (string?)BuildGloss(entries));
-                }
-                catch (WiktionaryRateLimitException)
-                {
-                    Interlocked.Exchange(ref rateLimited, 1);
-                    cts.Cancel();
-                    return (word, gloss: null);
-                }
-                catch (OperationCanceledException)
-                {
-                    return (word, gloss: null);
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            });
-
-            var results = await Task.WhenAll(lookups);
-
-            if (Volatile.Read(ref rateLimited) == 1)
-            {
-                throw new WiktionaryRateLimitException();
-            }
-
-            foreach (var (word, gloss) in results)
-            {
-                translations[word] = gloss ?? string.Empty;
-            }
-
-            return translations;
-        }
+        public Task<Dictionary<string, string>> TranslateBatchAsync(List<string> words, string targetLang, string? sourceLang = null) =>
+            throw new TranslationProviderNotConfiguredException("Wiktionary",
+                "Wiktionary supports individual lookups only. Choose a provider with a personal key for bulk translation.");
 
         /// <summary>
         /// Returns structured definitions (part of speech + senses) for the optional rich
@@ -302,7 +233,6 @@ namespace LinguaReadApi.Services
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
-                    // A sibling lookup in the batch hit a rate limit and cancelled the rest.
                     throw;
                 }
                 catch (Exception ex)

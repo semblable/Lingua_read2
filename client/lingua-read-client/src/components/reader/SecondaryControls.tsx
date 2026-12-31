@@ -1,3 +1,4 @@
+import { canBulkTranslate } from '../../utils/bulkTranslation';
 import React from 'react';
 import { Button, Dropdown, Spinner } from 'react-bootstrap';
 import type { Settings } from '../../contexts/SettingsContext';
@@ -48,11 +49,11 @@ const SecondaryControls = React.memo((props: SecondaryControlsProps) => {
         <Button variant="outline-secondary" size="sm" onClick={handleOpenSummaryPopup} disabled={isSummarizing}>
           {isSummarizing ? <Spinner size="sm" /> : 'Summarize'}
         </Button>
-        <Button variant="outline-secondary" size="sm" onClick={handleTranslateUnknownWords}
+        {canBulkTranslate(globalSettings) && <Button variant="outline-secondary" size="sm" onClick={handleTranslateUnknownWords}
           disabled={translatingUnknown || !wordsReady}
           title={`Translate unknown/learning words; new ones are saved as ${WORD_STATUS_LABELS[(globalSettings.autoTranslateWordStatus || 5) as WordStatus] ?? 'Known'}`}>
           {translatingUnknown ? <Spinner size="sm" /> : 'Auto ?'}
-        </Button>
+        </Button>}
       </>}
       <ReaderAppearance {...props} />
       {text && !loading && <Dropdown className="reader-lesson-menu">

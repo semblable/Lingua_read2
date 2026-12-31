@@ -40,6 +40,7 @@ namespace LinguaReadApi.Data
 
         public DbSet<User> Users { get; set; }
         public DbSet<AccountInstallation> AccountInstallations { get; set; }
+        public DbSet<AccountDeepLQuota> AccountDeepLQuotas { get; set; }
         public DbSet<AccountAccess> AccountAccess { get; set; }
         public DbSet<AccountEmailClaim> AccountEmailClaims { get; set; }
         public DbSet<AccountEnrollment> AccountEnrollments { get; set; }
@@ -84,6 +85,8 @@ namespace LinguaReadApi.Data
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<AccountDeepLQuota>()
+                .HasOne<AccountAccess>().WithOne().HasForeignKey<AccountDeepLQuota>(q => q.UserId);
             AccountModel.Configure(modelBuilder);
 
             modelBuilder.Entity<LessonStudyEvent>().HasIndex(e => new { e.UserId, e.ClientEventId }).IsUnique();

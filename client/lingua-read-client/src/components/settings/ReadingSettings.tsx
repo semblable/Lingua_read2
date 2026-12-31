@@ -1,4 +1,6 @@
-import { isMultiUser } from '../../utils/accountSession';
+import SharedDeepLSettings from './SharedDeepLSettings';
+import { canBulkTranslate } from '../../utils/bulkTranslation';
+import { accountSession, isOfflineAccountSession, isMultiUser } from '../../utils/accountSession';
 import React from 'react';
 import { Form } from 'react-bootstrap';
 import type { Settings } from '../../contexts/SettingsContext';
@@ -31,6 +33,7 @@ const ReadingSettings = ({
   onSaveProviderKey,
   onClearProviderKey
 }: ReadingSettingsProps) => {
+  const bulk = canBulkTranslate(settings);
   return (
     <>
       <div className="settings-control-group">
@@ -117,7 +120,8 @@ const ReadingSettings = ({
             type="switch"
             name="autoTranslateOnOpen"
             label="Translate all unknown words when opening a text"
-            checked={settings.autoTranslateOnOpen}
+            checked={bulk && settings.autoTranslateOnOpen}
+            disabled={!bulk}
             onChange={handleChange}
           />
         </Form.Group>
@@ -126,6 +130,7 @@ const ReadingSettings = ({
           <Form.Label>Save automatically translated words as</Form.Label>
           <Form.Select
             name="autoTranslateWordStatus"
+            disabled={!bulk}
             value={settings.autoTranslateWordStatus}
             onChange={handleChange}
             aria-describedby="autoTranslateWordStatusHelp"
@@ -137,8 +142,9 @@ const ReadingSettings = ({
             ))}
           </Form.Select>
           <Form.Text id="autoTranslateWordStatusHelp" className="d-block text-muted">
-            Applies to new words saved by the reader&apos;s Auto ? button or when translating on open.
-            Saved words keep their status. Statuses 1–4 can also create flashcards.
+            {bulk ? <>Applies to new words saved by the reader&apos;s Auto ? button or when translating on open.
+              Saved words keep their status. Statuses 1–4 can also create flashcards.</>
+              : 'Bulk translation is unavailable for Wiktionary and shared DeepL. Select a provider with a personal key.'}
           </Form.Text>
         </Form.Group>
 
@@ -188,8 +194,7 @@ const ReadingSettings = ({
               className="mb-0"
               helpText={
                 <>
-                  A Wikimedia OAuth 2.0 access token raises the lookup rate limit from ~5 to ~10
-                  requests/second, which helps when translating many words at once. Create one at{' '}
+                  Wiktionary supports individual lookups only. Create an optional access token at{' '}
                   <a href="https://api.wikimedia.org/wiki/Authentication" target="_blank" rel="noopener noreferrer">
                     api.wikimedia.org
                   </a>{' '}
@@ -209,8 +214,16 @@ const ReadingSettings = ({
             onSave={onSaveProviderKey}
             onClear={onClearProviderKey}
             placeholder="Your DeepL Free or Pro key"
-            helpText="Use your own API key. Choose Wiktionary for word lookup without a key."
+            helpText="Your personal key takes priority. Choose Wiktionary for individual lookups without a key."
           />
+        )}
+
+        {settings.wordTranslationProvider === 'deepl' && (<>
+          <small>Translation by <a href="https://www.deepl.com/" target="_blank" rel="noopener noreferrer">DeepL</a>.
+            Avoid submitting personal information.</small>
+          {accountSession()?.accountMode === 'online' && !isOfflineAccountSession() &&
+            <SharedDeepLSettings personal={settings.hasDeepLApiKey} />}
+        </>
         )}
 
         {settings.wordTranslationProvider === 'azure' && (

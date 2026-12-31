@@ -6,21 +6,27 @@ umask 077
 # optional Discord/report webhook (set BACKUP_WEBHOOK_URL in .env; POSTs {"content": "..."} on failure).
 # /start marks the run begun; a bare ping marks success; /fail is sent by the EXIT trap
 # on any error. The monitor's grace period also catches this script never running at all.
-HC_URL="${HEALTHCHECK_URL:-}"
-hc() { [ -n "$HC_URL" ] && curl -fsS -m 10 --retry 3 "$HC_URL$1" 9>&- >/dev/null 2>&1 || true; }
 # notify MESSAGE: posts to BACKUP_WEBHOOK_URL (no-op while unset).
 # shellcheck source=backup/notify.sh
 . /notify.sh
+hc() {
+  [ -n "${HEALTHCHECK_URL:-}" ] || return 0
+  send_https "${HEALTHCHECK_URL%/}$1" 9>&- ||
+    echo "[backup] Heartbeat ${1:-success} delivery failed. Check HTTPS destination and connectivity." >&2
+}
 DUMP_PARTIAL=""
 on_exit() {
   code=$1
-  rm -f /tmp/rclone.conf
+  rm -f /tmp/rclone.conf || echo "[backup] Could not remove temporary configuration" >&2
   if [ -n "$DUMP_PARTIAL" ]; then
-    rm -f "$DUMP_PARTIAL"
+    rm -f "$DUMP_PARTIAL" || echo "[backup] Could not remove partial dump" >&2
   fi
   if [ "$code" -ne 0 ]; then
     hc /fail
-    notify "❌ LinguaRead backup (${BACKUP_ENV:-unknown}) FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')." 9>&-
+    if ! deliver_webhook "❌ LinguaRead backup (${BACKUP_ENV:-unknown}) FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')." 9>&-; then
+      # Keep one pending incident on the persistent volume until the watcher can deliver it.
+      touch /backups/.backup-alert-pending || echo "[backup] Could not queue failure alert" >&2
+    fi
   fi
 }
 trap 'on_exit $?' EXIT

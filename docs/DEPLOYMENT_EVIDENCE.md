@@ -1,10 +1,8 @@
 # Personal deployment and mobile evidence
 
-Status: **production measurement pending**. The maintainer reports acceptable personal use
-on an Oracle Cloud free-tier micro instance with swap enabled and solid mobile
-performance for their own workflow. Instance specifications and representative
-measurements have not yet been recorded here. This is not a capacity benchmark
-or a claim about concurrent users.
+**Production capacity measurement remains pending.** Earlier personal use
+on a small VM and the owner migration below establish single-owner operation.
+Measure concurrent study and imports before widening access.
 
 Copy the record below for each actual test. Publish only sanitized observations;
 keep hostnames, IP addresses, credentials, library contents, and raw system logs
@@ -12,6 +10,35 @@ private. Use an original/public-domain EPUB and distributable audio if publishin
 fixtures. Do not benchmark by importing private production data into this repo.
 
 ## Multi-user pilot
+
+### Phase 5 owner migration
+
+On 30 December 2026 the owner moved to online mode. Checks covered the
+library, embedded media, vocabulary, translations, reading and listening
+positions, review history, HTTPS, email verification and fresh sign-in
+after restart. Offline recovery passed before and after conversion.
+Registration, invitations and learner access stayed closed. The overnight
+restore verified a pre-conversion backup. A scheduled online backup needs
+its own restore check.
+
+Staging uses a dedicated legacy owner and local backups. The public HTTPS
+login and optional private tunnel use separate certificates. CI tests online
+conversion, mail and rollback in disposable environments. Production promotion
+remains manual.
+
+| Commit | Staging run | Result |
+| --- | --- | --- |
+| `ef133939` | [52777249310](https://github.com/semblable/Lingua_read2/actions/runs/52777249310) | 13/13, first automatic private deployment |
+| `e8193ad6` | [52779569082](https://github.com/semblable/Lingua_read2/actions/runs/52779569082) | 13/13, combined Actions and Dozzle updates |
+| `6de03afe` | [52781921007](https://github.com/semblable/Lingua_read2/actions/runs/52781921007) | 13/13, auto-merge policy and synthetic database guards |
+| `31ec0904` | [52948647513](https://github.com/semblable/Lingua_read2/actions/runs/52948647513) | 13/13, public HTTPS login and separate API outbound network |
+
+On 31 December a fresh Edge profile signed into the staging library. The
+automatic deployment preserved the test account and study totals. Host
+checks confirmed the image revisions and a readable pre-deployment database
+dump. External checks verified trusted HTTPS, rejection of anonymous requests
+for the library, vocabulary and media, authenticated image and audio byte
+ranges, and a live Wiktionary lookup. Paid requests were not tested.
 
 ### Phase 5 review
 
@@ -24,7 +51,7 @@ the synthetic restore and cutover drill, staging deployment and external smoke.
 | `7ae52181` | [52009792666](https://github.com/semblable/Lingua_read2/actions/runs/52009792666/job/160812557116) | Restore recovery, logger shutdown and offline lease cleanup |
 | `eb8d55ec` | [52016236842](https://github.com/semblable/Lingua_read2/actions/runs/52016236842/job/160832990716) | Archive validation, quotas and concurrent transfers |
 
-Staging smoke tolerates self-signed certificates. Check trusted HTTPS and
+Those December 26 smoke tests tolerated self-signed certificates. Check trusted HTTPS and
 mail separately before enrollment. Keep real checkpoint records and all
 identifiers private. Follow the [owner cutover checks](BACKUP_AND_UPGRADE.md#owner-upgrade-and-invite-only-cutover)
 before promotion or conversion.

@@ -1,14 +1,18 @@
 # Multi-user pilot
 
-This build is for isolated evaluation. Existing single-owner databases keep
-their owner. The [rollout plan](MULTI_USER_IMPLEMENTATION_PLAN.md) defines the
-release checks still required. Use a disposable project and a separate browser
-profile for testing. Keep production invitations closed.
+The [owner migration](DEPLOYMENT_EVIDENCE.md#phase-5-owner-migration) is complete.
+Keep registration, invitations and learner access closed. Run multi-account
+tests in a disposable project with separate browser profiles. The
+[rollout plan](MULTI_USER_IMPLEMENTATION_PLAN.md#release-gates-by-mode)
+defines the checks for wider access.
 
 ## Release evidence and remaining work
 
-The [21 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
-supersedes earlier checklists. [Staging 50888046972](https://github.com/semblable/Lingua_read2/actions/runs/50888046972)
+See [current staging](#current-staging) for what to test before promotion.
+The following results cover earlier pilot releases.
+
+In the [21 December release matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix),
+[Staging 50888046972](https://github.com/semblable/Lingua_read2/actions/runs/50888046972)
 passed 13/13 jobs at `e3c22506`. The [review follow-up](DEPLOYMENT_EVIDENCE.md#review-follow-up-on-21-december)
 records the tested image digests and workstation results.
 [Staging 50874927220](https://github.com/semblable/Lingua_read2/actions/runs/50874927220)
@@ -16,8 +20,7 @@ passed 13/13 jobs at `94ab48bc`, following [50627157206](https://github.com/semb
 at `73ac66b4` (including both recovery drills) and [50760611931](https://github.com/semblable/Lingua_read2/actions/runs/50760611931)
 at `0fc6b2c3`, both also 13/13. See the [workstation follow-up](DEPLOYMENT_EVIDENCE.md#workstation-follow-up)
 for trusted pilot TLS, phone network checks, touch emulation and disk pressure.
-Staging deploys the existing legacy site. A green run
-does not open either new mode for general use.
+Those runs deployed the former legacy site.
 
 [Staging run 49041812114](https://github.com/semblable/Lingua_read2/actions/runs/49041812114)
 passed for `7d4ea3ef` on `dev`, including PostgreSQL 18.7, both Chromium shards,
@@ -268,8 +271,37 @@ Keep the old domain under operator control until links can no longer be used.
 
 ## Deployment and refresh safeguards
 
-Managed staging disables production refresh and uses a credential-free local
-backup alias. Deploy and any older staging refresh share an exclusive file lock on the
+### Current staging
+
+Pushes to `dev` run [Staging](../.github/workflows/staging.yml).
+Test reading, vocabulary, reviews, progress, media and provider lookups on
+the persistent `legacy-owner` account. [Production promotion](../.github/workflows/promote-prod.yml)
+is manual and reuses the selected images. Production runs in `online` mode.
+
+For changes to sign-in, session handling, permissions or account-specific
+storage, also exercise the affected flow in a disposable `online` installation.
+[CI](../.github/workflows/_ci-build.yml) checks online accounts over HTTPS
+with an internal mail sink. The [conversion drill](../verification/online_cutover.py)
+covers enrollment, study data, learner isolation and rollback. Real email
+delivery requires a separate check.
+
+The [host command](../ops/deploy_staging.py) accepts three CI image digests,
+checks the dedicated database and reviewed configuration, and verifies the
+HTTPS binding, internal readiness and anonymous library denial. The login
+is reachable over public HTTPS. The operator can also use a private tunnel.
+Check trusted public TLS and anonymous denial for library and media after
+proxy changes. The host pins the installation, generation and test owner
+so study data persists across releases. Backups stay local. Keep production
+credentials and database dumps off staging. There is no automatic data sync.
+
+The API has a separate outbound network for provider tests. Use test
+credentials and sample text. Discord reports, Hardcover writes and scheduled
+feeds stay disabled. Use disposable CI fixtures for online accounts and mail.
+
+### Historical staging refresh
+
+The following safeguards apply only to older refresh-enabled installations.
+Deployment and refresh share an exclusive file lock on the
 Compose project's `backup_data` volume. The first upgrade also acquires the
 running older sidecar's private lock. The deploy checks the durable
 `/backups/prod-refresh/cutover` marker even if the backup container has
@@ -281,6 +313,8 @@ If a cutover marker remains, keep staging offline. Preserve the entire
 `prod-refresh` directory. Compare the recorded database OIDs, media snapshot
 and installation record. Recover a matching set and verify it in isolation
 before clearing the marker. Never remove the marker to bypass a failed check.
+
+### Production deployment
 
 Before recreating the API, deployment stages uploaded Compose files and `.env`
 updates under `.deploy-staging` (with `BACKUP_ENV` preserved for the backup

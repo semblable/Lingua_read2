@@ -2,11 +2,16 @@
 
 ## First milestone
 
-**Phase 5 implementation and synthetic checks complete.** The
-[owner upgrade and invite-only cutover](BACKUP_AND_UPGRADE.md#owner-upgrade-and-invite-only-cutover)
-still requires the actual offline checkpoint, isolated rehearsal and operator
-sign-off. The early milestones below describe the original rollout sequence.
-For current capabilities see the [pilot guide](MULTI_USER_PILOT.md#choose-a-mode).
+**30 December 2026 — Phase 5 owner migration complete.** The owner verified
+sign-in after restart and the offline recovery checks passed. Registration,
+invitations and learner access remain closed. See the
+[deployment evidence](DEPLOYMENT_EVIDENCE.md#phase-5-owner-migration)
+and the [gates for any wider rollout](#release-gates-by-mode).
+
+The milestones below describe the original rollout sequence. The
+[owner upgrade procedure](BACKUP_AND_UPGRADE.md#owner-upgrade-and-invite-only-cutover)
+applies to installations that still need conversion. For current capabilities
+see the [pilot guide](MULTI_USER_PILOT.md#choose-a-mode).
 
 Give each person a private library, vocabulary, saved sentences, review schedule,
 settings, and progress on the existing React, .NET, and PostgreSQL stack. The
@@ -545,7 +550,7 @@ existing legacy offline smoke tests passing.
 ## Phase 4 — Verify and roll out
 
 The [21 December matrix](DEPLOYMENT_EVIDENCE.md#phase-4-release-matrix)
-tracks current results. Staging passed all 13 jobs at `e3c22506`, including
+records the Phase 4 results. Staging passed all 13 jobs at `e3c22506`, including
 the independent recovery job shared by PR and staging builds.
 All three image jobs depend on it. Keep the existing fresh-install defaults
 and production invitations closed until the corresponding gates pass.
@@ -634,8 +639,8 @@ remaining external checks and release digests in
    completed steps durably. Keep old writers stopped. Run the guarded upgrade
    and verify identity, counts, sample content, decryption, media, sessions
    and policy denials. Verify the public URL with trusted TLS online. Keep
-   invitations closed until the operator passes these checks. Admit one
-   learner, observe next-day review, then expand.
+   invitations closed after owner conversion. A wider pilot requires a
+   separate decision after the [release gates](#release-gates-by-mode) pass.
 4. **Stop on failure.** Any cross-account disclosure or write, unexpected
    outbound action, failed revocation or inconsistent migration stops rollout.
    Pause access and background work, retain redacted evidence and reconcile
@@ -761,7 +766,7 @@ ownership boundaries or release gates above:
   enforcement; hardened `backup.sh` / `refresh-from-prod.sh` / `health-watch.sh`
   (umask `077`, atomic partial dumps, crash-loop checks); and added synthetic
   regression tests for server, Postgres, client and Docker backup paths.
-- **Remaining open external and operational gates:** Staging/production TLS
+- **Gates outstanding at that review.** Staging/production TLS
   validation, real external SMTP delivery and wall-clock next-day study remain
   open for `online`; target workstation LAN-denial verification remains open for
   `shared-local`; production environment/workflow records and physical phone

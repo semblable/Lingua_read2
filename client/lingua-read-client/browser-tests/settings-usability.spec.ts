@@ -36,6 +36,17 @@ async function setManualScroll(heading: Locator) {
   });
 }
 
+test('navigation menus open above the sticky settings header', { tag: '@desktop-only' }, async ({ page, openSettings }) => {
+  await openSettings();
+  for (const id of ['account-dropdown', 'add-content-dropdown', 'srs-dropdown']) {
+    await page.locator('#' + id).click();
+    const firstItem = page.locator('.app-navigation .dropdown-menu.show .dropdown-item').first();
+    await firstItem.click({ trial: true, timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await expect(firstItem).toBeHidden();
+  }
+});
+
 test('settings navigation stays reachable, tracks scrolling and focuses the destination', async ({ page, openSettings }, info) => {
   await openSettings();
   await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();

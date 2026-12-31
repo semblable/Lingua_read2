@@ -1,4 +1,4 @@
-"""Root-owned forced SSH command for the private synthetic Compose project."""
+"""Root-owned forced SSH command for the separate staging Compose project."""
 import hashlib
 import json
 import os
@@ -14,6 +14,7 @@ ORIGIN = "synthetic.linguaread.invalid"
 NGINX = "client/lingua-read-client/nginx.ssl.conf"
 CONFIG = ("docker-compose.yml", "docker-compose.prod.yml", NGINX, "ops/validate_deploy.py")
 SERVICES = ("api", "nginx", "backup")
+BRIDGES = {"api": "outbound", "nginx": "web"}
 
 
 def require(ok):
@@ -59,15 +60,25 @@ def check_config(cfg):
     services = cfg["services"]
     require(cfg["name"] == PROJECT and set(services) == {"db", *SERVICES})
     networks = cfg["networks"]
-    require(set(networks) == {"default", "outbound"} and networks["default"]["internal"])
-    require(not networks["outbound"].get("internal"))
+    require(set(networks) == {"default", *BRIDGES.values()} and networks["default"]["internal"])
+    require(all(not networks[key].get("internal") for key in BRIDGES.values()))
     for key, network in networks.items():
         require(network["name"] == PROJECT + "_" + key and not network.get("external")
                 and network.get("driver", "bridge") == "bridge")
     for name, service in services.items():
-        allowed = {"default", "outbound"} if name == "api" else {"default"}
+        allowed = {"default", BRIDGES[name]} if name in BRIDGES else {"default"}
         require(set(service.get("networks", {})) == allowed and not service.get("network_mode"))
-        require(not service.get("ports") and not service.get("privileged") and service["pull_policy"] == "never")
+        require(not service.get("privileged") and service["pull_policy"] == "never")
+        if name == "nginx":
+            ports = service.get("ports", [])
+            require(len(ports) == 1 and isinstance(ports[0], dict))
+            port = ports[0]
+            require(port.get("protocol") == "tcp" and port.get("published") == "443"
+                    and port.get("target") == 9443 and port.get("host_ip") == "0.0.0.0")
+            require(any(v.get("target") == "/etc/nginx/nginx.conf"
+                        and v["source"] == str(ROOT / "staging-public.conf") for v in service["volumes"]))
+        else:
+            require(not service.get("ports"))
         for mount in service["volumes"]:
             if mount["type"] == "volume":
                 volume = cfg["volumes"][mount["source"]]
@@ -109,10 +120,10 @@ def check_db(db):
 
 def verify(cfg, db):
     network = PROJECT + "_default"
-    outbound = PROJECT + "_outbound"
-    net, uplink = json.loads(run("docker", "network", "inspect", network, outbound))
+    bridges = {name: PROJECT + "_" + key for name, key in BRIDGES.items()}
+    net, *other = json.loads(run("docker", "network", "inspect", network, *bridges.values()))
     require(net["Internal"] and len(net["Containers"]) == 4 and db in net["Containers"])
-    require(uplink["Driver"] == "bridge" and not uplink["Internal"])
+    links = {item["Name"]: item for item in other}
     rows = json.loads(run("docker", "inspect", *net["Containers"]))
     seen = set()
     for row in rows:
@@ -121,11 +132,17 @@ def verify(cfg, db):
         image = cfg["services"][name]["image"]
         require(row["Image"] == json.loads(run("docker", "image", "inspect", image))[0]["Id"])
         require(row["State"]["Running"] and row["State"].get("Health", {}).get("Status", "healthy") == "healthy")
-        require(not row["HostConfig"]["PortBindings"] and not row["HostConfig"]["Privileged"])
-        expected = {network, outbound} if name == "api" else {network}
+        require(not row["HostConfig"]["Privileged"])
+        ports = row["HostConfig"]["PortBindings"] or {}
+        public = {"9443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "443"}]}
+        require(ports == (public if name == "nginx" else {}))
+        expected = {network}
+        if name in bridges:
+            expected.add(bridges[name])
+            link = links[bridges[name]]
+            require(link["Driver"] == "bridge" and not link["Internal"])
+            require(set(link["Containers"]) == {row["Id"]})
         require(set(row["NetworkSettings"]["Networks"]) == expected)
-        if name == "api":
-            require(set(uplink["Containers"]) == {row["Id"]})
         if name == "nginx":
             addr = row["NetworkSettings"]["Networks"][network]["IPAddress"]
     require(seen == set(cfg["services"]))
@@ -147,7 +164,7 @@ def deploy():
     lock = open(".deploy.lock", "a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     approved = json.loads(Path("approved.json").read_bytes())
-    require(set(approved) == {*CONFIG, "staging-isolated.yml", "staging-crontab", ".env",
+    require(set(approved) == {*CONFIG, "staging-isolated.yml", "staging-public.conf", "staging-crontab", ".env",
                               "certs/fullchain.pem", "certs/privkey.pem", "secrets/staging-local.conf"})
     for name, digest in approved.items():
         path = ROOT / name

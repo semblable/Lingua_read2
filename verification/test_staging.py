@@ -47,17 +47,28 @@ class Staging(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.release(invalid, config)
 
+    @patch.object(stage, "ROOT", Path(__file__).resolve().parent)
     def test_isolation(self):
         services = {k: {"pull_policy": "never", "volumes": [], "networks": {"default": {}}}
                     for k in ("api", "backup", "db", "nginx")}
         services["api"]["networks"]["outbound"] = {}
+        services["nginx"]["networks"]["web"] = {}
+        services["nginx"]["ports"] = [{"host_ip": "0.0.0.0", "target": 9443, "published": "443", "protocol": "tcp"}]
+        services["nginx"]["volumes"] = [{"type": "bind", "source": str(stage.ROOT / "staging-public.conf"),
+                                         "target": "/etc/nginx/nginx.conf", "read_only": True}]
         services["api"]["environment"] = {"NewsFeeds__Disabled": "true", "Discord__Enabled": "false",
                                           "ExternalWrites__Disabled": "true", "Mail__Host": ""}
         services["backup"]["environment"] = {"DOCKER_HOST": "unix:///nonexistent/socket"}
         networks = {"default": {"name": stage.PROJECT + "_default", "internal": True},
+                    "web": {"name": stage.PROJECT + "_web", "driver": "bridge"},
                     "outbound": {"name": stage.PROJECT + "_outbound", "driver": "bridge"}}
         cfg = {"name": stage.PROJECT, "networks": networks, "services": services}
         stage.check_config(cfg)
+        for field, value in [("target", 8443), ("published", "80"), ("protocol", "udp")]:
+            unsafe = copy.deepcopy(cfg)
+            unsafe["services"]["nginx"]["ports"][0][field] = value
+            with self.assertRaises(ValueError):
+                stage.check_config(unsafe)
         for name in services:
             unsafe = copy.deepcopy(cfg)
             unsafe["services"][name]["networks"] = {"default"} if name == "api" else {"default", "outbound"}
@@ -68,7 +79,8 @@ class Staging(unittest.TestCase):
             unsafe["networks"]["outbound"].update(change)
             with self.assertRaises(ValueError):
                 stage.check_config(unsafe)
-        for service, override in [("nginx", {"ports": [443]}), ("api", {"privileged": True}),
+        for service, override in [("nginx", {"ports": [443]}), ("api", {"ports": [5000]}),
+                                  ("api", {"privileged": True}),
                                   ("backup", {"volumes": [{"type": "bind", "source": "/var/run/docker.sock",
                                                            "read_only": True}]})]:
             unsafe = copy.deepcopy(cfg)

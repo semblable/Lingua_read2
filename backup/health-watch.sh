@@ -110,8 +110,9 @@ else
 fi
 if [ -n "$ids" ]; then
   # One inspect for all ids; one that vanished in between (a deploy recreating it) is just skipped.
+  # Docker omits Health on services without a healthcheck. Direct field access drops those rows.
   # shellcheck disable=SC2086 # one argument per id
-  inspect=$(docker inspect --format '{{.Id}}|{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.State.ExitCode}}' $ids 2>/dev/null) || true
+  inspect=$(docker inspect --format '{{.Id}}|{{.Name}}|{{.State.Status}}|{{with index .State "Health"}}{{.Status}}{{else}}none{{end}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.State.ExitCode}}' $ids 2>/dev/null) || true
   while IFS='|' read -r id name status health oom count exit_code; do
     [ -n "$id" ] || continue
     name=${name#/}

@@ -90,7 +90,11 @@ port binding with its HTTPS server ports (Compose 2.24.4 or later is required).
 ---
 
 ### 3. Translation & AI Provider Keys
-Configure server-level word translation below. Save credentials for AI generation and sentence translation in the app's AI Provider settings. [AI provider setup](#5-advanced-ai-translation--overrides)
+The server-level DeepL variable applies to legacy owner mode. In online mode, open **Settings → Reading → Word lookup** and choose **DeepL**. The operator can save a key, enable sharing and select **Save shared limits**. Sharing starts off. It does not open registration or learner access.
+
+The defaults are 50,000 source characters per learner and 250,000 across all learners per UTC calendar month. All study languages count together. A shared lookup sends just the selected term (up to 100 Unicode code points). Each attempt counts, including failed requests. Changing limits or toggling sharing keeps the current month's usage. These local limits do not track the provider's billing cycle, operator activity or other applications.
+
+Personal keys take priority, including when a request fails. Shared DeepL and Wiktionary allow individual lookups only. AI generation and sentence translation always use personal AI settings. [AI provider setup](#5-advanced-ai-translation--overrides)
 
 | Variable Name | Default Value | Description |
 | :--- | :--- | :--- |

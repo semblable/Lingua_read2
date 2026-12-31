@@ -1,4 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { SettingsContext } from '../../contexts/SettingsContext';
+import { isMultiUser } from '../../utils/accountSession';
+import { Fragment, useContext, useEffect, useRef, useState } from 'react';
 import { Spinner } from 'react-bootstrap';
 import { getWordDefinition, translateText } from '../../utils/api/translation';
 import { generateSrsCardTranslations } from '../../utils/api/srsCardContent';
@@ -73,6 +75,8 @@ export default function SrsRetranslateTray({
   const aiAbortRef = useRef<AbortController | null>(null);
   const currentTranslationRef = useRef(currentTranslation);
   const normalizedProvider = (wordTranslationProvider ?? '').trim().toLowerCase();
+  const { settings } = useContext(SettingsContext);
+  const contextualDeepL = normalizedProvider === 'deepl' && (!isMultiUser() || settings.hasDeepLApiKey);
   const isWiktionary = normalizedProvider === 'wiktionary';
   const isEnglishTarget = isEnglishCode(targetLanguageCode);
   const trimmedContext = sentenceContext?.trim();
@@ -138,7 +142,7 @@ export default function SrsRetranslateTray({
         if (translateRes.status === 'fulfilled') {
           const text = translateRes.value?.translatedText?.trim();
           if (text) {
-            next.push({ text, source: label, sentenceContext: normalizedProvider === 'deepl' ? lookupContext : undefined });
+            next.push({ text, source: label, sentenceContext: contextualDeepL ? lookupContext : undefined });
           }
         }
         if (defineRes.status === 'fulfilled') {
@@ -176,7 +180,7 @@ export default function SrsRetranslateTray({
       aiAbortRef.current = null;
     };
   }, [cardId, term, sourceLanguageCode, targetLanguageCode, normalizedProvider, isWiktionary, isEnglishTarget,
-    lookupContext]);
+    contextualDeepL, lookupContext]);
 
   const handleAskAi = async () => {
     if (loadingInitial || aiStatus !== 'idle') return;

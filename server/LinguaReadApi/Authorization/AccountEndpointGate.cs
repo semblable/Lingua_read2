@@ -37,7 +37,8 @@ internal static class AccountRouteInventory
         Add(AccountEndpointAccess.Operator, "GET", "api/accounts", "learners", "invites", "controls");
         Add(AccountEndpointAccess.Operator, "POST", "api/accounts", "invites", "invites/{id:guid}/cancel",
             "invites/{id:guid}/reissue", "learners/{id:guid}/suspend", "learners/{id:guid}/reinstate");
-        Add(AccountEndpointAccess.Operator, "PUT", "api/accounts", "controls");
+        Add(AccountEndpointAccess.Operator, "PUT", "api/accounts", "controls", "shared-deepl");
+        Add(AccountEndpointAccess.Study, "GET", "api/accounts", "shared-deepl");
         Add(AccountEndpointAccess.Operator, "POST", "api/languages", "");
         Add(AccountEndpointAccess.Operator, "PUT", "api/languages", "{id}");
         Add(AccountEndpointAccess.Operator, "DELETE", "api/languages", "{id}");

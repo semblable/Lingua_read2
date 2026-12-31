@@ -261,6 +261,7 @@ builder.Services.AddScoped<DeepLTranslationService>();
 builder.Services.AddScoped<WiktionaryTranslationService>();
 builder.Services.AddScoped<AzureTranslationService>();
 builder.Services.AddScoped<GoogleTranslationService>();
+builder.Services.AddScoped<SharedDeepLQuota>();
 builder.Services.AddScoped<IWordTranslationServiceFactory, WordTranslationServiceFactory>();
 
 // Register the OpenAI-compatible provider services (OpenRouter, DeepSeek, ... see AiProviderCatalog)

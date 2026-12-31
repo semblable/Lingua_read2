@@ -299,6 +299,8 @@ internal static class InstallationStartup
         {
             all.RemoveWhere(x => x.StartsWith("Account", StringComparison.Ordinal) || x == "TermsImportReceipts");
         }
+        if (string.CompareOrdinal(applied, "20261231165036_SharedDeepLQuotas") < 0)
+            all.Remove("AccountDeepLQuotas");
         if (applied != LegacyBaseline && applied != AccountModesBaseline && applied != knownHistory[^1])
         {
             // Earlier supported releases legitimately have a subset of the

@@ -34,7 +34,7 @@ namespace LinguaReadApi.Services
 
         private const int MaxTextsPerRequest = 50;
         private const int MaxContextChars = 2000;
-        private const int MaxAttempts = 3;
+        private int MaxAttempts { get; set; } = 3;
         private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(5);
 
         // Per attempt. Well below the default HttpClient's 100 s, which used to be the only limit.
@@ -51,6 +51,16 @@ namespace LinguaReadApi.Services
             _apiKey = _accountScoped ? string.Empty : configuration["DeepL:ApiKey"] ?? string.Empty;
             const string freeEndpoint = "https://api-free.deepl.com/v2/translate";
             _apiUrl = _accountScoped ? freeEndpoint : configuration["DeepL:TranslateUrl"] ?? freeEndpoint;
+        }
+
+        // A shared reservation covers exactly one attempt. Keep the operator
+        // credential off the scoped personal service, including on failure.
+        internal Task<string> TranslateSharedAsync(string key, string text, string? sourceLang, string targetLang)
+        {
+            var lookup = (DeepLTranslationService)MemberwiseClone();
+            lookup.UseAccountKey(key);
+            lookup.MaxAttempts = 1;
+            return lookup.TranslateTextAsync(text, sourceLang, targetLang);
         }
 
         internal void UseAccountKey(string? apiKey)
@@ -301,7 +311,7 @@ namespace LinguaReadApi.Services
             }
 
             // Log if no translation was found (either API failed or returned empty)
-            _logger.LogWarning($"Could not get translation for '{text}' from batch response (Count: {batchResult.Count}).");
+            _logger.LogWarning("No DeepL translation returned (count {Count}).", batchResult.Count);
             return string.Empty; // Return empty if no translation found
         }
 

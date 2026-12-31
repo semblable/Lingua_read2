@@ -419,13 +419,16 @@ export function AccountPreferences() {
     <p><Link to="/settings/preferences">Reading, appearance, providers and integrations</Link></p>
     {result && <Alert role="status">{result}</Alert>}
     <Form onSubmit={save} key={settings.defaultLanguageId + '-' + settings.textSize + '-' + languages.length}>
-      <label className="d-block mb-3">Study language
-        <Form.Select name="language" required defaultValue={settings.defaultLanguageId || ''}>
+      <label className="d-block mb-0">Default study language
+        <Form.Select aria-describedby="study-language-help" name="language" required defaultValue={settings.defaultLanguageId || ''}>
           <option value="">Choose a preset</option>
           {languages.map(l => <option key={l.languageId} value={l.languageId}>{l.name}</option>)}
         </Form.Select>
       </label>
-      <label className="d-block mb-3">Reader text size
+      <Form.Text id="study-language-help" className="d-block mt-1 mb-3">
+        You can choose a different language for each new book, text or audio lesson.
+      </Form.Text>
+      <label className="d-block mb-3">Reader text size (px)
         <Form.Control name="size" type="number" defaultValue={settings.textSize} min={12} max={40} required />
       </label>
       <Button type="submit">Save preferences</Button>

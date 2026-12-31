@@ -141,6 +141,31 @@ namespace LinguaReadApi.Data.Migrations
                     b.ToTable("AccountBrowserSessions");
                 });
 
+            modelBuilder.Entity("LinguaReadApi.Models.AccountDeepLQuota", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("LearnerLimit")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Month")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TotalLimit")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Used")
+                        .HasColumnType("integer");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("AccountDeepLQuotas");
+                });
+
             modelBuilder.Entity("LinguaReadApi.Models.AccountEmailClaim", b =>
                 {
                     b.Property<string>("AddressKey")
@@ -2009,11 +2034,11 @@ namespace LinguaReadApi.Data.Migrations
                         .HasMaxLength(8000)
                         .HasColumnType("character varying(8000)");
 
-                    b.Property<int>("DefaultLanguageId")
-                        .HasColumnType("integer");
-
                     b.Property<string>("DeepLApiKey")
                         .HasColumnType("text");
+
+                    b.Property<int>("DefaultLanguageId")
+                        .HasColumnType("integer");
 
                     b.Property<int>("DiscordTimezoneOffsetMinutes")
                         .HasColumnType("integer");
@@ -2366,6 +2391,15 @@ namespace LinguaReadApi.Data.Migrations
                     b.HasOne("LinguaReadApi.Models.User", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LinguaReadApi.Models.AccountDeepLQuota", b =>
+                {
+                    b.HasOne("LinguaReadApi.Models.AccountAccess", null)
+                        .WithOne()
+                        .HasForeignKey("LinguaReadApi.Models.AccountDeepLQuota", "UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

@@ -31,7 +31,6 @@ namespace LinguaReadApi.Controllers
         private const int MaxAccountTranscriptBytes = 4 * 1024 * 1024;
         private const int MaxAccountAutoTranslateTerms = 200;
         private const int MaxTermLength = 100;
-        private const int WiktionaryMaxBatchLookups = 200;
 
         private static readonly HashSet<string> CyrillicOnlyLanguages = new(StringComparer.Ordinal)
         {
@@ -426,9 +425,6 @@ namespace LinguaReadApi.Controllers
                 ? "EN"
                 : settings.TranslationTargetLanguageCode;
             var wordTranslationService = await _wordTranslationServiceFactory.GetServiceForUserAsync(userId);
-            capped |= (wordTranslationService is WiktionaryTranslationService ||
-                       string.Equals(settings?.WordTranslationProvider?.Trim(), "wiktionary", StringComparison.OrdinalIgnoreCase))
-                      && candidateTerms.Count > WiktionaryMaxBatchLookups;
 
             Dictionary<string, string> translations;
             try
@@ -790,7 +786,8 @@ namespace LinguaReadApi.Controllers
                     try
                     {
                         var wordService = await _wordTranslationServiceFactory.GetServiceForUserAsync(userId);
-                        var fallbackSentence = await wordService.TranslateTextAsync(sentenceContext, language.Code, targetCode);
+                        var fallbackSentence = wordService is SharedDeepLQuota.Lookup or WiktionaryTranslationService
+                            ? null : await wordService.TranslateTextAsync(sentenceContext, language.Code, targetCode);
                         if (!string.IsNullOrWhiteSpace(fallbackSentence))
                         {
                             sentenceTranslation = fallbackSentence.Trim();

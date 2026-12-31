@@ -45,6 +45,11 @@ RESTARTS_FILE=$STATE_DIR/restarts   # "<container id> <restart count>" from the 
 LAST_RUN_FILE=$STATE_DIR/last-run   # epoch of the previous check: start of the OOM event window
 mkdir -p "$STATE_DIR"
 env_label="${BACKUP_ENV:-unknown}"
+if [ -f /backups/.backup-alert-pending ]; then
+  if deliver_webhook "❌ LinguaRead backup ($env_label) FAILED earlier. Initial notification failed. Check the backup log."; then
+    rm -f /backups/.backup-alert-pending
+  fi
+fi
 project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${HOSTNAME:-}" 2>/dev/null || true)
 case "$project" in
   ''|'<no value>'|*[!a-zA-Z0-9._-]*) project="${COMPOSE_PROJECT_NAME:-lingua-read}" ;;
@@ -209,20 +214,21 @@ for k in "${old_keys[@]}"; do
   [ -n "${msg[$k]+x}" ] || resolved+="${resolved:+; }${alerted[$k]}"
 done
 
+# Retain the previous observation on delivery failure, so the next check retries.
+if [ -n "$new_alerts" ]; then
+  deliver_webhook "🚨 LinguaRead ($env_label) health alert: $new_alerts${still_open:+ (still open: $still_open)}"
+fi
+if [ -n "$resolved" ]; then
+  if [ -z "$next_alerted" ]; then
+    deliver_webhook "✅ LinguaRead ($env_label) recovered, all checks passing. Cleared: $resolved"
+  else
+    deliver_webhook "✅ LinguaRead ($env_label) cleared: $resolved (still open: ${still_open:-see previous alert})"
+  fi
+fi
+
 printf '%s' "$next_pending" > "$PENDING_FILE"
 printf '%s' "$next_alerted" > "$ALERTED_FILE"
 if [ "$docker_ok" = 1 ]; then
   printf '%s' "$restarts_now" > "$RESTARTS_FILE"
   echo "$now_ts" > "$LAST_RUN_FILE"
-fi
-
-if [ -n "$new_alerts" ]; then
-  notify "🚨 LinguaRead ($env_label) health alert: $new_alerts${still_open:+ (still open: $still_open)}"
-fi
-if [ -n "$resolved" ]; then
-  if [ -z "$next_alerted" ]; then
-    notify "✅ LinguaRead ($env_label) recovered, all checks passing. Cleared: $resolved"
-  else
-    notify "✅ LinguaRead ($env_label) cleared: $resolved (still open: ${still_open:-see previous alert})"
-  fi
 fi

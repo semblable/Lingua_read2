@@ -42,10 +42,21 @@ esac
 EOF
 cat > /stubs/curl <<'EOF'
 #!/bin/sh
-# Captures JSON payloads sent to BACKUP_WEBHOOK_URL in /tmp/webhook.log, or simulates external health probes (-w).
+# Notifications pass the secret URL on stdin. The external probe uses -w directly.
+if [ "$1" = -q ]; then
+  read -r config || exit 1
+  case "$config" in
+    'url = "https://hc.test/'*) echo "$config" >> /tmp/heartbeat.log ;;
+    'url = "https://webhook.test/report"') ;;
+    *) echo unexpected >> /tmp/webhook.log; exit 1 ;;
+  esac
+  echo "${STUB_HTTP_STATUS:-204}"
+  [ -z "${STUB_CURL_ERROR:-}" ] || exit 28
+  case "${STUB_HTTP_STATUS:-204}" in 2??) ;; *) exit 0 ;; esac
+fi
 while [ $# -gt 0 ]; do
   if [ "$1" = -d ]; then printf '%s\n' "$2" >> /tmp/webhook.log; shift 2; continue; fi
-  if [ "$1" = -w ]; then printf '%b\n' "${STUB_PROBE_OUT:-200}"; exit "${STUB_PROBE_RC:-0}"; fi
+  if [ "$1" = -w ] && [ -z "$config" ]; then printf '%b\n' "${STUB_PROBE_OUT:-200}"; exit "${STUB_PROBE_RC:-0}"; fi
   shift
 done
 exit 0
@@ -81,7 +92,7 @@ seed "$DRIVE/logs/fixture/api-35d.log"     35
 cd /drive
 : > /tmp/webhook.log
 set +e
-BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup.log 2>&1
+BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d HEALTHCHECK_URL=https://hc.test/id/ /backup.sh > /tmp/backup.log 2>&1
 status=$?
 set -e
 
@@ -98,6 +109,9 @@ none_found() { [ -z "$(find "$@")" ]; }
 # rclone logs "<path relative to the copied folder>: Copied (new)" per uploaded file.
 not_uploaded() { ! grep -qF "${1#*/}: Copied" /tmp/backup.log; }
 month="$(date +%Y)/$(date +%m)"
+check "heartbeat starts and reports success in order" \
+  test "$(cat /tmp/heartbeat.log)" = "$(printf 'url = "https://hc.test/id/start"\nurl = "https://hc.test/id"')"
+: > /tmp/heartbeat.log
 
 check "backup.sh exits 0"                              [ "$status" -eq 0 ]
 
@@ -148,7 +162,7 @@ esac
 EOF
 chmod +x /stubs/docker
 set +e
-STUB_PROJECT_LABEL=custom-stack BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-custom-proj.log 2>&1
+STUB_PROJECT_LABEL=custom-stack BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-custom-proj.log 2>&1
 custom_proj_status=$?
 set -e
 check "backup.sh uses dynamic Compose project label when available" [ "$custom_proj_status" -eq 0 ]
@@ -164,7 +178,7 @@ EOF
 rm -rf "$DRIVE/db/$month"
 : > /tmp/webhook.log
 set +e
-BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-no-docker.log 2>&1
+BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-no-docker.log 2>&1
 no_docker_status=$?
 set -e
 check "backup.sh still exits 0 when docker ps fails"   [ "$no_docker_status" -eq 0 ]
@@ -183,13 +197,27 @@ exit 1
 EOF
 : > /tmp/webhook.log
 set +e
-BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-fail.log 2>&1
+BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d HEALTHCHECK_URL=https://hc.test/id /backup.sh > /tmp/backup-fail.log 2>&1
 fail_status=$?
 set -e
 check "backup.sh exits non-zero when pg_dump fails"    [ "$fail_status" -ne 0 ]
 check "partial dump file is cleaned up on failure"     none_found "$B/db" -name '*.partial'
 check "/tmp/rclone.conf is absent after failure"       [ ! -e /tmp/rclone.conf ]
 check "webhook alerts when backup.sh fails"            grep -qF 'FAILED (exit' /tmp/webhook.log
+
+check "failed dump pings start and fail only" \
+  test "$(cat /tmp/heartbeat.log)" = "$(printf 'url = "https://hc.test/id/start"\nurl = "https://hc.test/id/fail"')"
+check "delivered failure has no pending retry" absent /backups/.backup-alert-pending
+
+# Notification errors must not mask a failed dump or leak the ping URL.
+rc=0
+STUB_CURL_ERROR=1 BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report \
+  HEALTHCHECK_URL=https://hc.test/private POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d \
+  /backup.sh > /tmp/delivery.log 2>&1 || rc=$?
+check "failure preserved when destinations are down" test "$rc" = "$fail_status"
+check "undelivered backup alert queued" exists /backups/.backup-alert-pending
+check "heartbeat failure visible" grep -qF 'Heartbeat /fail delivery failed' /tmp/delivery.log
+check "delivery diagnostics omit secrets" test "$(grep -cE 'private|https://' /tmp/delivery.log || true)" = 0
 
 # Exclusive refresh/deploy lock blocks backup.sh cleanly without creating dumps.
 rm -f "$B/db/$month"/db-*.backup
@@ -198,7 +226,7 @@ lock_rc=0
   exec 8>"$B/.refresh-from-prod.lock"
   flock -n 8
   set +e
-  BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-locked.log 2>&1
+  BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-locked.log 2>&1
   exit $?
 ) || lock_rc=$?
 check "backup.sh refuses while exclusive refresh lock is held"  [ "$lock_rc" -ne 0 ]
@@ -224,7 +252,7 @@ EOF
 chmod +x /stubs/pg_dump
 : > /tmp/webhook.log
 rm -f /tmp/pg_dump.pid
-BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-term.log 2>&1 &
+BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d /backup.sh > /tmp/backup-term.log 2>&1 &
 backup_pid=$!
 for _ in $(seq 1 30); do
   if [ -s /tmp/pg_dump.pid ]; then break; fi
@@ -241,14 +269,19 @@ check "SIGTERM releases refresh lock immediately"      bash -c 'exec 9>"$1"; flo
 
 # --- notify.sh ------------------------------------------------------------------
 : > /tmp/webhook.log
-( export BACKUP_WEBHOOK_URL=http://webhook.test/report; . /notify.sh; notify 'a "quoted" back\slash' )
-check "notify JSON-escapes quotes and backslashes"     grep -qF '{"content": "a \"quoted\" back\\slash"}' /tmp/webhook.log
+( export BACKUP_WEBHOOK_URL=https://webhook.test/report; . /notify.sh; notify 'a "quoted" back\slash' )
+check "notify JSON-escapes quotes and backslashes"     grep -qF '{"content":"a \"quoted\" back\\slash"}' /tmp/webhook.log
 : > /tmp/webhook.log
-( export BACKUP_WEBHOOK_URL=http://webhook.test/report; . /notify.sh; notify "$(printf '%3000s' '' | tr ' ' x)" )
+( export BACKUP_WEBHOOK_URL=https://webhook.test/report; . /notify.sh; notify "$(printf '%3000s' '' | tr ' ' x)" )
 check "notify keeps a long message under Discord's 2000-char cap" [ "$(wc -c < /tmp/webhook.log)" -lt 2000 ]
 : > /tmp/webhook.log
 ( unset BACKUP_WEBHOOK_URL; . /notify.sh; notify "nobody listening" )
 check "notify is a no-op without BACKUP_WEBHOOK_URL"   [ ! -s /tmp/webhook.log ]
+
+( export BACKUP_WEBHOOK_URL=http://webhook.test/report; . /notify.sh; notify "insecure" )
+check "HTTP webhook never sent" [ ! -s /tmp/webhook.log ]
+( export STUB_HTTP_STATUS=302 BACKUP_WEBHOOK_URL=https://webhook.test/report; . /notify.sh; notify "redirect" ) 2>/tmp/redirect.log
+check "redirect is a delivery failure" grep -qF 'Webhook delivery failed' /tmp/redirect.log
 
 # --- health-watch.sh checks ---------------------------------------------------
 # docker: one compose container whose inspect line (id|name|status|health|oomkilled|restarts|exit code)
@@ -273,7 +306,7 @@ mem() { printf 'MemTotal:       4000000 kB\nMemAvailable:   %s kB\n' "$1" > /tmp
 hw_reset() { rm -rf "$HW"; : > /tmp/webhook.log; mem 2000000; }
 # watch [VAR=value...]: one health-watch.sh run (a healthy host unless overridden).
 watch() {
-  if ! env BACKUP_ENV=test BACKUP_WEBHOOK_URL=http://webhook.test/report MEMINFO_PATH=/tmp/meminfo \
+  if ! env BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report MEMINFO_PATH=/tmp/meminfo \
        DISK_WARN_PCT=100 "$@" /health-watch.sh; then
     echo "FAIL health-watch.sh exited non-zero ($*)"; failures=$((failures + 1))
   fi
@@ -286,6 +319,12 @@ API_OK="abc123|/lingua-read-api-1|running|healthy|false|0|0"
 API_EXITED="abc123|/lingua-read-api-1|exited|none|false|0|137"
 
 hw_reset
+watch STUB_CURL_ERROR=1
+check "failed retry keeps pending backup alert" exists /backups/.backup-alert-pending
+watch
+check "watch retries failed backup notification" sent 'backup (test) FAILED earlier'
+check "successful retry acknowledges pending alert" absent /backups/.backup-alert-pending
+quiet
 watch
 check "health-watch is silent when healthy"            silent
 check "health-watch keeps its state on the /backups volume" exists "$HW/pending"
@@ -302,6 +341,23 @@ watch
 check "health-watch alerts on recovery"                sent 'recovered, all checks passing. Cleared: lingua-read-api-1 is exited'
 quiet; watch
 check "health-watch is silent after recovery"          silent
+
+# A rejected webhook must not mark an alert or a recovery delivered.
+hw_reset
+watch STUB_INSPECT="$API_EXITED"
+if STUB_INSPECT="$API_EXITED" STUB_HTTP_STATUS=503 BACKUP_WEBHOOK_URL=https://webhook.test/report \
+    MEMINFO_PATH=/tmp/meminfo DISK_WARN_PCT=100 /health-watch.sh; then
+  echo "FAIL watcher acknowledged rejected alert"; failures=$((failures + 1))
+fi
+watch STUB_INSPECT="$API_EXITED"
+check "watch retries rejected condition" sent 'lingua-read-api-1 is exited'
+quiet
+if STUB_HTTP_STATUS=503 BACKUP_WEBHOOK_URL=https://webhook.test/report \
+    MEMINFO_PATH=/tmp/meminfo DISK_WARN_PCT=100 /health-watch.sh; then
+  echo "FAIL watcher acknowledged rejected recovery"; failures=$((failures + 1))
+fi
+watch
+check "watch retries rejected recovery" sent 'recovered, all checks passing'
 
 # Isolated blips (e.g. a deploy recreating a container) never alert.
 hw_reset

@@ -220,18 +220,19 @@ assert "crash-loop rollback clears cutover marker" test ! -e /backups/prod-refre
 # Failed rollback sends an urgent webhook alert and keeps durable cutover marker.
 cat > /stubs/curl <<'SH'
 #!/bin/sh
+cat >/dev/null
 while [ $# -gt 0 ]; do
   if [ "$1" = -d ]; then printf '%s\n' "$2" >> /tmp/refresh-webhook.log; shift 2; continue; fi
   shift
 done
-exit 0
+echo 204
 SH
 chmod 700 /stubs/curl
 : > /tmp/refresh-webhook.log
 echo 0 > /starts
 export FAIL_FIRST_START=1
 export FAIL_DOCKER_START=1
-export BACKUP_WEBHOOK_URL="http://webhook.test/report"
+export BACKUP_WEBHOOK_URL="https://webhook.test/report"
 assert "failed rollback exits non-zero" refuses 'rollback could not finish'
 assert "failed rollback sends urgent webhook" grep -qF 'ROLLBACK FAILED' /tmp/refresh-webhook.log
 assert "failed rollback preserves cutover marker" test -f /backups/prod-refresh/cutover

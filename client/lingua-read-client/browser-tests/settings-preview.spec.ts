@@ -21,6 +21,16 @@ test('a fresh settings visit renders marker styles without loading the reader', 
   expect((await decorations()).slice(5).map(({ line }) => line)).toEqual(['none', 'none']);
   await page.evaluate(() => document.body.classList.remove('reader-status-markers'));
   expect((await decorations()).map(({ line }) => line)).toEqual(Array(7).fill('none'));
+  // Legacy layouts can use the new default font at 16 px and 1.5 spacing.
+  await page.getByRole('slider', { name: /Text Size/i }).fill('16');
+  await page.getByRole('combobox', { name: 'Line Spacing' }).selectOption('1.5');
+  await page.evaluate(() => document.fonts.ready);
+  await expect(words.first()).toHaveCSS('line-height', '24px');
+  await expect(words.first()).toHaveCSS('border-bottom-width', '0px');
+  await expect(words.first()).toHaveCSS('padding-top', '0px');
+  await expect(words.first()).toHaveCSS('padding-bottom', '0px');
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(words.first()).toHaveCSS('text-decoration-line', 'underline');
   expect(readerRequests).toEqual([]);
   expect(unexpected).toEqual([]);
 });
@@ -50,7 +60,7 @@ test('the reading preview shows width, paragraph spacing, and indentation and re
   const paragraphs = text.locator('p');
   await expect(paragraphs).toHaveCount(2);
   await expect(text).toHaveCSS('font-size', '19px');
-  await expect(text).toHaveCSS('line-height', '33.25px');
+  await expect(paragraphs.first()).toHaveCSS('line-height', '33.25px');
   await expect(text).toHaveCSS('max-width', '680px');
   await expect(paragraphs.first()).toHaveCSS('text-indent', '0px');
 

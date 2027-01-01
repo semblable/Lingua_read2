@@ -29,7 +29,7 @@ export function readingPaneRange(availableWidth = MAX_READING_PANE_WIDTH) {
   return { min: Math.min(MIN_READING_PANE_WIDTH, max), max };
 }
 
-const inter = 'var(--font-family-sans-serif)';
+const inter = { value: 'inter', label: 'Inter', family: 'var(--font-family-sans-serif)' } as const;
 
 // Keep the stored keys 'default' and 'serif' in sync with existing accounts.
 export const READER_FONTS = [
@@ -39,7 +39,7 @@ export const READER_FONTS = [
   { value: 'merriweather', label: 'Merriweather', family: "'Merriweather', serif" },
   { value: 'serif', label: 'Lora', family: 'var(--font-family-serif)' },
   { value: 'roboto-slab', label: 'Roboto Slab', family: "'Roboto Slab', serif" },
-  { value: 'inter', label: 'Inter', family: inter },
+  inter,
   { value: 'atkinson', label: 'Atkinson Hyperlegible', family: "'Atkinson Hyperlegible', sans-serif" },
   { value: 'open-sans', label: 'Open Sans', family: "'Open Sans', sans-serif" },
   { value: 'lato', label: 'Lato', family: "'Lato', sans-serif" },
@@ -48,5 +48,8 @@ export const READER_FONTS = [
   { value: 'dyslexic', label: 'OpenDyslexic', family: "'OpenDyslexic', sans-serif" },
 ] as const;
 
-export const readerFontFamily = (font: string): string =>
-  READER_FONTS.find(option => option.value === font)?.family ?? inter;
+// Older clients also saved arbitrary font names. Show the same fallback in both pickers and the text.
+export const readerFontOption = (font: string = DEFAULT_READER_APPEARANCE.textFont) =>
+  READER_FONTS.find(option => option.value === font) ?? inter;
+
+export const readerFontFamily = (font: string): string => readerFontOption(font).family;

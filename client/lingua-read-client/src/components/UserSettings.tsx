@@ -1,5 +1,5 @@
 import { applyTheme, persistTheme, THEME_OPTIONS } from '../utils/theme';
-import { READER_FONTS } from '../utils/readerAppearance';
+import ReaderFontSelect from './reader/ReaderFontSelect';
 import React, { useState, useEffect } from 'react';
 import { Form, Button, Card, Row, Col } from 'react-bootstrap';
 import { getUserSettings, updateUserSettings } from '../utils/api';
@@ -131,15 +131,7 @@ const UserSettings = () => {
             <Col md={6}>
               <Form.Group className="mb-3">
                 <Form.Label>Text Font</Form.Label>
-                <Form.Select
-                  name="textFont"
-                  value={settings.textFont}
-                  onChange={handleChange}
-                >
-                  {READER_FONTS.map(option => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </Form.Select>
+                <ReaderFontSelect value={settings.textFont} onChange={handleChange} />
               </Form.Group>
             </Col>
           </Row>

@@ -1041,7 +1041,7 @@ const TextDisplay = () => {
   }, [getWordData, koreanWordLookup, lookupTerm, isFrenchLookupLanguage]);
 
   const getWordStyle = useCallback((wordStatus: number | null | undefined) => {
-    const baseStyle = { cursor: 'pointer', padding: '2px 0', margin: '0 2px', borderRadius: '3px', transition: 'all 0.2s' };
+    const baseStyle = { cursor: 'pointer', padding: 'var(--reader-word-padding, 2px) 0', margin: '0 2px', borderRadius: '3px', transition: 'all 0.2s' };
     // Suppress highlights until full language words have loaded to avoid flash of "new" status
     if (!languageWordsLoaded) return { ...baseStyle, backgroundColor: 'transparent', color: 'inherit' };
     // Use globalSettings from context
@@ -3074,6 +3074,7 @@ const TextDisplay = () => {
             >
               <div
                 className={`reader-main-surface-inner reader-main-surface-inner-${readingUiMode}`}
+                data-reader-font={globalSettings.textFont}
                 style={{
                   '--reader-content-max-width': readerContentMaxWidth(globalSettings.readerContentWidth),
                   '--reading-line-height': globalSettings.lineSpacing,

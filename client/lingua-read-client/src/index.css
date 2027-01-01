@@ -730,9 +730,26 @@ a:focus {
   background-color: var(--status-0-color);
 }
 
+/* Literata's inline box already fills a 1.5 line. Keep highlights inside
+   that box, including on accounts that saved the compact line spacing. */
+[data-reader-font="default"] {
+  --reader-word-padding: 0px;
+}
+
+body:not(.reader-status-markers) [data-reader-font="default"] .word-status-0 {
+  border-bottom: 0;
+  box-shadow: inset 0 -2px var(--status-0-color);
+}
+
+@media (forced-colors: active) {
+  body:not(.reader-status-markers) [data-reader-font="default"] .word-status-0 {
+    text-decoration: underline;
+  }
+}
+
 .highlighted-word {
   cursor: pointer;
-  padding: 2px 0;
+  padding: var(--reader-word-padding, 2px) 0;
   margin: 0 2px;
   border-radius: 3px;
 }
@@ -753,7 +770,7 @@ a:focus {
   /* Replaced with border */
   color: inherit !important;
   /* Inherit base text color */
-  padding-bottom: 1px;
+  padding-bottom: var(--reader-word-padding, 1px);
   /* Adjust to prevent border from cutting into descenders */
 }
 

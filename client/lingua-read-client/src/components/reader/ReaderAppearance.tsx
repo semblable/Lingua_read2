@@ -3,9 +3,10 @@ import { Button, ButtonGroup, Form, Popover } from 'react-bootstrap';
 import { Overlay } from '../SessionPortals';
 import { useTranscriptAppearance } from '../../hooks/useTranscriptAppearance';
 import {
-  MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, PARAGRAPH_SPACING_OPTIONS, READER_FONTS, readingPaneRange,
+  MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, PARAGRAPH_SPACING_OPTIONS, readingPaneRange,
 } from '../../utils/readerAppearance';
 import type { SecondaryControlsProps } from './SecondaryControls';
+import ReaderFontSelect from './ReaderFontSelect';
 import ReaderWidthControl from './ReaderWidthControl';
 import './ReaderToolbar.css';
 
@@ -93,11 +94,7 @@ export default function ReaderAppearance({ isMobile, isAudioTranscript = false, 
         <Popover.Body>
           <Form.Group controlId={`${id}-font`} className="reader-appearance-field">
             <Form.Label>Font family</Form.Label>
-            <Form.Select name="textFont" value={settings.textFont} onChange={event => setTextFont(event.target.value)}>
-              {READER_FONTS.map(option => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </Form.Select>
+            <ReaderFontSelect value={settings.textFont} onChange={event => setTextFont(event.target.value)} />
           </Form.Group>
           <fieldset className="reader-appearance-field">
             <legend>Font size</legend>

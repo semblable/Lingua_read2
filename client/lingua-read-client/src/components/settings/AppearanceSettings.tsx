@@ -4,8 +4,9 @@ import type { Settings } from '../../contexts/SettingsContext';
 import { THEME_OPTIONS } from '../../utils/theme';
 import {
   MAX_READER_TEXT_SIZE, MAX_READING_PANE_WIDTH, MIN_READER_TEXT_SIZE, MIN_READING_PANE_WIDTH,
-  PARAGRAPH_SPACING_OPTIONS, READER_FONTS, readerContentMaxWidth, readerFontFamily,
+  PARAGRAPH_SPACING_OPTIONS, readerContentMaxWidth, readerFontFamily,
 } from '../../utils/readerAppearance';
+import ReaderFontSelect from '../reader/ReaderFontSelect';
 import ReaderWidthControl from '../reader/ReaderWidthControl';
 import './AppearanceSettings.css';
 
@@ -41,7 +42,7 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
         <h3 id="settings-reading-comfort" className="h6 fw-semibold">Reading comfort</h3>
         <figure className="settings-reading-preview" aria-label="Synthetic reading preview" tabIndex={0}>
           <figcaption className="fw-semibold">Live reading preview</figcaption>
-          <div className="settings-reading-preview-text" lang="en" style={{
+          <div className="settings-reading-preview-text" data-reader-font={settings.textFont} lang="en" style={{
             maxWidth: readerContentMaxWidth(settings.readerContentWidth),
             fontSize: `${settings.textSize}px`, lineHeight: settings.lineSpacing,
             fontFamily: readerFontFamily(settings.textFont), rowGap: `${settings.paragraphSpacing}em`,
@@ -63,11 +64,7 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
         <div className="settings-appearance-typography mb-3">
           <Form.Group controlId="textFont">
             <Form.Label>Font Family</Form.Label>
-            <Form.Select name="textFont" value={settings.textFont} onChange={handleChange}>
-              {READER_FONTS.map(option => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </Form.Select>
+            <ReaderFontSelect value={settings.textFont} onChange={handleChange} />
           </Form.Group>
           <Form.Group controlId="textSize">
             <Form.Label>Text Size ({settings.textSize}px)</Form.Label>

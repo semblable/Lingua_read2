@@ -45,6 +45,14 @@ describe('reader utility controls', () => {
     expect(screen.getByRole('button', { name: 'Appearance' })).toHaveFocus();
   });
 
+  test('a legacy font key shows the Inter fallback without overwriting the preference', async () => {
+    const props = propsFor({ globalSettings: { ...getInitialSettings(), textFont: 'sans-serif' } });
+    render(<SecondaryControls {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    expect(await screen.findByRole('combobox', { name: 'Font family' })).toHaveDisplayValue('Inter');
+    expect(props.setTextFont).not.toHaveBeenCalled();
+  });
+
   test('font value follows changes while advanced density and panel width remain distinct', async () => {
     const props = propsFor({ isAudioTranscript: true, readingPaneWidthLimit: 78 });
     function Harness() {

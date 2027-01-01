@@ -47,8 +47,7 @@ export function OperatorPanel() {
     } finally { setBusy(false); }
   }
 
-  return <section className="mt-5">
-    <h2 className="h4">Learners</h2>
+  return <>
     {error && <Alert variant="danger">{error}</Alert>}
     <fieldset disabled={busy}>
       {controls && (Object.keys(labels) as Array<keyof Controls>).map(key =>
@@ -61,15 +60,15 @@ export function OperatorPanel() {
         <Form.Control aria-label="Learner email" name="email" type="email" required placeholder="Learner email" />
         <Button type="submit" disabled={!controls?.issuanceEnabled}>Invite</Button>
       </Form>
-      {invites.map(row => <div key={row.id} className="mb-2">{row.email} ({row.state})
+      {invites.map(row => <div key={row.id} className="mb-2 text-break">{row.email} ({row.state})
         <Button variant="link" onClick={() => void change('invites/' + row.id + '/reissue')}>Reissue</Button>
         <Button variant="link" onClick={() => void change('invites/' + row.id + '/cancel')}>Cancel invitation</Button>
       </div>)}
-      {learners.map(row => <div key={row.id} className="mb-2">{row.email}
+      {learners.map(row => <div key={row.id} className="mb-2 text-break">{row.email}
         <Button variant="link" onClick={() => void change('learners/' + row.id + (row.enabled ? '/suspend' : '/reinstate'))}>
           {row.enabled ? 'Suspend' : 'Reinstate'}
         </Button>
       </div>)}
     </fieldset>
-  </section>;
+  </>;
 }

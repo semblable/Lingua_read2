@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 
 const profile = 'Offline study fixture';
-const passphrase = 'synthetic offline study passphrase';
 const title = 'La plaza';
 const studyWord = 'reloj';
 const audioTitle = 'The moonlit lesson';
@@ -45,8 +44,7 @@ test('a shared-local profile reopens its EPUB, reviews and audio after a cold of
 
     await expect.poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.active?.scriptURL)).toContain('/lingua-read-sw.js');
     await page.goto('/settings');
-    await page.getByLabel('Offline passphrase', { exact: true }).fill(passphrase);
-    await page.getByLabel('Confirm offline passphrase', { exact: true }).fill(passphrase);
+    await expect(page.getByLabel(/offline passphrase/i)).toHaveCount(0);
     await page.getByRole('button', { name: 'Enable offline study' }).click();
     await expect(page.getByText('Offline study is unlocked.', { exact: false })).toBeVisible();
     await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toContain('/lingua-read-sw.js');
@@ -104,7 +102,7 @@ test('a shared-local profile reopens its EPUB, reviews and audio after a cold of
     let offline = context.pages()[0];
     expect((await offline.goto('/downloads'))?.fromServiceWorker()).toBe(true);
     await expect(offline.getByRole('heading', { name: 'Unlock offline study' })).toBeVisible();
-    await offline.getByLabel('Offline passphrase').fill(passphrase);
+    await expect(offline.getByLabel(/offline passphrase/i)).toHaveCount(0);
     await offline.getByRole('button', { name: 'Open offline study' }).click();
     await offline.locator(`a[href="${chapterPath}"]`).click();
     await expect(offline.locator('.clickable-word').filter({ hasText: new RegExp(`^${studyWord}$`) }).first()).toBeVisible();
@@ -131,18 +129,20 @@ test('a shared-local profile reopens its EPUB, reviews and audio after a cold of
     await expect(card).toContainText(translation);
     await offline.getByRole('button', { name: /^Good/ }).click();
     await expect(offline.getByRole('heading', { name: 'Session Complete', exact: true })).toBeVisible();
-    await offline.getByRole('button', { name: 'Lock', exact: true }).click();
-    await expect(offline.getByRole('heading', { name: 'Offline study locked' })).toBeVisible();
-    await expect(card).toHaveCount(0);
 
     await context.close();
     context = await launch();
     await context.setOffline(true);
     offline = context.pages()[0];
     expect((await offline.goto(`/downloads/${textId}`))?.fromServiceWorker()).toBe(true);
-    await offline.getByLabel('Offline passphrase').fill(passphrase);
+    await expect(offline.getByLabel(/offline passphrase/i)).toHaveCount(0);
     await offline.getByRole('button', { name: 'Open offline study' }).click();
     await expect.poll(() => offline.locator('audio').evaluate(audio => (audio as HTMLAudioElement).currentTime)).toBeGreaterThan(19);
+
+    await offline.getByRole('button', { name: 'Lock', exact: true }).click();
+    await expect(offline.getByRole('heading', { name: 'Offline study locked' })).toBeVisible();
+    await expect(offline.locator('audio')).toHaveCount(0);
+    await expect.poll(() => offline.evaluate(() => localStorage.getItem('linguaReadOfflineLeaseV1'))).toBeNull();
 
     await context.setOffline(false);
     await offline.goto('/');
@@ -154,7 +154,7 @@ test('a shared-local profile reopens its EPUB, reviews and audio after a cold of
     expect(verified.userId).toBe(status.userId);
     expect(verified.sessionContext).not.toBe(status.sessionContext);
     const review = offline.waitForResponse(response => new URL(response.url()).pathname === '/api/srs/review' && response.request().method() === 'POST');
-    await offline.getByLabel('Offline passphrase').fill(passphrase);
+    await expect(offline.getByLabel(/offline passphrase/i)).toHaveCount(0);
     await offline.getByRole('button', { name: 'Unlock offline study' }).click();
     expect((await review).ok()).toBe(true);
     await expect.poll(async () => {

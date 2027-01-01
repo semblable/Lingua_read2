@@ -1,6 +1,6 @@
 import { API_URL } from './client';
 import { authStatus } from './auth';
-import { accountAbortSignal, accountHeaders, accountSession, announceChange, checkSessionResponse, invalidateAccount, isMultiUser, lockedContext, protocol } from '../accountSession';
+import { accountAbortSignal, accountHeaders, accountSession, announceChange, checkSessionResponse, denyAccountSession, invalidateAccount, isMultiUser, lockedContext, protocol } from '../accountSession';
 import { offlineLeaseKey } from '../offline/accountOffline';
 
 export type Profile = { id: string; displayName: string; isLocked: boolean };
@@ -26,7 +26,7 @@ export async function accountRequest<T = void>(path: string, data?: unknown, met
   }
   const result = await response.json().catch(() => null);
   if (!response.ok) {
-    if (result?.code === 'stale_context' || (response.status === 401 && result?.code !== 'invalid_credentials' && accountSession()?.isAuthenticated)) invalidateAccount();
+    if (result?.code === 'stale_context' || (response.status === 401 && result?.code !== 'invalid_credentials' && accountSession()?.isAuthenticated)) denyAccountSession();
     throw new Error(result?.message || (response.status === 429 ? 'Too many attempts. Try again later.' :
       'Unable to complete that action. Check your details and try again.'));
   }

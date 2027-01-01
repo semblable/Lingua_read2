@@ -167,7 +167,7 @@ export default function PersonalBackupSettings() {
       {queued === 1 ? 'One change is' : `${queued} changes are`} waiting to sync in this browser.
     </Alert>}
     {lockedPending && <Alert variant="warning">
-      Offline study is locked and has unsynced changes in this browser. Unlock offline study in Account settings before backing up.
+      Offline study is locked and has unsynced changes in this browser. Go to Settings → Offline study and unlock it before backing up.
     </Alert>}
     {error && <Alert variant="danger">{error}</Alert>}
     {restored && <Alert variant="success">Your personal backup was restored into this account.</Alert>}

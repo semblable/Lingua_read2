@@ -104,8 +104,14 @@ Whole-installation backup and restore are host operations. Standalone bookmark
 import and global text maintenance are blocked in account modes. See the
 [route inventory](../server/LinguaReadApi.Tests/AccountRoutes.txt).
 
-Enable **Settings → Offline study** on each device while connected. Use a
-separate passphrase and unlock again online every 24 hours. Open texts and
+Enable **Settings → Offline study** while connected on a personal device.
+This browser stores a non-exportable key. Anyone using the same browser
+profile can open the saved study for up to 90 days. A disconnected device
+cannot see remote sign-outs or suspension until it reconnects. Lock offline
+study or sign out on that device before sharing it. Reconnect and unlock in
+Settings to renew access. For older downloads enter the original passphrase
+once while signed in to keep the encrypted records and pending edits.
+Open texts and
 start reviews while connected to save them. Download audio lessons again
 from the reader after conversion. Account downloads are limited to 128 MiB
 per lesson. Preserve the old browser until all pending work is accounted for.

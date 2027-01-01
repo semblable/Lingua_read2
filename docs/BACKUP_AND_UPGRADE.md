@@ -310,7 +310,7 @@ with multiple client versions installed, set `LINGUA_TEST_PGDUMP` and
 
 ## Personal backups in account modes
 
-Open **Settings → Study settings and integrations → Data management** to save
+Open **Settings → Data management** to save
 a personal ZIP. Sync offline work first. The archive contains the account’s
 synced study data and referenced media. Keep it private. The restore screen
 previews its contents and checks the destination language presets before

@@ -19,6 +19,7 @@ export const protocol = { 'X-LinguaRead-Protocol': '1' };
 export const sessionEvent = 'linguaReadSessionChanged';
 export const credentialsChangedEvent = 'linguaReadCredentialsChanged';
 export const vaultLockedEvent = 'linguaReadOfflineVaultLocked';
+export const offlineLeaseKey = 'linguaReadOfflineLeaseV1';
 export const lockedContext = 'linguaReadUnconfirmedLogout';
 export const modeKey = 'linguaReadAccountMode';
 const accountChannelName = 'lingua-read:account-events';
@@ -145,10 +146,25 @@ export function accountHeaders(foreground = false): Record<string, string> {
   return headers;
 }
 
+// A confirmed online denial ends this device's matching offline permission.
+// Do not discard encrypted pending edits or a newer session in a sibling tab.
+export function denyAccountSession() {
+  if (status?.isAuthenticated && !offlineOnly) {
+    try {
+      const lease = JSON.parse(localStorage.getItem(offlineLeaseKey) ?? 'null')?.lease;
+      if (lease && lease.context === status.sessionContext && lease.owner === status.userId &&
+          lease.installation === status.installationId && lease.mode === status.accountMode) {
+        localStorage.removeItem(offlineLeaseKey);
+      }
+    } catch { /* Storage is unavailable. Still lock in-memory study. */ }
+  }
+  invalidateAccount();
+}
+
 export function checkSessionResponse(code: number, body?: unknown) {
   if (!status) return;
   if (code === 401 || (code === 409 && (body as { code?: string })?.code === 'stale_context')) {
-    invalidateAccount();
+    denyAccountSession();
   }
   if (closed) throw new Error('Session ended. Check your last changes after signing in.');
 }

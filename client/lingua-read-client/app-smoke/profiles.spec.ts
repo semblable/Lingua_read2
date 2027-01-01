@@ -24,11 +24,16 @@ test('two profiles study independently and a stale tab cannot act after switchin
   const a = await create('Reader A', true);
   await assertHostOperationsDenied(page, a);
   expect((await context.request.get('/api/accounts/learners', { headers: a })).status()).toBe(403);
+  expect((await context.request.put('/api/usersettings', {
+    headers: { ...a, 'X-Requested-With': 'XMLHttpRequest' }, data: { textSize: 26 }
+  })).ok()).toBe(true);
   await page.goto('/settings');
-  await page.getByLabel('Study language').selectOption({ label: 'Spanish' });
-  await page.getByLabel('Reader text size').fill('26');
-  await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByText('Study preferences saved.')).toBeVisible();
+  const language = page.getByLabel('Default study language');
+  const [spanish] = await language.selectOption({ label: 'Spanish' });
+  await expect(page.getByLabel(/Reader text size/)).toHaveCount(0);
+  await expect.poll(async () => (await (await context.request.get('/api/usersettings', { headers: a })).json()).defaultLanguageId)
+    .toBe(Number(spanish));
+  expect((await (await context.request.get('/api/usersettings', { headers: a })).json()).textSize).toBe(26);
   const word = await study('first definition');
   const phrases = word.replace(/\/words\//i, '/srs/phrases/');
   const sentence = await context.request.get(phrases, { headers: a });
@@ -87,12 +92,12 @@ test('two profiles study independently and a stale tab cannot act after switchin
   const own = await context.request.get(word, { headers: { ...protocol, 'X-LinguaRead-Context': status.sessionContext } });
   expect((await own.json()).translation).toBe('first definition');
   await page.goto('/settings');
-  await expect(page.getByLabel('Reader text size')).toHaveValue('26');
+  await expect(language).toHaveValue(spanish);
   await context.setOffline(true);
   await expect(page.getByRole('heading', { name: 'Unable to verify session' })).toBeVisible();
-  await expect(page.getByLabel('Reader text size')).toBeHidden();
+  await expect(language).toBeHidden();
   await context.setOffline(false);
-  await expect(page.getByLabel('Reader text size')).toHaveValue('26');
+  await expect(language).toHaveValue(spanish);
 
   const folderResponse = await context.request.post('/api/folders', {
     headers: { ...protocol, 'X-LinguaRead-Context': status.sessionContext, 'X-Requested-With': 'XMLHttpRequest' },

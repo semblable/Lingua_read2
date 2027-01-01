@@ -70,6 +70,10 @@ test('trusted HTTPS, STARTTLS enrollment, two private libraries, reset, suspensi
     await expect(tab.getByRole('button', { name: address, exact: true })).toBeVisible();
     const account = await status(tab);
     expect(account.email).toBe(address);
+    const session = (await tab.context().cookies()).find(c => c.name === '__Host-LinguaRead.Session');
+    // Chromium may compensate for small differences between server and browser clocks.
+    expect(session?.expires).toBeGreaterThan(Date.now() / 1000 + 89 * 86400);
+    expect(session?.expires).toBeLessThan(Date.now() / 1000 + 91 * 86400);
     return { ...protocol, 'X-LinguaRead-Context': account.sessionContext as string };
   }
   const initial = await status(page);

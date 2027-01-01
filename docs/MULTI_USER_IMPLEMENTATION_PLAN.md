@@ -277,10 +277,10 @@ retriable delegates. Test races and process restarts with PostgreSQL.
   recovery.
 - Use a browser-session cookie and a server-enforced twelve-hour session cap in
   shared-local mode. Password-protected profiles also lock after thirty minutes
-  of inactivity. Online sessions expire after twenty-four hours of inactivity
-  or seven days from sign-in, whichever comes first. User actions extend the
-  idle timer. Background polling, status checks, and media traffic alone do
-  not extend it. Test logout and concurrent switches in the same browser and
+  of inactivity. New online sessions persist across browser restarts and expire
+  90 days from sign-in. Existing seven-day sessions retain their 24-hour idle
+  limit. Only user actions extend an idle timer. Background polling, status
+  checks and media traffic do not. Test logout and concurrent switches in the same browser and
   in two independent browser profiles signed into the same account.
   [Current sign-out behavior](../server/LinguaReadApi/Controllers/AuthController.cs#L155)
 - Hide protected reader content when its session locks. Recheck on tab focus

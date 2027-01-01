@@ -105,7 +105,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     offline.lockAccountOffline(false);
   });
 
-  test('confirmed denial removes only the matching offline permission', async () => {
+  test.each(['JSON', 'media'])('%s denial removes only the matching offline permission', async kind => {
     const session = await import('../utils/accountSession');
     const offline = await import('../utils/offline/accountOffline');
     session.bindAccount(makeAccount('user-a'));
@@ -113,7 +113,13 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     session.checkSessionResponse(503);
     expect(offline.hasOfflineAdmission()).toBe(true);
     const raw = localStorage.getItem(offline.offlineLeaseKey)!;
-    expect(() => session.checkSessionResponse(401)).toThrow();
+    if (kind === 'media') {
+      const { handleUnauthorized } = await import('../utils/api/client');
+      handleUnauthorized();
+    } else {
+      expect(() => session.checkSessionResponse(401)).toThrow();
+    }
+    expect(session.isAccountSessionOpen()).toBe(false);
     expect(offline.hasOfflineAdmission()).toBe(false);
     const other = JSON.parse(raw);
     other.lease.context = 'another-session';

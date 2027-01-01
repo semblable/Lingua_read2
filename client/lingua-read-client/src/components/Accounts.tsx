@@ -187,6 +187,9 @@ export function AccountGate({ error }: { error?: string }) {
             minLength={newPassword ? 12 : undefined} required={action !== 'create'} />
           {newPassword && <Form.Text>Use at least 12 characters.{action === 'create' && ' Anyone on this computer can select a profile without a password.'}</Form.Text>}
         </label>}
+        {action === 'login' && <p className="small text-muted">
+          You’ll stay signed in for up to 90 days. On a shared device, use Lock and sign out when you finish.
+        </p>}
         {action === 'enroll' && <p>Send a verification link to the invited email address.</p>}
         <Button type="submit">{action === 'forgot-password' ? 'Send reset link' : titles[action]}</Button>
         {action === 'login' ? <Button variant="link" onClick={() => change('forgot-password')}>Forgot password?</Button>

@@ -144,8 +144,32 @@ public partial class AccountModeEndpointTests
         Assert.Equal(2, await db.UserSettings.CountAsync());
     }
 
+    [Fact]
+    public async Task Online_UpgradeDoesNotReviveIdleExpiredSessionsOrExtendRevokedSessions()
+    {
+        using var fixture = new Fixture(AccountMode.Online);
+        using var browser = fixture.Client();
+        var (owner, learner) = await EnrollOnlineAccountsAsync(fixture, browser);
+        var start = fixture.Clock.GetUtcNow();
+        Assert.Equal(start.AddDays(90), owner.Status.AbsoluteExpiresAt);
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var old = await db.AccountBrowserSessions.SingleAsync(s => s.Context == learner.Context);
+            old.ExpiresAt = old.CreatedAt.AddDays(7);
+            await db.SaveChangesAsync();
+        }
+        fixture.Clock.Advance(TimeSpan.FromHours(24));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: learner)).StatusCode);
+        fixture.Clock.Advance(TimeSpan.FromDays(60));
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: owner)).StatusCode);
+        var logout = await Send(browser, HttpMethod.Post, "/api/auth/logout", new { }, owner);
+        logout.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(browser, HttpMethod.Get, "/api/usersettings", session: owner)).StatusCode);
+    }
+
     [PostgresStudyFact]
-    public async Task Postgres_OnlineIdleAndAbsoluteExpiryRejectActivityAtTheDeadline()
+    public async Task Postgres_OnlineSessionsSurviveInactivityAndExpireAtNinetyDays()
     {
         await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
         await using var db = target.Context();
@@ -155,8 +179,8 @@ public partial class AccountModeEndpointTests
         var (_, idle) = await EnrollOnlineAccountsAsync(fixture, browser);
         var active = await Login(browser, "learner@example.test", Password);
         var start = fixture.Clock.GetUtcNow();
-        Assert.Equal(start.AddHours(24), idle.Status.IdleExpiresAt);
-        Assert.Equal(start.AddDays(7), active.Status.AbsoluteExpiresAt);
+        Assert.Null(idle.Status.IdleExpiresAt);
+        Assert.Equal(start.AddDays(90), active.Status.AbsoluteExpiresAt);
 
         async Task AssertActivity(SignedIn session, HttpStatusCode expected)
         {
@@ -165,22 +189,14 @@ public partial class AccountModeEndpointTests
             Assert.Equal(expected, response.StatusCode);
         }
 
-        fixture.Clock.Advance(TimeSpan.FromHours(23));
-        using var poll = await Send(browser, HttpMethod.Get, "/api/auth/status", session: idle,
-            configure: request => request.Headers.Add(AccountSessions.ActivityHeader, "1"));
-        Assert.Equal(HttpStatusCode.OK, poll.StatusCode);
+        fixture.Clock.Advance(TimeSpan.FromDays(8));
         await AssertActivity(active, HttpStatusCode.OK);
-        fixture.Clock.Advance(TimeSpan.FromHours(1));
-        await AssertActivity(idle, HttpStatusCode.Unauthorized);
-        for (var hour = 46; hour < 168; hour += 23)
-        {
-            fixture.Clock.SetUtcNow(start.AddHours(hour));
-            await AssertActivity(active, HttpStatusCode.OK);
-        }
-        fixture.Clock.SetUtcNow(start.AddDays(7).AddSeconds(-1));
+        fixture.Clock.SetUtcNow(start.AddDays(90).AddSeconds(-1));
+        await AssertActivity(idle, HttpStatusCode.OK);
         await AssertActivity(active, HttpStatusCode.OK);
         fixture.Clock.Advance(TimeSpan.FromSeconds(1));
         await AssertActivity(active, HttpStatusCode.Unauthorized);
+        await AssertActivity(idle, HttpStatusCode.Unauthorized);
         var renewed = await Login(browser, "learner@example.test", Password);
         Assert.NotEqual(active.Context, renewed.Context);
         await AssertActivity(renewed, HttpStatusCode.OK);
@@ -717,8 +733,13 @@ public partial class AccountModeEndpointTests
         Assert.Contains("HttpOnly", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("SameSite=Lax", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Domain=", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Expires=", cookie, StringComparison.OrdinalIgnoreCase);
         var status = (await response.Content.ReadFromJsonAsync<AccountStatus>())!;
+        if (status.AccountMode == AccountMode.Online)
+        {
+            var parsed = Microsoft.Net.Http.Headers.SetCookieHeaderValue.Parse(cookie);
+            Assert.Equal(status.AbsoluteExpiresAt!.Value.ToUnixTimeSeconds(), parsed.Expires?.ToUnixTimeSeconds());
+        }
+        else Assert.DoesNotContain("Expires=", cookie, StringComparison.OrdinalIgnoreCase);
         return new(cookie.Split(';')[0], status.SessionContext!.Value, status);
     }
 

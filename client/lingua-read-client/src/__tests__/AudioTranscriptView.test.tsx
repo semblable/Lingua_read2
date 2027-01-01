@@ -101,10 +101,12 @@ const virtualScrollFixture = () => {
     fireEvent.scroll(viewport);
   });
   vi.spyOn(viewport, 'scrollTo').mockImplementation(scroll as typeof viewport.scrollTo);
-  const measure = () => act(() => {
-    TestResizeObserver.resize(viewport, 600);
-    for (const row of viewport.querySelectorAll('[data-react-window-index]')) TestResizeObserver.resize(row, 200);
-  });
+  const measure = () => {
+    act(() => TestResizeObserver.resize(viewport, 600));
+    act(() => {
+      for (const row of viewport.querySelectorAll('[data-react-window-index]')) TestResizeObserver.resize(row, 200);
+    });
+  };
   measure();
   const frame = () => {
     now += 16;

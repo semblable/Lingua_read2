@@ -143,7 +143,7 @@ export default function DownloadForOfflineButton({ lesson, audioSrc, hasTranscri
     }
   };
 
-  if (!owner) return isMultiUser() && !offlineAccess ? <Link to="/settings">Enable offline downloads</Link> : null;
+  if (!owner) return isMultiUser() && !offlineAccess ? <Link to="/settings#settings-offline">Enable offline downloads</Link> : null;
   if (ready) return <Link className="offline-status" to={`/downloads/${textId}`}>
     <i className="bi bi-check-circle-fill" aria-hidden="true" />Available offline
   </Link>;

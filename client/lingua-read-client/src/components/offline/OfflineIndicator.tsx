@@ -273,8 +273,8 @@ const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     if (!lockedPending) return null;
     const badge = <Badge bg="warning" text="dark" pill>Unlock offline study to sync</Badge>;
     return inRouter
-      ? <Link to="/settings" className="ms-2 align-baseline text-decoration-none" data-testid="offline-locked-pending">{badge}</Link>
-      : <a href="/settings" className="ms-2 align-baseline text-decoration-none" data-testid="offline-locked-pending">{badge}</a>;
+      ? <Link to="/settings#settings-offline" className="ms-2 align-baseline text-decoration-none" data-testid="offline-locked-pending">{badge}</Link>
+      : <a href="/settings#settings-offline" className="ms-2 align-baseline text-decoration-none" data-testid="offline-locked-pending">{badge}</a>;
   }
   const showSync = localOnly || !online || pendingCount > 0 || authRequired;
   if (!showSync && wordConflicts.length === 0 && skippedReviews === 0 && rejectedEdits === 0) return null;

@@ -4,7 +4,9 @@ import { BrowserPreparation } from '../components/BrowserPreparation';
 import { safeLocalStorageSetItem } from '../utils/storage';
 import React, { useState, useEffect, useLayoutEffect, useRef, useContext, useCallback, useMemo, type ReactNode, type RefObject } from 'react';
 import { Container, Form, Button, Alert, Spinner } from 'react-bootstrap';
-import { Link } from 'react-router-dom';
+import { AccountPreferences } from '../components/Accounts';
+import { AccountOfflineSettings } from '../components/AccountOffline';
+import { OperatorPanel } from '../components/OperatorPanel';
 import {
   getUserSettings, updateUserSettings, getAllLanguages,
   backupDatabase, restoreDatabase, resetUserStatistics, sendDiscordReport, getAudioStorageSize,
@@ -54,6 +56,8 @@ const SECTIONS = {
   hardcover: { label: 'Hardcover', icon: 'HC' },
   mpv: { label: 'mpv player', icon: '\uD83C\uDFAC' },
   account: { label: 'Account', icon: '\uD83D\uDC64' },
+  offline: { label: 'Offline study', icon: '\u2B07\uFE0F' },
+  learners: { label: 'Learners', icon: '\uD83D\uDC65' },
   data: { label: 'Data management', icon: '\uD83D\uDDC4\uFE0F' },
 };
 
@@ -141,7 +145,7 @@ const saveSettingsPatch = async (patch: PageSettings): Promise<UserSettingsRespo
   return updateUserSettings(serverPatch as UpdateUserSettingsInput, { keepalive: true });
 };
 
-const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject<HTMLDivElement | null> }) => {
+const UserSettings = ({ offlineIndicatorRef, sectionHash }: { offlineIndicatorRef?: RefObject<HTMLDivElement | null>; sectionHash?: string }) => {
   const browserTimezoneOffsetMinutes = -new Date().getTimezoneOffset();
   const { updateSetting } = useContext(SettingsContext);
 
@@ -238,9 +242,12 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
   });
 
   const showDiscordSection = settings.discordReportsAvailable === true;
+  const showOffline = isMultiUser() && can('offline-study');
+  const showLearners = isMultiUser() && can('manage-accounts');
   const visibleSectionIds = useMemo(
-    () => SECTION_IDS.filter(id => id !== 'discord' || showDiscordSection),
-    [showDiscordSection]
+    () => SECTION_IDS.filter(id => (id !== 'discord' || showDiscordSection) &&
+      (id !== 'offline' || showOffline) && (id !== 'learners' || showLearners)),
+    [showDiscordSection, showOffline, showLearners]
   );
 
   const [languages, setLanguages] = useState<Language[]>([]);
@@ -872,7 +879,7 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
     }
   }, [applyServerValues, flushSettings, updateSetting]);
 
-  const scrollToSection = (id: SectionId) => {
+  const scrollToSection = useCallback((id: SectionId) => {
     const section = document.getElementById(`settings-${id}`);
     const heading = document.getElementById(`settings-${id}-heading`);
     if (!section || !heading) return;
@@ -885,7 +892,15 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
       ? window.scrollY : null;
     setActiveSection(id);
     setSectionChoice(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (loading || loadFailed || !sectionHash) return;
+    const target = visibleSectionIds.find(id => sectionHash === '#settings-' + id);
+    if (!target) return;
+    const frame = window.requestAnimationFrame(() => scrollToSection(target));
+    return () => window.cancelAnimationFrame(frame);
+  }, [loading, loadFailed, sectionHash, visibleSectionIds, scrollToSection]);
 
   if (loading) {
     return (
@@ -1041,10 +1056,11 @@ const UserSettings = ({ offlineIndicatorRef }: { offlineIndicatorRef?: RefObject
           </SettingsSection>
 
           <SettingsSection id="account">
-            {isMultiUser()
-              ? <Link to="/settings">Manage your account, sign-in and offline devices</Link>
-              : <PasswordSettings />}
+            {isMultiUser() ? <AccountPreferences /> : <PasswordSettings />}
           </SettingsSection>
+
+          {showOffline && <SettingsSection id="offline"><AccountOfflineSettings /></SettingsSection>}
+          {showLearners && <SettingsSection id="learners"><OperatorPanel /></SettingsSection>}
 
           <SettingsSection id="data">
             {isMultiUser() && can('personal-backup') && <PersonalBackupSettings />}

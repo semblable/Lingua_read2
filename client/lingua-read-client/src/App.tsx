@@ -1,5 +1,5 @@
 import { accountSession, can, isAccountMode, isMultiUser, modeKey, privateStorage } from './utils/accountSession';
-import { AccountGate, AccountPreferences, SessionGuard } from './components/Accounts';
+import { AccountGate, SessionGuard } from './components/Accounts';
 import { AccountOfflineSession, AccountOfflineUnlock } from './components/AccountOffline';
 import { hasGrant } from './utils/accountLinks';
 import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, readOfflineAccount, safeLocalStorageSetItem } from './utils/storage';
@@ -144,8 +144,7 @@ const AuthenticatedApp = () => {
                 {(!isMultiUser() || can('decks')) && <Route path="/srs/decks/:languageId" element={<SrsDeckBrowser />} />}
                 {(!isMultiUser() || can('decks')) && <Route path="/srs/story" element={<SrsStoryReview />} />}
 
-                <Route path="/settings" element={isMultiUser() ? <AccountPreferences /> : <UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />
-                {isMultiUser() && <Route path="/settings/preferences" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} />} />}
+                <Route path="/settings" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} sectionHash={location.hash} />} />
                 <Route path="/settings/languages" element={!isMultiUser() || can("manage-presets") ? <LanguagesPage /> : <Navigate to="/" replace />} />
               </Route>
 

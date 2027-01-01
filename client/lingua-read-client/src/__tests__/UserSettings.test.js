@@ -516,7 +516,7 @@ describe('UserSettings', () => {
 
   test('resetting reading appearance saves the changed defaults together', async () => {
     getUserSettings.mockResolvedValueOnce({ ...mockSettings, textSize: 34, paragraphSpacing: 1.25,
-      readerContentWidth: 0, readerParagraphIndent: false, showWordInfoPanel: false });
+      readerContentWidth: 0, readerParagraphIndent: true, showWordInfoPanel: false });
     await renderLoaded();
     useManualClock();
 
@@ -528,10 +528,10 @@ describe('UserSettings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset reading appearance' }));
     expect(spacing).toHaveValue('1');
-    expect(screen.getByRole('slider', { name: 'Text column width' })).toHaveAttribute('aria-valuetext', '740 px');
+    expect(screen.getByRole('slider', { name: 'Text column width' })).toHaveAttribute('aria-valuetext', '680 px');
     await advance(CHOICE_DELAY);
     expect(updateUserSettings).toHaveBeenLastCalledWith({
-      textSize: 16, readerContentWidth: 740, paragraphSpacing: 1, readerParagraphIndent: true,
+      textSize: 19, readerContentWidth: 680, lineSpacing: 1.75, paragraphSpacing: 1, readerParagraphIndent: false,
     }, { keepalive: true });
   });
 

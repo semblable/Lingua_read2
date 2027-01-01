@@ -708,6 +708,10 @@ const TextDisplay = () => {
     saveSettings({ sentenceTtsRate: Math.max(0.5, Math.min(1.5, Number(nextValue.toFixed(1)))) });
   }, [sentenceTtsRate, saveSettings]);
 
+  const setTextFont = useCallback((textFont: string) => {
+    saveSettings({ textFont });
+  }, [saveSettings]);
+
   const setTextSize = useCallback((nextValue: number) => {
     saveSettings({ textSize: Math.max(MIN_READER_TEXT_SIZE, Math.min(MAX_READER_TEXT_SIZE, nextValue)) });
   }, [saveSettings]);
@@ -1037,7 +1041,7 @@ const TextDisplay = () => {
   }, [getWordData, koreanWordLookup, lookupTerm, isFrenchLookupLanguage]);
 
   const getWordStyle = useCallback((wordStatus: number | null | undefined) => {
-    const baseStyle = { cursor: 'pointer', padding: '2px 0', margin: '0 2px', borderRadius: '3px', transition: 'all 0.2s' };
+    const baseStyle = { cursor: 'pointer', padding: 'var(--reader-word-padding, 2px) 0', margin: '0 2px', borderRadius: '3px', transition: 'all 0.2s' };
     // Suppress highlights until full language words have loaded to avoid flash of "new" status
     if (!languageWordsLoaded) return { ...baseStyle, backgroundColor: 'transparent', color: 'inherit' };
     // Use globalSettings from context
@@ -1696,7 +1700,7 @@ const TextDisplay = () => {
   }), [globalSettings.textSize, getFontFamilyForList]); // getFontFamilyForList already depends on textFont
 
   const mobileReadingConfig = useMemo(() => {
-    const lineSpacing = Number(globalSettings.lineSpacing) || 1.5;
+    const lineSpacing = Number(globalSettings.lineSpacing) || DEFAULT_READER_APPEARANCE.lineSpacing;
     switch (readingDensity) {
       case 'compact':
         return { lineSpacing, chunkSize: 3, blockPadding: '0.5rem 0.65rem' };
@@ -2823,6 +2827,7 @@ const TextDisplay = () => {
       setShowWordInfoPanel={setShowWordInfoPanel}
       setReaderParagraphIndent={setReaderParagraphIndent}
       setReaderTextAlignment={setReaderTextAlignment}
+      setTextFont={setTextFont}
       setTextSize={setTextSize}
       setLeftPanelWidth={setLeftPanelWidth}
       handleLineSpacingChange={handleLineSpacingChange}
@@ -3069,6 +3074,7 @@ const TextDisplay = () => {
             >
               <div
                 className={`reader-main-surface-inner reader-main-surface-inner-${readingUiMode}`}
+                data-reader-font={globalSettings.textFont}
                 style={{
                   '--reader-content-max-width': readerContentMaxWidth(globalSettings.readerContentWidth),
                   '--reading-line-height': globalSettings.lineSpacing,

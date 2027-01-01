@@ -7,7 +7,7 @@ import { getInitialSettings } from '../contexts/SettingsContext';
 const propsFor = (overrides = {}) => ({
   isMobile: false, globalSettings: getInitialSettings(),
   setReadingDensity: vi.fn(), setReaderContentWidth: vi.fn(), setShowWordInfoPanel: vi.fn(),
-  setReaderParagraphIndent: vi.fn(), setReaderTextAlignment: vi.fn(), setTextSize: vi.fn(),
+  setReaderParagraphIndent: vi.fn(), setReaderTextAlignment: vi.fn(), setTextFont: vi.fn(), setTextSize: vi.fn(),
   setLeftPanelWidth: vi.fn(), handleLineSpacingChange: vi.fn(), handleParagraphSpacingChange: vi.fn(),
   resetReadingAppearance: vi.fn(),
   text: {}, loading: false, handleFullTextTranslation: vi.fn(), handleOpenSummaryPopup: vi.fn(),
@@ -28,7 +28,11 @@ describe('reader utility controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const appearance = await screen.findByRole('dialog', { name: 'Reader appearance' });
     fireEvent.click(within(appearance).getByRole('button', { name: 'Increase text size' }));
-    expect(props.setTextSize).toHaveBeenCalledWith(18);
+    expect(props.setTextSize).toHaveBeenCalledWith(21);
+    const font = within(appearance).getByRole('combobox', { name: 'Font family' });
+    expect(font).toHaveDisplayValue('Literata (default)');
+    fireEvent.change(font, { target: { value: 'eb-garamond' } });
+    expect(props.setTextFont).toHaveBeenCalledWith('eb-garamond');
     fireEvent.change(within(appearance).getByRole('slider', { name: 'Text column width' }), { target: { value: '620' } });
     expect(props.setReaderContentWidth).toHaveBeenCalledWith(620);
     fireEvent.click(within(appearance).getByRole('button', { name: 'Set relaxed paragraph spacing' }));
@@ -39,6 +43,14 @@ describe('reader utility controls', () => {
     fireEvent.keyDown(appearance, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Reader appearance' })).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Appearance' })).toHaveFocus();
+  });
+
+  test('a legacy font key shows the Inter fallback without overwriting the preference', async () => {
+    const props = propsFor({ globalSettings: { ...getInitialSettings(), textFont: 'sans-serif' } });
+    render(<SecondaryControls {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    expect(await screen.findByRole('combobox', { name: 'Font family' })).toHaveDisplayValue('Inter');
+    expect(props.setTextFont).not.toHaveBeenCalled();
   });
 
   test('font value follows changes while advanced density and panel width remain distinct', async () => {

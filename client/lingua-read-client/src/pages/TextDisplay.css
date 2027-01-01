@@ -297,7 +297,7 @@
 
 .reader-main-surface-inner-modern {
   width: 100%;
-  max-width: calc(var(--reader-content-max-width, 740px) + 3rem);
+  max-width: calc(var(--reader-content-max-width, 680px) + 3rem);
   margin: 0 auto;
   min-height: 100%;
   padding: 1.25rem 1.5rem 2rem;
@@ -356,7 +356,7 @@
   padding-right: var(--space-sm);
   text-align: start;
   width: 100%;
-  max-width: var(--reader-content-max-width, 740px);
+  max-width: var(--reader-content-max-width, 680px);
   margin-left: auto;
   margin-right: auto;
   overflow-wrap: break-word;
@@ -392,7 +392,7 @@
 
 .reader-image-block {
   width: 100%;
-  max-width: var(--reader-content-max-width, 740px);
+  max-width: var(--reader-content-max-width, 680px);
   margin: 0 auto 1.5rem;
   display: flex;
   flex-direction: column;
@@ -439,11 +439,11 @@
 }
 
 .reader-title-block-classic {
-  max-width: calc(var(--reader-content-max-width, 740px) * 0.82);
+  max-width: calc(var(--reader-content-max-width, 680px) * 0.82);
 }
 
 .reader-title-block-modern {
-  max-width: calc(var(--reader-content-max-width, 740px) * 0.88);
+  max-width: calc(var(--reader-content-max-width, 680px) * 0.88);
   margin-bottom: 3rem;
   padding: 1.25rem 1.25rem 1.75rem;
 }
@@ -586,7 +586,7 @@
 .audio-transcript-container .transcript-paragraph {
   box-sizing: border-box;
   width: 100%;
-  max-width: var(--reader-content-max-width, 740px);
+  max-width: var(--reader-content-max-width, 680px);
   margin: 0 auto;
   padding: var(--audio-transcript-row-padding, 0.65rem 0.75rem);
   text-align: start;
@@ -666,7 +666,7 @@
 .sentence-mode-card {
   background: var(--theme-surface-bg, #fff);
   width: 100%;
-  max-width: calc(var(--reader-content-max-width, 740px) + 2rem);
+  max-width: calc(var(--reader-content-max-width, 680px) + 2rem);
   margin: 0 auto;
 }
 
@@ -678,7 +678,7 @@
 
 .sentence-mode-title-text {
   text-align: center;
-  max-width: calc(var(--reader-content-max-width, 740px) * 0.78);
+  max-width: calc(var(--reader-content-max-width, 680px) * 0.78);
   margin: 0 auto;
   font-family: var(--font-family-serif);
   padding-bottom: 0.5rem;
@@ -853,7 +853,7 @@
     flex-direction: column;
     gap: 0.4rem;
     width: 100%;
-    max-width: var(--reader-content-max-width, 740px);
+    max-width: var(--reader-content-max-width, 680px);
     margin-inline: auto;
     padding: 0 var(--space-xs);
     margin-block-end: var(--reader-paragraph-spacing, 1em);

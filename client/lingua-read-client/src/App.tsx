@@ -3,6 +3,7 @@ import { AccountGate, SessionGuard } from './components/Accounts';
 import { AccountOfflineSession, AccountOfflineUnlock } from './components/AccountOffline';
 import { hasGrant } from './utils/accountLinks';
 import { OFFLINE_ACCOUNT_KEY, SIGNED_OUT_KEY, readOfflineAccount, safeLocalStorageSetItem } from './utils/storage';
+import { DEFAULT_READER_APPEARANCE } from './utils/readerAppearance';
 import { loginReturnPath } from './utils/helpers';
 import React, { useContext, useEffect, useRef, Suspense, lazy } from 'react';
 import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
@@ -76,14 +77,14 @@ const AuthenticatedApp = () => {
       document.body.style.setProperty('--reading-line-height', String(settingsContext.settings.lineSpacing));
       safeLocalStorageSetItem('lineSpacing', String(settingsContext.settings.lineSpacing));
     } else {
-      const savedLineSpacing = privateStorage.getItem('lineSpacing') || '1.5';
+      const savedLineSpacing = privateStorage.getItem('lineSpacing') || String(DEFAULT_READER_APPEARANCE.lineSpacing);
       document.body.style.setProperty('--reading-line-height', savedLineSpacing);
     }
   }, [settingsContext]);
 
   // Load initial line spacing from localStorage on mount
   useEffect(() => {
-    const initialLineSpacing = privateStorage.getItem('lineSpacing') || '1.5';
+    const initialLineSpacing = privateStorage.getItem('lineSpacing') || String(DEFAULT_READER_APPEARANCE.lineSpacing);
     document.body.style.setProperty('--reading-line-height', initialLineSpacing);
   }, []);
 

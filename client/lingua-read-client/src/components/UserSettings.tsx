@@ -1,4 +1,5 @@
 import { applyTheme, persistTheme, THEME_OPTIONS } from '../utils/theme';
+import ReaderFontSelect from './reader/ReaderFontSelect';
 import React, { useState, useEffect } from 'react';
 import { Form, Button, Card, Row, Col } from 'react-bootstrap';
 import { getUserSettings, updateUserSettings } from '../utils/api';
@@ -130,22 +131,7 @@ const UserSettings = () => {
             <Col md={6}>
               <Form.Group className="mb-3">
                 <Form.Label>Text Font</Form.Label>
-                <Form.Select
-                  name="textFont"
-                  value={settings.textFont}
-                  onChange={handleChange}
-                >
-                  <option value="default">Inter (Default)</option>
-                  <option value="serif">Lora (Serif)</option>
-                  <option value="open-sans">Open Sans</option>
-                  <option value="lato">Lato</option>
-                  <option value="atkinson">Atkinson Hyperlegible</option>
-                  <option value="merriweather">Merriweather</option>
-                  <option value="roboto-slab">Roboto Slab</option>
-                  <option value="monospace">Monospace</option>
-                  <option value="comic-sans">Comic Sans</option>
-                  <option value="dyslexic">OpenDyslexic</option>
-                </Form.Select>
+                <ReaderFontSelect value={settings.textFont} onChange={handleChange} />
               </Form.Group>
             </Col>
           </Row>

@@ -3638,6 +3638,7 @@ describe('TextDisplay', () => {
       openAppearance();
       fireEvent.click(screen.getByRole('button', { name: 'Justify', exact: true }));
       fireEvent.click(screen.getByRole('button', { name: 'Increase text size' }));
+      fireEvent.change(screen.getByRole('combobox', { name: 'Font family' }), { target: { value: 'source-serif-4' } });
       if (!audio) fireEvent.click(screen.getByRole('switch', { name: 'Indent paragraphs' }));
       const widthSlider = screen.getByRole('slider', { name: 'Text column width' });
       fireEvent.change(widthSlider, { target: { value: mobile ? widthSlider.max : String(readerContentWidth) } });
@@ -3660,12 +3661,12 @@ describe('TextDisplay', () => {
         expect(screen.queryByRole('switch', { name: 'Indent paragraphs' })).not.toBeInTheDocument();
       }
       expect(JSON.parse(localStorage.getItem('cachedSettings'))).toEqual(expect.objectContaining({
-        readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, readerParagraphIndent: audio,
+        readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, textFont: 'source-serif-4', readerParagraphIndent: audio,
         readerContentWidth, readingDensity
       }));
       await act(async () => { vi.advanceTimersByTime(500); });
       expect(serverSettings).toEqual(expect.objectContaining({
-        readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, readerParagraphIndent: audio,
+        readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, textFont: 'source-serif-4', readerParagraphIndent: audio,
         readerContentWidth, readingDensity,
         lineSpacing: 1.75, paragraphSpacing: 1.6
       }));
@@ -3680,6 +3681,7 @@ describe('TextDisplay', () => {
           expect(reloadedText).toHaveClass('reader-align-justify');
           if (!audio) expect(reloadedText).toHaveClass('reader-indent-off');
           expect(reloadedText).toHaveStyle({ fontSize: '18px' });
+          expect(reloadedText.style.fontFamily).toContain('Source Serif 4 Variable');
           const reloadedWidthContainer = audio ? reloadedText : reloadedText.closest('.reader-main-surface-inner');
           expect(reloadedWidthContainer.style.getPropertyValue('--reader-content-max-width')).toBe(maxWidth);
           if (audio) {

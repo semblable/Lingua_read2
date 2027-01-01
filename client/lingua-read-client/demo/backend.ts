@@ -17,11 +17,11 @@ export function createDemoBackend(basePath: string) {
   let words = initialWords();
   let nextWordId = 1000;
   let settings = mergeSettings({
-    theme: 'light', textSize: 19, textFont: 'Lora', readingUiMode: 'modern',
-    readerContentWidth: 820, leftPanelWidth: 68, showWordInfoPanel: true,
+    theme: 'light', readingUiMode: 'modern',
+    leftPanelWidth: 68, showWordInfoPanel: true,
     showDesktopLessonControls: false, autoTranslateWords: true,
     sentenceTtsEnabled: false, sentenceMode: false, translationTargetLanguageCode: 'EN',
-    pauseOnWordClick: true, readerParagraphIndent: false,
+    pauseOnWordClick: true,
     readerCharacterShortcutsEnabled: true, readerStatusMarkersEnabled: false,
   });
   const bookmarks = new Map<number, number[]>();

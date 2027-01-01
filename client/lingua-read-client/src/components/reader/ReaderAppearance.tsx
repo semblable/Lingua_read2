@@ -6,6 +6,7 @@ import {
   MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, PARAGRAPH_SPACING_OPTIONS, readingPaneRange,
 } from '../../utils/readerAppearance';
 import type { SecondaryControlsProps } from './SecondaryControls';
+import ReaderFontSelect from './ReaderFontSelect';
 import ReaderWidthControl from './ReaderWidthControl';
 import './ReaderToolbar.css';
 
@@ -47,7 +48,7 @@ export function TranscriptAppearanceFields() {
 
 export default function ReaderAppearance({ isMobile, isAudioTranscript = false, globalSettings: settings,
   isSentenceMode = false, readingPaneWidthLimit, setReadingDensity, setReaderContentWidth,
-  setReaderParagraphIndent, setReaderTextAlignment, setTextSize, setLeftPanelWidth,
+  setReaderParagraphIndent, setReaderTextAlignment, setTextFont, setTextSize, setLeftPanelWidth,
   handleLineSpacingChange, handleParagraphSpacingChange, resetReadingAppearance,
 }: SecondaryControlsProps) {
   const [show, setShow] = useState(false);
@@ -91,6 +92,10 @@ export default function ReaderAppearance({ isMobile, isAudioTranscript = false, 
           <Button ref={closeButton} size="sm" variant="link" aria-label="Close appearance" onClick={() => close(true)}>×</Button>
         </div>
         <Popover.Body>
+          <Form.Group controlId={`${id}-font`} className="reader-appearance-field">
+            <Form.Label>Font family</Form.Label>
+            <ReaderFontSelect value={settings.textFont} onChange={event => setTextFont(event.target.value)} />
+          </Form.Group>
           <fieldset className="reader-appearance-field">
             <legend>Font size</legend>
             <div className="reader-font-stepper">

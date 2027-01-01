@@ -157,7 +157,7 @@ test('text width fills the reading pane at the slider endpoint @desktop-only', a
   const paragraph = page.locator('.reader-paragraph').first();
   const wordPanel = page.locator('.right-panel');
   await expect(wordPanel).toBeVisible();
-  await expect(slider).toHaveAttribute('aria-valuetext', '740 px');
+  await expect(slider).toHaveAttribute('aria-valuetext', '680 px');
   await slider.fill('1400');
   await slider.press('ArrowRight');
   await expect(slider).toHaveAttribute('aria-valuetext', '1401 px');
@@ -238,10 +238,10 @@ test('the desktop divider reports the applied split and responds to keyboard and
   const slider = appearance.getByRole('slider', { name: 'Text column width' });
   await slider.press('End');
   await appearance.getByRole('button', { name: 'Reset reading appearance' }).click();
-  await expect(slider).toHaveAttribute('aria-valuetext', '740 px');
+  await expect(slider).toHaveAttribute('aria-valuetext', '680 px');
   await expect(pane).toHaveClass(/left-panel-modern/);
   await expect.poll(displayedWidth).toBe(initialWidth);
-  await expect.poll(() => appearanceWrites.some(patch => patch.readerContentWidth === 740 && patch.leftPanelWidth === 85)).toBe(true);
+  await expect.poll(() => appearanceWrites.some(patch => patch.readerContentWidth === 680 && patch.leftPanelWidth === 85)).toBe(true);
   expect(appearanceWrites.some(patch => patch.leftPanelWidth === cancelledWidth)).toBe(false);
 
   await page.setViewportSize({ width: 2560, height: 1440 });
@@ -266,11 +266,11 @@ test('indentation and paragraph spacing visibly change modern text lessons', asy
   const initialMargin = parseFloat(await paragraphGroup.evaluate(element => getComputedStyle(element).marginBottom));
   const indentation = appearance.getByRole('switch', { name: 'Indent paragraphs' });
 
-  await expect(paragraph).not.toHaveCSS('text-indent', '0px');
-  await indentation.uncheck();
   await expect(paragraph).toHaveCSS('text-indent', '0px');
   await indentation.check();
   await expect(paragraph).not.toHaveCSS('text-indent', '0px');
+  await indentation.uncheck();
+  await expect(paragraph).toHaveCSS('text-indent', '0px');
   await appearance.getByRole('button', { name: 'Set relaxed paragraph spacing' }).click();
   await expect.poll(async () => parseFloat(await paragraphGroup.evaluate(element => getComputedStyle(element).marginBottom)))
     .toBeGreaterThan(initialMargin);
@@ -278,6 +278,24 @@ test('indentation and paragraph spacing visibly change modern text lessons', asy
   if (isNarrow) await page.getByRole('button', { name: 'Close lesson controls', exact: true }).first().click();
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: info.outputPath('reader-paragraph-spacing.png') });
+});
+
+test('Aa changes the lesson font in place and resets to Literata', async ({ page, openLayout, appearanceWrites }) => {
+  await openLayout('texts/801?redesign=1');
+  await openTools(page);
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  const appearance = page.getByRole('dialog', { name: 'Reader appearance' });
+  const font = appearance.getByRole('combobox', { name: 'Font family' });
+  const word = page.locator('.text-content .clickable-word').first();
+  await expect(font).toHaveValue('default');
+  await font.selectOption('eb-garamond');
+  await expect(word).toHaveCSS('font-family', /^"EB Garamond Variable"/);
+  await expect(appearance).toBeVisible();
+  await expect.poll(() => appearanceWrites).toEqual([{ textFont: 'eb-garamond' }]);
+  await appearance.getByRole('button', { name: 'Reset reading appearance' }).click();
+  await expect(font).toHaveValue('default');
+  await expect(word).toHaveCSS('font-family', /^"Literata Variable"/);
+  await expect.poll(() => appearanceWrites.some(patch => patch.textFont === 'default')).toBe(true);
 });
 
 test('Appearance stays in bounds, retains keyboard focus, and applies reader preferences', async ({ page, openLayout, appearanceWrites }, info) => {
@@ -309,11 +327,13 @@ test('Appearance stays in bounds, retains keyboard focus, and applies reader pre
     await page.screenshot({ path: info.outputPath(`${theme}-appearance.png`), fullPage: false, animations: 'disabled' });
     await expect(appearance).toBeVisible();
   }
+  await expect(page.locator('.text-content')).toHaveCSS('font-family', /^"Literata Variable"/);
+  await expect(page.locator('.text-content')).toHaveCSS('line-height', '33.25px');
   await appearance.getByRole('button', { name: 'Increase text size', exact: true }).click();
-  await expect(page.locator('.text-content')).toHaveCSS('font-size', '18px');
+  await expect(page.locator('.text-content')).toHaveCSS('font-size', '21px');
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
-  await expect(page.locator('.text-content')).toHaveCSS('line-height', '36px');
-  await expect.poll(() => appearanceWrites.some(patch => patch.textSize === 18)).toBe(true);
+  await expect(page.locator('.text-content')).toHaveCSS('line-height', '42px');
+  await expect.poll(() => appearanceWrites.some(patch => patch.textSize === 21)).toBe(true);
   const scan = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
   expect(scan.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
   await page.keyboard.press('Escape');
@@ -396,7 +416,7 @@ test('audio layout preferences live in Appearance and retain the transcript', as
   await appearance.getByRole('switch', { name: 'Flowing text', exact: true }).check();
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
   await expect(page.locator('.audio-transcript-container')).toHaveClass(/audio-transcript-layout-flow/);
-  await expect(page.locator('.audio-transcript-container')).toHaveCSS('line-height', '32px');
+  await expect(page.locator('.audio-transcript-container')).toHaveCSS('line-height', '38px');
   await page.keyboard.press('Escape');
   const closeTools = page.locator('.lesson-topbar').getByRole('button', { name: 'Close lesson controls', exact: true });
   if (await closeTools.isVisible()) await closeTools.click();
@@ -426,7 +446,7 @@ test('sentence mode uses the shared appearance preferences and selection marker'
   await expect(appearance.getByRole('group', { name: 'Paragraph spacing' })).toHaveCount(0);
   await expect(appearance.getByRole('switch', { name: 'Indent paragraphs' })).toHaveCount(0);
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
-  await expect(sentence).toHaveCSS('line-height', '32px');
+  await expect(sentence).toHaveCSS('line-height', '38px');
   await page.keyboard.press('Escape');
   await page.evaluate(() => { document.body.className = 'classic-dark-theme'; });
   await page.screenshot({ path: info.outputPath('classic-dark-sentence.png'), fullPage: true, animations: 'disabled' });

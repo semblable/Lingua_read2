@@ -349,6 +349,7 @@ body:is(.high-contrast-light-theme, .high-contrast-dark-theme) .srs-card-info-ta
 
 .settings-reading-preview p {
   margin: 0;
+  line-height: inherit;
 }
 
 .settings-reading-preview figcaption {

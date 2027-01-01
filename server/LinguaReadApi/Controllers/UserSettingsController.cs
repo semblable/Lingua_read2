@@ -71,17 +71,8 @@ namespace LinguaReadApi.Controllers
                 {
                     UserId = userId,
                     Theme = "light",
-                    TextSize = 16,
-                    TextFont = "default",
-                    ReadingUiMode = "classic",
-                    ReaderContentWidth = 740,
-                    ReadingDensity = "balanced",
-                    LineSpacing = 1.5,
-                    ParagraphSpacing = 1.0,
                     ShowWordInfoPanel = true,
                     TooltipOnlyForSavedWords = false,
-                    ReaderParagraphIndent = true,
-                    ReaderTextAlignment = "left",
                     AutoTranslateWords = true,
                     AutoTranslateOnOpen = false,
                     AutoTranslateWordStatus = 5,
@@ -103,7 +94,6 @@ namespace LinguaReadApi.Controllers
                     AutoMoveFinishedLessons = false, // Added property
                     ShowProgressStats = true,
                     CreatedAt = DateTime.UtcNow,
-                    LeftPanelWidth = 85, // Set default panel width
                     DiscordWeeklyReportEnabled = false,
                     DiscordWebhookUrl = null,
                     DiscordWeeklyReportDayOfWeek = "Monday",
@@ -1147,16 +1137,16 @@ namespace LinguaReadApi.Controllers
     public class UserSettingsDto
     {
         public string Theme { get; set; } = "light";
-        public int TextSize { get; set; } = 16;
+        public int TextSize { get; set; } = UserSettings.DefaultTextSize;
         public string TextFont { get; set; } = "default";
         public string ReadingUiMode { get; set; } = "classic";
-        public int ReaderContentWidth { get; set; } = 740;
+        public int ReaderContentWidth { get; set; } = UserSettings.DefaultReaderContentWidth;
         public string ReadingDensity { get; set; } = "balanced";
-        public double LineSpacing { get; set; } = 1.5;
+        public double LineSpacing { get; set; } = UserSettings.DefaultLineSpacing;
         public double ParagraphSpacing { get; set; } = 1.0;
         public bool ShowWordInfoPanel { get; set; } = true;
         public bool TooltipOnlyForSavedWords { get; set; } = false;
-        public bool ReaderParagraphIndent { get; set; } = true;
+        public bool ReaderParagraphIndent { get; set; }
         public string ReaderTextAlignment { get; set; } = "left";
         public int LeftPanelWidth { get; set; } // Already added in previous step, ensure it's correct
         public bool AutoTranslateWords { get; set; } = true;

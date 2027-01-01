@@ -113,14 +113,16 @@ Run `scripts/generate-krdict-lemmas.py` to reproduce the exact list
 
 ## Self-hosted fonts and icons
 
-The application imports fonts through Fontsource; the demo currently imports Inter
-and Lora. The files are served locally. Full font copyright/license texts from the
-installed packages are retained under
+The application and static demo serve the same fonts locally through Fontsource.
+Full font copyright and license texts from the installed packages are retained under
 [`public/licenses`](client/lingua-read-client/public/licenses/).
 
 | Asset | License | Upstream |
 | --- | --- | --- |
 | Inter | SIL OFL 1.1 | [Inter](https://github.com/rsms/inter) |
+| Literata | SIL OFL 1.1 | [Literata](https://github.com/googlefonts/literata) |
+| Source Serif 4 | SIL OFL 1.1 | [Source Serif](https://github.com/adobe-fonts/source-serif) |
+| EB Garamond | SIL OFL 1.1 | [EB Garamond](https://github.com/octaviopardo/EBGaramond12) |
 | Lora | SIL OFL 1.1 | [Lora](https://github.com/cyrealtype/Lora-Cyrillic) |
 | Lato | SIL OFL 1.1 | [Lato](https://www.latofonts.com/) |
 | Merriweather | SIL OFL 1.1 | [Merriweather](https://github.com/EbenSorkin/Merriweather4) |

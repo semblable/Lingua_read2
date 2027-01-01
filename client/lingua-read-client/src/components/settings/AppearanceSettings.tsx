@@ -6,6 +6,7 @@ import {
   MAX_READER_TEXT_SIZE, MAX_READING_PANE_WIDTH, MIN_READER_TEXT_SIZE, MIN_READING_PANE_WIDTH,
   PARAGRAPH_SPACING_OPTIONS, readerContentMaxWidth, readerFontFamily,
 } from '../../utils/readerAppearance';
+import ReaderFontSelect from '../reader/ReaderFontSelect';
 import ReaderWidthControl from '../reader/ReaderWidthControl';
 import './AppearanceSettings.css';
 
@@ -41,7 +42,7 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
         <h3 id="settings-reading-comfort" className="h6 fw-semibold">Reading comfort</h3>
         <figure className="settings-reading-preview" aria-label="Synthetic reading preview" tabIndex={0}>
           <figcaption className="fw-semibold">Live reading preview</figcaption>
-          <div className="settings-reading-preview-text" lang="en" style={{
+          <div className="settings-reading-preview-text" data-reader-font={settings.textFont} lang="en" style={{
             maxWidth: readerContentMaxWidth(settings.readerContentWidth),
             fontSize: `${settings.textSize}px`, lineHeight: settings.lineSpacing,
             fontFamily: readerFontFamily(settings.textFont), rowGap: `${settings.paragraphSpacing}em`,
@@ -63,18 +64,7 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
         <div className="settings-appearance-typography mb-3">
           <Form.Group controlId="textFont">
             <Form.Label>Font Family</Form.Label>
-            <Form.Select name="textFont" value={settings.textFont} onChange={handleChange}>
-              <option value="default">Default (Inter)</option>
-              <option value="serif">Serif (Lora)</option>
-              <option value="open-sans">Open Sans</option>
-              <option value="lato">Lato</option>
-              <option value="atkinson">Atkinson Hyperlegible</option>
-              <option value="merriweather">Merriweather</option>
-              <option value="roboto-slab">Roboto Slab</option>
-              <option value="monospace">Monospace</option>
-              <option value="comic-sans">Comic Sans</option>
-              <option value="dyslexic">OpenDyslexic</option>
-            </Form.Select>
+            <ReaderFontSelect value={settings.textFont} onChange={handleChange} />
           </Form.Group>
           <Form.Group controlId="textSize">
             <Form.Label>Text Size ({settings.textSize}px)</Form.Label>
@@ -88,8 +78,8 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
           <Form.Group controlId="lineSpacing">
             <Form.Label>Line Spacing</Form.Label>
             <Form.Select name="lineSpacing" value={settings.lineSpacing} onChange={handleChange}>
-              <option value={1.5}>Default (1.5)</option>
-              <option value={1.75}>Relaxed (1.75)</option>
+              <option value={1.5}>Compact (1.5)</option>
+              <option value={1.75}>Default (1.75)</option>
               <option value={2.0}>Spacious (2.0)</option>
             </Form.Select>
           </Form.Group>

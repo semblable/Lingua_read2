@@ -11,22 +11,26 @@ namespace LinguaReadApi.Models
         [ForeignKey("User")]
         public Guid UserId { get; set; }
         
+        public const int DefaultTextSize = 19;
+        public const int DefaultReaderContentWidth = 680;
+        public const double DefaultLineSpacing = 1.75;
+
         // UI Preferences
         public string Theme { get; set; } = "light"; // light, dark, classic-dark, high-contrast-light, high-contrast-dark, system
-        public int TextSize { get; set; } = 16; // font size for reading
+        public int TextSize { get; set; } = DefaultTextSize; // font size for reading
         public string TextFont { get; set; } = "default"; // font family for reading
         [StringLength(20)]
         public string ReadingUiMode { get; set; } = "classic"; // classic, modern
-        public int ReaderContentWidth { get; set; } = 740; // max text column width in px, or 0 to fill the reading area
+        public int ReaderContentWidth { get; set; } = DefaultReaderContentWidth; // max text column width in px, or 0 to fill the reading area
         [StringLength(20)]
         public string ReadingDensity { get; set; } = "balanced"; // compact, balanced, spacious
         [Range(1.0, 3.0)]
-        public double LineSpacing { get; set; } = 1.5; // reading line height multiplier
+        public double LineSpacing { get; set; } = DefaultLineSpacing; // reading line height multiplier
         [Range(0.2, 3.0)]
         public double ParagraphSpacing { get; set; } = 1.0; // gap between paragraphs, in em
         public bool ShowWordInfoPanel { get; set; } = true; // show desktop word info panel by default
         public bool TooltipOnlyForSavedWords { get; set; } = false; // when true, clicking an already-saved single word only shows hover tooltip
-        public bool ReaderParagraphIndent { get; set; } = true; // indent body paragraphs in reading mode
+        public bool ReaderParagraphIndent { get; set; } // indent body paragraphs in reading mode
         [StringLength(20)]
         public string ReaderTextAlignment { get; set; } = "left"; // left, justify
         public int LeftPanelWidth { get; set; } = 85; // Reading panel width percentage (default 85%)

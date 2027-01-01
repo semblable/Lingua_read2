@@ -27,8 +27,14 @@ public sealed record AccountStatus(
 internal sealed record VerifiedAccountSession(AccountInstallation Installation, AccountAccess Access,
     User User, AccountBrowserSession Session)
 {
-    public TimeSpan? IdleLimit => Access.Mode == AccountMode.Online ? TimeSpan.FromHours(24) :
-        User.PasswordHash != null ? TimeSpan.FromMinutes(30) : null;
+    // Only new 90-day sessions persist. Keep the 24-hour idle cutoff on
+    // existing 7-day sessions so an idle-expired cookie cannot become valid again.
+    public bool PersistentOnline => Access.Mode == AccountMode.Online &&
+        Session.ExpiresAt - Session.CreatedAt == AccountSessions.OnlineLifetime;
+
+    public TimeSpan? IdleLimit => Access.Mode == AccountMode.Online
+        ? (PersistentOnline ? null : TimeSpan.FromHours(24))
+        : User.PasswordHash != null ? TimeSpan.FromMinutes(30) : null;
 
     public DateTimeOffset? IdleExpiresAt => Session.LastActivityAt + IdleLimit;
     public bool IsOperator => Access.Role == AccountAccess.Operator;
@@ -52,6 +58,7 @@ internal sealed record VerifiedAccountSession(AccountInstallation Installation, 
 
 public sealed partial class AccountSessions(AppDbContext db, AccountRuntime runtime, TimeProvider clock)
 {
+    internal static readonly TimeSpan OnlineLifetime = TimeSpan.FromDays(90);
     public const string Scheme = "AccountSession";
     public const string Cookie = "__Host-LinguaRead.Session";
     public const string ContextHeader = "X-LinguaRead-Context";
@@ -125,7 +132,7 @@ public sealed partial class AccountSessions(AppDbContext db, AccountRuntime runt
             Stamp = user.SecurityStamp,
             CreatedAt = now,
             LastActivityAt = now,
-            ExpiresAt = now + (runtime.Mode == AccountMode.SharedLocal ? TimeSpan.FromHours(12) : TimeSpan.FromDays(7))
+            ExpiresAt = now + (runtime.Mode == AccountMode.Online ? OnlineLifetime : TimeSpan.FromHours(12))
         };
         db.AccountBrowserSessions.Add(session);
         return new(installation, access, user, session);
@@ -144,7 +151,9 @@ public sealed partial class AccountSessions(AppDbContext db, AccountRuntime runt
             ],
             session.CreatedAt.UtcDateTime, session.ExpiresAt.UtcDateTime,
             new SigningCredentials(runtime.SigningKey!, SecurityAlgorithms.HmacSha256));
-        context.Response.Cookies.Append(Cookie, Jwt.WriteToken(token), CookiePolicy());
+        var options = CookiePolicy();
+        if (verified.PersistentOnline) options.Expires = session.ExpiresAt;
+        context.Response.Cookies.Append(Cookie, Jwt.WriteToken(token), options);
     }
 
     internal static void ClearCookie(HttpContext context) => context.Response.Cookies.Delete(Cookie, CookiePolicy());

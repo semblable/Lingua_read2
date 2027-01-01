@@ -76,9 +76,10 @@ const ReadingSettings = ({
       <div className="settings-control-group">
         <h3 className="h6 mb-3">Translation &amp; languages</h3>
         <Form.Group className="mb-3" controlId="defaultLanguageId">
-          <Form.Label>Default language for new texts</Form.Label>
+          <Form.Label>Default study language</Form.Label>
           <Form.Select
             name="defaultLanguageId"
+            aria-describedby="study-language-help"
             value={settings.defaultLanguageId}
             onChange={handleChange}
             disabled={loadingLanguages}
@@ -90,6 +91,9 @@ const ReadingSettings = ({
               </option>
             ))}
           </Form.Select>
+          <Form.Text id="study-language-help" className="d-block text-muted">
+            You can choose a different language for each new book, text or audio lesson.
+          </Form.Text>
         </Form.Group>
 
         <Form.Group className="mb-3" controlId="translationTargetLanguageCode">

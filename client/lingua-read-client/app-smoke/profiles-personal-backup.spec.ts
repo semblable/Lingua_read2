@@ -38,7 +38,7 @@ test('personal archive previews and restores through the production proxy', asyn
   try {
     const target = await other.newPage();
     const targetHeaders = await createProfile(target, 'Backup destination');
-    await target.goto('/settings/preferences');
+    await target.goto('/settings#settings-data');
     await target.getByLabel('Personal backup file (.zip)').setInputFiles(file);
     await target.getByRole('button', { name: 'Preview backup' }).click();
     await expect(target.getByText('Texts and lessons 1')).toBeVisible();

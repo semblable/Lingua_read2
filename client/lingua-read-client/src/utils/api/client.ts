@@ -1,4 +1,4 @@
-import { accountAbortSignal, accountHeaders, checkSessionResponse, invalidateAccount, isMultiUser, isOfflineAccountSession, withAccountAbort } from '../accountSession';
+import { accountAbortSignal, accountHeaders, checkSessionResponse, denyAccountSession, isMultiUser, isOfflineAccountSession, withAccountAbort } from '../accountSession';
 // Internal HTTP helpers shared by every src/utils/api/* domain module.
 // Public surface (API_URL + fetchApi + fetchApiDownload + uploadWithProgress)
 // is re-exported from src/utils/api/index.ts so call sites keep using
@@ -29,7 +29,7 @@ export const API_URL = isWeb ? WEB_API_BASE_URL : MOBILE_API_BASE_URL;
 // Clear cached pages, but retain pending mutations for replay after re-auth.
 // Only explicit logout may discard offline work.
 export const handleUnauthorized = (): void => {
-  if (isMultiUser()) return invalidateAccount();
+  if (isMultiUser()) return denyAccountSession();
   forgetOfflineAccount();
   if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
     void clearOfflineCaches();

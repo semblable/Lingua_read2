@@ -52,13 +52,89 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     await resetOfflineDb();
   });
 
+  test('upgrades previous encrypted downloads only after verifying the original passphrase', async () => {
+    const session = await import('../utils/accountSession');
+    const offline = await import('../utils/offline/accountOffline');
+    session.bindAccount(makeAccount('user-a'));
+    const namespace = JSON.stringify(['install-1', 'shared-local', 'user-a']);
+    const label = JSON.stringify([namespace, 'enrollment', 'v1']);
+    const record = JSON.stringify([namespace, 'pending-study', 'queue']);
+    const encoder = new TextEncoder();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const password = 'synthetic original offline passphrase';
+    const source = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 600_000, hash: 'SHA-256' },
+      source, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const encrypt = async (id: string, value: string) => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(id) }, key, encoder.encode(value));
+      return { iv, data };
+    };
+    const verifier = await encrypt(label, 'LinguaRead offline study');
+    const ops = [{ type: 'srsReview', id: 1, enqueuedAt: Date.now(), payload: { cardId: 7, grade: 4 } }];
+    const pending = await encrypt(record, JSON.stringify({ next: 2, ops }));
+    const queue = await import('../utils/offline/syncQueue');
+    await new Promise<void>((resolve, reject) => {
+      const open = fakeIdb.open('lingua-read-account-offline-v1', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('encrypted-records');
+      open.onsuccess = () => {
+        const tx = open.result.transaction('encrypted-records', 'readwrite');
+        tx.objectStore('encrypted-records').put({ salt, verifier }, label);
+        tx.objectStore('encrypted-records').put(pending, record);
+        tx.oncomplete = () => { open.result.close(); resolve(); };
+        tx.onabort = () => reject(tx.error);
+      };
+      open.onerror = () => reject(open.error);
+    });
+    expect(await offline.accountOfflineEnrollment()).toBe('passphrase');
+    await expect(offline.openVerifiedOfflineVault('incorrect', false)).rejects.toThrow('Incorrect offline passphrase');
+    expect(await offline.accountOfflineEnrollment()).toBe('passphrase');
+    await offline.openVerifiedOfflineVault(password, false);
+    expect(await offline.accountOfflineEnrollment()).toBe('device');
+    offline.lockAccountOffline(false);
+    await offline.resumeDeviceStudy();
+    const scope = offline.captureAccountOffline()!;
+    expect(scope.key.extractable).toBe(false);
+    expect(await queue.listPending()).toEqual(ops);
+    await offline.disableOfflineAccess();
+    expect(offline.hasOfflineAdmission()).toBe(false);
+    await offline.resumeDeviceStudy();
+    expect(offline.captureAccountOffline()).toBeUndefined();
+    await offline.openVerifiedOfflineVault('', false);
+    expect(await queue.listPending()).toEqual(ops);
+    offline.lockAccountOffline(false);
+  });
+
+  test.each(['JSON', 'media'])('%s denial removes only the matching offline permission', async kind => {
+    const session = await import('../utils/accountSession');
+    const offline = await import('../utils/offline/accountOffline');
+    session.bindAccount(makeAccount('user-a'));
+    await offline.openVerifiedOfflineVault('', true);
+    session.checkSessionResponse(503);
+    expect(offline.hasOfflineAdmission()).toBe(true);
+    const raw = localStorage.getItem(offline.offlineLeaseKey)!;
+    if (kind === 'media') {
+      const { handleUnauthorized } = await import('../utils/api/client');
+      handleUnauthorized();
+    } else {
+      expect(() => session.checkSessionResponse(401)).toThrow();
+    }
+    expect(session.isAccountSessionOpen()).toBe(false);
+    expect(offline.hasOfflineAdmission()).toBe(false);
+    const other = JSON.parse(raw);
+    other.lease.context = 'another-session';
+    localStorage.setItem(offline.offlineLeaseKey, JSON.stringify(other));
+    expect(() => session.checkSessionResponse(409, { code: 'stale_context' })).toThrow();
+    expect(localStorage.getItem(offline.offlineLeaseKey)).toBe(JSON.stringify(other));
+  });
+
   test('lockAccountOfflineWithFlush awaits registered async flush while key is open, broadcasts vault-locked, and avoids session-ended in connected mode', async () => {
     const session = await import('../utils/accountSession');
     const offline = await import('../utils/offline/accountOffline');
     const events = await import('../utils/offline/events');
 
     session.bindAccount(makeAccount('user-a'));
-    await offline.openVerifiedOfflineVault('correct-horse-passphrase', true);
+    await offline.openVerifiedOfflineVault('', true);
     expect(offline.captureAccountOffline()).toBeDefined();
 
     let flushCompletedWithOpenScope = false;
@@ -78,7 +154,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     expect(localStorage.getItem(session.vaultLockedEvent)).not.toBe(beforeMarker);
 
     // Re-unlock and confirm receiving a sibling tab's storage event locks this tab too.
-    await offline.openVerifiedOfflineVault('correct-horse-passphrase', false);
+    await offline.openVerifiedOfflineVault('', false);
     expect(offline.captureAccountOffline()).toBeDefined();
     window.dispatchEvent(new StorageEvent('storage', { key: session.vaultLockedEvent, newValue: 'sibling-lock' }));
     expect(offline.captureAccountOffline()).toBeUndefined();
@@ -98,7 +174,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     const { default: OfflineIndicator } = await import('../components/offline/OfflineIndicator');
 
     session.bindAccount(account);
-    await offline.openVerifiedOfflineVault('sync-passphrase-1234', true);
+    await offline.openVerifiedOfflineVault('', true);
     expect(await offline.hasLockedAccountOfflinePending()).toBe(false);
 
     await queue.enqueue({
@@ -125,7 +201,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     unmount();
 
     // Unlock and verify a proxy/WAF non-JSON 403 is retryable (does NOT delete the queued op).
-    await offline.openVerifiedOfflineVault('sync-passphrase-1234', false);
+    await offline.openVerifiedOfflineVault('', false);
     const wafResult = await queue.drain({
       srsReview: async () => {},
       wordStatusUpdate: async () => {},
@@ -174,10 +250,10 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
 
     // Enroll and write data for User A.
     session.bindAccount(makeAccount('user-a'));
-    await offline.openVerifiedOfflineVault('user-a-passphrase-1', true);
+    await offline.openVerifiedOfflineVault('', true);
     const scopeA = offline.captureAccountOffline()!;
     await offline.writeVaultJson(scopeA, 'pending-study', 'queue', { next: 1, ops: [] });
-    expect(await offline.accountOfflineIsEnrolled()).toBe(true);
+    expect(await offline.accountOfflineEnrollment()).toBe('device');
     offline.lockAccountOffline(false);
 
     // Switch to a fresh module instance for User B, enroll, lock, and reset from the locked tab.
@@ -185,7 +261,7 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     const sessionB = await import('../utils/accountSession');
     const offlineB = await import('../utils/offline/accountOffline');
     sessionB.bindAccount(makeAccount('user-b'));
-    await offlineB.openVerifiedOfflineVault('user-b-passphrase-2', true);
+    await offlineB.openVerifiedOfflineVault('', true);
     const scopeB = offlineB.captureAccountOffline()!;
     await offlineB.writeVaultJson(scopeB, 'pending-study', 'queue', { next: 7, ops: [] });
     offlineB.lockAccountOffline(false);
@@ -193,15 +269,15 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     const beforeResetMarker = localStorage.getItem(sessionB.vaultLockedEvent);
     await offlineB.resetAccountOfflineVault();
     expect(localStorage.getItem(sessionB.vaultLockedEvent)).not.toBe(beforeResetMarker);
-    expect(await offlineB.accountOfflineIsEnrolled()).toBe(false);
+    expect(await offlineB.accountOfflineEnrollment()).toBe('none');
 
     // User A's enrollment and encrypted record remain intact.
     vi.resetModules();
     const sessionA2 = await import('../utils/accountSession');
     const offlineA2 = await import('../utils/offline/accountOffline');
     sessionA2.bindAccount(makeAccount('user-a'));
-    expect(await offlineA2.accountOfflineIsEnrolled()).toBe(true);
-    await offlineA2.openVerifiedOfflineVault('user-a-passphrase-1', false);
+    expect(await offlineA2.accountOfflineEnrollment()).toBe('device');
+    await offlineA2.openVerifiedOfflineVault('', false);
     const readA = await offlineA2.readVaultJson<{ next: number }>(offlineA2.captureAccountOffline()!, 'pending-study', 'queue');
     expect(readA?.next).toBe(1);
   });

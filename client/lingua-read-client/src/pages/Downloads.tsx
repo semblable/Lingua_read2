@@ -198,6 +198,6 @@ export default function Downloads() {
   return owner && offlineDownloadOwner(readOfflineAccount()?.id) === owner
     ? <DownloadsContent key={`${owner}:${revision}:${textId ?? ''}`} owner={owner} />
     : <main className="container app-content-width py-3"><h1 className="h3">Downloads</h1>
-      {isMultiUser() ? <p><Link to="/settings">Unlock offline study</Link> to open downloads.</p> : <p>Sign in to open downloads.</p>}
+      {isMultiUser() ? <p><Link to="/settings#settings-offline">Unlock offline study</Link> to open downloads.</p> : <p>Sign in to open downloads.</p>}
     </main>;
 }

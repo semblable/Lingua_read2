@@ -4,7 +4,7 @@ import { preserveLegacyBrowserWork, readLegacyBrowserWork } from './legacyBrowse
 import { clearAllDownloadedLessons } from './offline/audioLessons';
 import { OFFLINE_ACCOUNT_KEY } from './storage';
 import { readUnsyncedAudioPositions, retireAcknowledgedAudioPositions } from './legacyAudioPositions';
-import { noteVerifiedOfflineAccount, offlineLeaseKey } from './offline/accountOffline';
+import { noteVerifiedOfflineAccount, offlineLeaseKey, resumeDeviceStudy } from './offline/accountOffline';
 
 const PUBLIC_DICTIONARY_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1']);
 const RETAINED_MULTI_USER_KEYS = new Set([modeKey, sessionEvent, credentialsChangedEvent, lockedContext, offlineLeaseKey]);
@@ -87,4 +87,6 @@ export async function prepareAccountBrowser(account: AccountStatus) {
   if (!modeWritten) localStorage.setItem(modeKey, account.accountMode);
   noteVerifiedOfflineAccount(account);
   bindAccount(account);
+  // A browser storage problem must not block online sign-in.
+  await resumeDeviceStudy().catch(() => undefined);
 }

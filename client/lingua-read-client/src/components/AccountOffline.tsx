@@ -8,36 +8,29 @@ import { SessionPortalContext } from '../contexts/SessionPortalContext';
 import { useOfflineVaultRevision } from '../hooks/useOfflineVaultRevision';
 import { pending } from '../utils/offline/syncQueue';
 import {
-  accountOfflineIsEnrolled, captureAccountOffline, lockAccountOfflineWithFlush, noteVerifiedOfflineAccount,
+  accountOfflineEnrollment, captureAccountOffline, disableOfflineAccess, noteVerifiedOfflineAccount, offlineNeedsPassphrase,
   offlineVaultSupported, openVerifiedOfflineVault, resetAccountOfflineVault, subscribeOfflineVault,
 } from '../utils/offline/accountOffline';
 import { unlockDisconnectedAccount } from '../utils/store';
 
-function OfflinePassphrase({ enroll, label, open }: { enroll?: boolean; label: string; open: (passphrase: string) => Promise<void> }) {
+function OpenOfflineStudy({ legacy, label, open }: { legacy: boolean; label: string; open: (passphrase: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [passphrase, setPassphrase] = useState('');
-  const [confirm, setConfirm] = useState('');
 
   return <Form onSubmit={async event => {
     event.preventDefault();
     if (busy) return;
     setError('');
-    if (enroll && passphrase !== confirm) { setError('The passphrases must match.'); return; }
     setBusy(true);
     try { await open(passphrase); }
     catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not open offline study.'); }
-    finally { setBusy(false); setPassphrase(''); setConfirm(''); }
+    finally { setBusy(false); setPassphrase(''); }
   }}>
-    <Form.Group className="mb-3">
-      <Form.Label htmlFor="offline-passphrase">Offline passphrase</Form.Label>
-      <Form.Control id="offline-passphrase" type="password" autoComplete={enroll ? 'new-password' : 'off'} required
-        minLength={enroll ? 12 : undefined} maxLength={200} value={passphrase} onChange={event => setPassphrase(event.target.value)} />
-    </Form.Group>
-    {enroll && <Form.Group className="mb-3">
-      <Form.Label htmlFor="confirm-offline-passphrase">Confirm offline passphrase</Form.Label>
-      <Form.Control id="confirm-offline-passphrase" type="password" autoComplete="new-password" required
-        minLength={12} maxLength={200} value={confirm} onChange={event => setConfirm(event.target.value)} />
+    {legacy && <Form.Group className="mb-3">
+      <Form.Label htmlFor="offline-passphrase">Previous offline passphrase</Form.Label>
+      <Form.Control id="offline-passphrase" type="password" autoComplete="off" required
+        maxLength={200} value={passphrase} onChange={event => setPassphrase(event.target.value)} />
     </Form.Group>}
     {error && <Alert variant="warning">{error}</Alert>}
     <Button type="submit" disabled={busy}>{busy ? 'Checking…' : label}</Button>
@@ -47,7 +40,9 @@ function OfflinePassphrase({ enroll, label, open }: { enroll?: boolean; label: s
 export function AccountOfflineSettings() {
   const revision = useOfflineVaultRevision();
   const opened = !!captureAccountOffline();
-  const [enrolled, setEnrolled] = useState<boolean>();
+  const [enrollment, setEnrollment] = useState<Awaited<ReturnType<typeof accountOfflineEnrollment>>>();
+  const enrolled = enrollment !== 'none';
+  const legacy = enrollment === 'passphrase';
   const [failed, setFailed] = useState(false);
   const [queued, setQueued] = useState(0);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -55,7 +50,7 @@ export function AccountOfflineSettings() {
   const [resetError, setResetError] = useState('');
   useEffect(() => {
     let active = true;
-    void accountOfflineIsEnrolled().then(value => { if (active) setEnrolled(value); }, () => { if (active) setFailed(true); });
+    void accountOfflineEnrollment().then(value => { if (active) setEnrollment(value); }, () => { if (active) setFailed(true); });
     if (opened) void pending().then(count => { if (active) setQueued(count); }, () => undefined);
     return () => { active = false; };
   }, [opened, revision]);
@@ -65,7 +60,7 @@ export function AccountOfflineSettings() {
     setResetError('');
     try {
       await resetAccountOfflineVault();
-      setEnrolled(false);
+      setEnrollment('none');
       setQueued(0);
       setConfirmReset(false);
     } catch (failure) {
@@ -75,18 +70,17 @@ export function AccountOfflineSettings() {
     }
   };
 
-  return <section className="mt-4 border-top pt-3" aria-labelledby="offline-settings-heading">
-    <h2 className="h5" id="offline-settings-heading">Offline study</h2>
+  return <>
     {!offlineVaultSupported() || failed ? <p>This browser cannot open secure offline storage.</p> : opened ? <>
       <p>Offline study is unlocked. Open a text or start a review while connected to save it for offline use. Audio lessons can be downloaded from the reader.</p>
       {queued > 0 && <p>{queued} {queued === 1 ? 'change' : 'changes'} waiting to sync.</p>}
-      <Button variant="outline-secondary" onClick={() => void lockAccountOfflineWithFlush()}>Lock offline study</Button>
+      <p>Locking offline study requires reconnecting to open it again. Your saved work stays on this device.</p>
+      <Button variant="outline-secondary" onClick={() => void disableOfflineAccess()}>Lock offline study</Button>
       <Link to="/downloads" className="ms-3">Open downloads</Link>
-    </> : enrolled !== undefined && <>
-      <p>{enrolled ? 'Enter your offline passphrase to access saved study and sync queued changes.' :
-        'Use a separate passphrase of at least 12 characters to protect your downloads and pending edits on this device. Keep it somewhere safe so you can reopen them.'}</p>
-      <p>Offline access lasts 24 hours after you unlock while connected. Sign in and unlock again to renew access.</p>
-      <OfflinePassphrase enroll={!enrolled} label={enrolled ? 'Unlock offline study' : 'Enable offline study'} open={async passphrase => {
+    </> : enrollment !== undefined && <>
+      <p>Use a personal device. Anyone with access to this browser profile can open your offline study for up to 90 days, even without an internet connection.</p>
+      {legacy && <p>Enter your previous passphrase once to keep your downloads and pending edits. This browser will remember the key.</p>}
+      <OpenOfflineStudy legacy={legacy} label={enrolled ? 'Unlock offline study' : 'Enable offline study'} open={async passphrase => {
         const { account } = await authStatus();
         if (account) noteVerifiedOfflineAccount(account);
         if (!account?.isAuthenticated || account.sessionContext !== accountSession()?.sessionContext) {
@@ -95,14 +89,14 @@ export function AccountOfflineSettings() {
         }
         bindAccount(account);
         await openVerifiedOfflineVault(passphrase, !enrolled);
-        setEnrolled(true);
+        setEnrollment('device');
         setConfirmReset(false);
       }} />
       {enrolled && <div className="mt-3 pt-3 border-top">
         {resetError && <Alert variant="warning">{resetError}</Alert>}
         {confirmReset ? <>
           <p className="small text-muted mb-2">
-            Resetting offline study erases only this account’s saved downloads and any unsynced offline edits on this device, then lets you set a new offline passphrase.
+            Resetting offline study erases only this account’s saved downloads and any unsynced offline edits on this device.
           </p>
           <Button size="sm" variant="danger" disabled={resetting} onClick={() => void resetLocalVault()}>
             {resetting ? 'Resetting…' : 'Confirm reset offline data'}
@@ -111,19 +105,19 @@ export function AccountOfflineSettings() {
             Cancel
           </Button>
         </> : <Button size="sm" variant="outline-danger" onClick={() => setConfirmReset(true)}>
-          Forgot passphrase? Reset offline data on this device
+          Reset offline data on this device
         </Button>}
       </div>}
     </>}
-  </section>;
+  </>;
 }
 
 export function AccountOfflineUnlock() {
   return <main className="container py-5" style={{ maxWidth: 520 }}>
     <Card><Card.Body className="p-4">
       <h1 className="h4">Unlock offline study</h1>
-      <p>Enter your offline passphrase to access study saved on this device.</p>
-      <OfflinePassphrase label="Open offline study" open={unlockDisconnectedAccount} />
+      <p>Open the texts and reviews saved in this browser.</p>
+      <OpenOfflineStudy legacy={offlineNeedsPassphrase()} label="Open offline study" open={unlockDisconnectedAccount} />
       <Button className="mt-3" variant="outline-secondary" onClick={() => location.reload()}>Retry connection</Button>
     </Card.Body></Card>
   </main>;
@@ -154,7 +148,7 @@ export function AccountOfflineSession({ children }: { children: React.ReactNode 
           <Link to="/downloads">Downloads</Link>
           <Link to="/srs">Reviews</Link>
           <Button size="sm" variant="outline-primary" onClick={() => location.reload()}>Reconnect and sync</Button>
-          <Button size="sm" variant="outline-secondary" onClick={() => void lockAccountOfflineWithFlush()}>Lock</Button>
+          <Button size="sm" variant="outline-secondary" onClick={() => void disableOfflineAccess()} title="Reconnect to unlock after locking">Lock</Button>
         </nav>
         {children}
       </div>

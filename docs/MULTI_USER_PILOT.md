@@ -92,8 +92,10 @@ commit from the same preview. Refresh the list before starting a new import.
 
 Use **Lock and sign out** before changing readers. If sign-out cannot be
 confirmed, reconnect and retry it. Open local sessions expire after 12 hours.
-Protected local sessions also lock after 30 minutes idle. Online sessions last
-up to seven days with a 24-hour idle limit. Other tabs must reload after a
+Protected local sessions also lock after 30 minutes idle. New online sign-ins
+last up to 90 days from sign-in, even after closing the browser. Activity does
+not extend that deadline. Sign out on shared devices. Existing seven-day
+sessions retain their original 24-hour idle limit. Other tabs must reload after a
 switch. Both account modes support audio, MPV, decks, account-scoped offline
 study, provider settings, integrations and [personal backups](BACKUP_AND_UPGRADE.md#personal-backups-in-account-modes).
 After conversion, issue a new MPV token, review account credentials and

@@ -1,17 +1,12 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
-import { Link } from 'react-router-dom';
 import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
 import { authStatus, AuthStatusUnavailable, serverNow } from '../utils/api/auth';
 import { cancelSpeech } from '../utils/browserTts';
-import { getAllLanguages, updateUserSettings } from '../utils/api';
-import type { Language } from '../utils/api/languages';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { SessionPortalContext } from '../contexts/SessionPortalContext';
 import { useAuthStore } from '../utils/store';
-import { OperatorPanel } from './OperatorPanel';
-import { AccountOfflineSettings } from './AccountOffline';
 import { hasOfflineAdmission, noteVerifiedOfflineAccount } from '../utils/offline/accountOffline';
 import { LegacyBackupImportCard } from '../features/legacyBackupImport/LegacyBackupImportCard'; // LEGACY-BACKUP-IMPORT
 
@@ -187,6 +182,9 @@ export function AccountGate({ error }: { error?: string }) {
             minLength={newPassword ? 12 : undefined} required={action !== 'create'} />
           {newPassword && <Form.Text>Use at least 12 characters.{action === 'create' && ' Anyone on this computer can select a profile without a password.'}</Form.Text>}
         </label>}
+        {action === 'login' && <p className="small text-muted">
+          You’ll stay signed in for up to 90 days. On a shared device, use Lock and sign out when you finish.
+        </p>}
         {action === 'enroll' && <p>Send a verification link to the invited email address.</p>}
         <Button type="submit">{action === 'forgot-password' ? 'Send reset link' : titles[action]}</Button>
         {action === 'login' ? <Button variant="link" onClick={() => change('forgot-password')}>Forgot password?</Button>
@@ -388,20 +386,14 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
 }
 
 export function AccountPreferences() {
-  const { settings, refetchSettings } = useContext(SettingsContext);
-  const [languages, setLanguages] = useState<Language[]>([]);
+  const { refetchSettings } = useContext(SettingsContext);
   const [removePassword, setRemovePassword] = useState(false);
   const [result, setResult] = useState('');
-  useEffect(() => { getAllLanguages().then(setLanguages).catch(err => setResult(message(err))); }, []);
   const save = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     try {
-      if (data.has('language')) {
-        await updateUserSettings({ defaultLanguageId: Number(data.get('language')), textSize: Number(data.get('size')) });
-        await refetchSettings();
-        setResult('Study preferences saved.');
-      } else if (data.has('name')) {
+      if (data.has('name')) {
         await accountRequest('/auth/profiles/me', { displayName: data.get('name') }, 'PATCH');
         location.reload();
       } else if (data.has('email')) {
@@ -414,25 +406,9 @@ export function AccountPreferences() {
       }
     } catch (err) { setResult(message(err)); }
   };
-  return <main className="container py-4" style={{maxWidth: 680}}>
-    <h1 className="h3">{accountSession()?.displayName}</h1>
-    <p><Link to="/settings/preferences">Reading, appearance, providers and integrations</Link></p>
+  return <>
+    <p className="text-break">{accountSession()?.displayName}</p>
     {result && <Alert role="status">{result}</Alert>}
-    <Form onSubmit={save} key={settings.defaultLanguageId + '-' + settings.textSize + '-' + languages.length}>
-      <label className="d-block mb-0">Default study language
-        <Form.Select aria-describedby="study-language-help" name="language" required defaultValue={settings.defaultLanguageId || ''}>
-          <option value="">Choose a preset</option>
-          {languages.map(l => <option key={l.languageId} value={l.languageId}>{l.name}</option>)}
-        </Form.Select>
-      </label>
-      <Form.Text id="study-language-help" className="d-block mt-1 mb-3">
-        You can choose a different language for each new book, text or audio lesson.
-      </Form.Text>
-      <label className="d-block mb-3">Reader text size (px)
-        <Form.Control name="size" type="number" defaultValue={settings.textSize} min={12} max={40} required />
-      </label>
-      <Button type="submit">Save preferences</Button>
-    </Form>
     {can('manage-profile') && <Form onSubmit={save} className="mt-4">
       <label className="d-block mb-2">Profile name<Form.Control name="name" required defaultValue={accountSession()?.displayName} /></label>
       <Button type="submit">Rename</Button>
@@ -450,7 +426,5 @@ export function AccountPreferences() {
       <Button type="submit">Verify new email</Button>
     </Form>}
     {can('legacy-backup-import') && <LegacyBackupImportCard onImported={refetchSettings} />}{/* LEGACY-BACKUP-IMPORT */}
-    {can('offline-study') && <AccountOfflineSettings />}
-    {can('manage-accounts') && <OperatorPanel />}
-  </main>;
+  </>;
 }

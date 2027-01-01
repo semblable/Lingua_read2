@@ -1,4 +1,29 @@
-/* Fonts are self-hosted via @fontsource imports in src/index.tsx (no CDN request). */
+/* Self-hosted book fonts shared by the reader, preview and demo.
+   The standard bundles include both optical size and weight axes. */
+@import '@fontsource-variable/literata/standard.css';
+@import '@fontsource-variable/literata/standard-italic.css';
+@import '@fontsource-variable/source-serif-4/standard.css';
+@import '@fontsource-variable/source-serif-4/standard-italic.css';
+@import '@fontsource-variable/eb-garamond/wght.css';
+@import '@fontsource-variable/eb-garamond/wght-italic.css';
+@import '@fontsource/lato/400.css';
+@import '@fontsource/lato/700.css';
+@import '@fontsource/lato/400-italic.css';
+@import '@fontsource/lato/700-italic.css';
+@import '@fontsource/merriweather/400.css';
+@import '@fontsource/merriweather/700.css';
+@import '@fontsource/merriweather/400-italic.css';
+@import '@fontsource/merriweather/700-italic.css';
+@import '@fontsource/roboto-slab/400.css';
+@import '@fontsource/roboto-slab/700.css';
+@import '@fontsource/open-sans/400.css';
+@import '@fontsource/open-sans/700.css';
+@import '@fontsource/open-sans/400-italic.css';
+@import '@fontsource/open-sans/700-italic.css';
+@import '@fontsource/atkinson-hyperlegible/400.css';
+@import '@fontsource/atkinson-hyperlegible/700.css';
+@import '@fontsource/atkinson-hyperlegible/400-italic.css';
+@import '@fontsource/atkinson-hyperlegible/700-italic.css';
 
 :root {
   /* New Color Palette */
@@ -142,7 +167,7 @@
   --font-size-base: 1rem;
   /* 16px */
   --line-height-base: 1.6;
-  --reading-line-height: 1.5;
+  --reading-line-height: 1.75;
   /* Default reading line height */
   --reader-paragraph-spacing: 1em;
 
@@ -763,8 +788,7 @@ a:focus {
 .text-content {
   font-size: 1.125rem;
   /* Slightly smaller than before, but with better base rem */
-  line-height: var(--reading-line-height, 1.5);
-  /* font-family can be overridden by user settings for serif (Lora) */
+  line-height: var(--reading-line-height, 1.75);
 }
 
 .auth-form {

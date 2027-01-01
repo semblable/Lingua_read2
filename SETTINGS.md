@@ -150,16 +150,16 @@ Tailor the look, theme, size, and layout of the reader.
 | Setting Field | Default Value | Allowed Values | Description |
 | :--- | :---: | :--- | :--- |
 | `Theme` | `"light"` | `"light"`, `"dark"`, `"classic-dark"`, `"high-contrast-light"`, `"high-contrast-dark"`, `"system"` | Light, Dark, Classic Dark, High Contrast Light, High Contrast Dark, or System Default. The High Contrast themes are optional. |
-| `TextSize` | `16` | Positive integers (px) | Base font size for reading lessons. |
-| `TextFont` | `"default"` | Font-family string | Font family for text rendering (supports browser overrides). |
+| `TextSize` | `19` | 10 to 36 px in the reader | Base font size for reading lessons. |
+| `TextFont` | `"default"` | Reader font key | Change the font in **Aa → Font family** or **Settings → Appearance**. `default` uses Literata. Other choices include `source-serif-4`, `eb-garamond`, `serif` (Lora), and `inter`. |
 | `ReadingUiMode` | `"classic"` | `"classic"`, `"modern"` | Layout structure for reading interface. |
-| `ReaderContentWidth` | `740` | Pixels | Text column width from 520 to 2560 pixels. A value of `0` (Full width) fills the available reading area. |
+| `ReaderContentWidth` | `680` | Pixels | Text column width from 520 to 2560 pixels. A value of `0` (Full width) fills the available reading area. |
 | `ReadingDensity` | `"balanced"` | `"compact"`, `"balanced"`, `"spacious"` | Block padding and sentence grouping in mobile text, and padding in audio transcripts. Available under **Aa → Advanced layout** in those layouts. |
-| `LineSpacing` | `1.5` | `1.0` to `3.0` | Line-height multiplier for desktop/mobile reading, sentence mode, and audio transcripts. |
+| `LineSpacing` | `1.75` | `1.0` to `3.0` | Line-height multiplier for desktop/mobile reading, sentence mode, and audio transcripts. |
 | `ParagraphSpacing` | `1.0` | `0.2` to `3.0` (em) | Gap between paragraphs; **Aa** offers Tight (0.6), Normal (1.0) and Relaxed (1.6). |
 | `ShowWordInfoPanel` | `true` | `true` / `false` | Automatically show/hide the word information sidebar. |
 | `TooltipOnlyForSavedWords` | `false` | `true` / `false` | If `true`, single-clicking a word already saved only shows a tooltip instead of loading sidebar. |
-| `ReaderParagraphIndent` | `true` | `true` / `false` | Indents the first line of each body paragraph in classic and modern text lessons, including mobile. |
+| `ReaderParagraphIndent` | `false` | `true` / `false` | Indents the first line of each body paragraph in classic and modern text lessons, including mobile. |
 | `ReaderTextAlignment` | `"left"` | `"left"`, `"justify"` | Text alignment property of body text. |
 | `LeftPanelWidth` | `85` | `10` to `100` | Preferred reading-area percentage under **Aa → Advanced layout**. The desktop word panel retains a readable minimum width. |
 | `ReaderStatusMarkersEnabled` | `false` | `true` / `false` | **Experimental word-status markers** in Appearance. Adds non-color cues independently of the selected theme; Known and Ignored words stay plain. The styles await multilingual and user review. |

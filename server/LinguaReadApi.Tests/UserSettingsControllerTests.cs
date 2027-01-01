@@ -98,8 +98,13 @@ public class UserSettingsControllerTests
 
         var dto = Assert.IsType<UserSettingsDto>(result.Value);
         Assert.Equal("light", dto.Theme);
-        Assert.Equal(16, dto.TextSize);
-        Assert.Equal(1.5, dto.LineSpacing);
+        Assert.Equal("default", dto.TextFont);
+        Assert.Equal(19, dto.TextSize);
+        Assert.Equal(680, dto.ReaderContentWidth);
+        Assert.False(dto.ReaderParagraphIndent);
+        Assert.Equal("left", dto.ReaderTextAlignment);
+        Assert.Equal("balanced", dto.ReadingDensity);
+        Assert.Equal(1.75, dto.LineSpacing);
         Assert.Equal(1.0, dto.ParagraphSpacing);
         Assert.Equal(5, dto.AutoTranslateWordStatus);
         Assert.True(dto.ReaderCharacterShortcutsEnabled);

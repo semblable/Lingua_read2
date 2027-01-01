@@ -3,7 +3,7 @@ import { Button, ButtonGroup, Form, Popover } from 'react-bootstrap';
 import { Overlay } from '../SessionPortals';
 import { useTranscriptAppearance } from '../../hooks/useTranscriptAppearance';
 import {
-  MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, PARAGRAPH_SPACING_OPTIONS, readingPaneRange,
+  MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, PARAGRAPH_SPACING_OPTIONS, READER_FONTS, readingPaneRange,
 } from '../../utils/readerAppearance';
 import type { SecondaryControlsProps } from './SecondaryControls';
 import ReaderWidthControl from './ReaderWidthControl';
@@ -47,7 +47,7 @@ export function TranscriptAppearanceFields() {
 
 export default function ReaderAppearance({ isMobile, isAudioTranscript = false, globalSettings: settings,
   isSentenceMode = false, readingPaneWidthLimit, setReadingDensity, setReaderContentWidth,
-  setReaderParagraphIndent, setReaderTextAlignment, setTextSize, setLeftPanelWidth,
+  setReaderParagraphIndent, setReaderTextAlignment, setTextFont, setTextSize, setLeftPanelWidth,
   handleLineSpacingChange, handleParagraphSpacingChange, resetReadingAppearance,
 }: SecondaryControlsProps) {
   const [show, setShow] = useState(false);
@@ -91,6 +91,14 @@ export default function ReaderAppearance({ isMobile, isAudioTranscript = false, 
           <Button ref={closeButton} size="sm" variant="link" aria-label="Close appearance" onClick={() => close(true)}>×</Button>
         </div>
         <Popover.Body>
+          <Form.Group controlId={`${id}-font`} className="reader-appearance-field">
+            <Form.Label>Font family</Form.Label>
+            <Form.Select name="textFont" value={settings.textFont} onChange={event => setTextFont(event.target.value)}>
+              {READER_FONTS.map(option => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </Form.Select>
+          </Form.Group>
           <fieldset className="reader-appearance-field">
             <legend>Font size</legend>
             <div className="reader-font-stepper">

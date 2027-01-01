@@ -49,6 +49,7 @@ export const test = base.extend<{ openSettings: (options?: Options) => Promise<C
           if (keys.length === 1 && (
             (keys[0] === 'autoTranslateWords' && typeof patch.autoTranslateWords === 'boolean')
             || (keys[0] === 'paragraphSpacing' && patch.paragraphSpacing === 1.6)
+            || (keys[0] === 'textFont' && (patch.textFont === 'inter' || patch.textFont === 'default'))
           )) {
             writes.push(patch);
             const persist = () => {

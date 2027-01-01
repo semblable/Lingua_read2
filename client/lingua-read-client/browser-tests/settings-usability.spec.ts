@@ -98,6 +98,21 @@ test('settings navigation stays reachable, tracks scrolling and focuses the dest
   }
 });
 
+test('Inter remains a saved choice and resetting the reader restores Literata', async ({ page, openSettings }) => {
+  const { writes } = await openSettings();
+  const font = page.getByRole('combobox', { name: 'Font Family' });
+  const preview = page.locator('.settings-reading-preview-text');
+  await expect(preview).toHaveCSS('font-family', /^"Literata Variable"/);
+  await font.selectOption('inter');
+  await expect.poll(() => writes).toEqual([{ textFont: 'inter' }]);
+  await page.reload();
+  await expect(font).toHaveValue('inter');
+  await expect(preview).toHaveCSS('font-family', /^Inter/);
+  await page.getByRole('button', { name: 'Reset reading appearance' }).click();
+  await expect(preview).toHaveCSS('font-family', /^"Literata Variable"/);
+  await expect.poll(() => writes).toEqual([{ textFont: 'inter' }, { textFont: 'default' }]);
+});
+
 test('reading appearance opens with the live preview close to the typography controls', async ({ page, openSettings }) => {
   const { writes } = await openSettings();
   const font = page.getByRole('combobox', { name: 'Font Family', exact: true });
@@ -119,7 +134,7 @@ test('reading appearance opens with the live preview close to the typography con
     expect(previewBox!.y + previewBox!.height).toBeLessThanOrEqual(controlBox!.y + 1);
   }
   await paragraphSpacing.selectOption('1.6');
-  await expect(preview.locator('.settings-reading-preview-text')).toHaveCSS('row-gap', '25.6px');
+  await expect(preview.locator('.settings-reading-preview-text')).toHaveCSS('row-gap', '30.4px');
   await expect.poll(() => writes).toEqual([{ paragraphSpacing: 1.6 }]);
   await expect(page.locator('[data-status]')).toHaveAttribute('data-status', 'saved');
   await expect(page.getByRole('slider', { name: /Reader pane width.*desktop/i })).toHaveCount(1);
@@ -127,7 +142,7 @@ test('reading appearance opens with the live preview close to the typography con
 
   await page.reload();
   await expect(paragraphSpacing).toHaveValue('1.6');
-  await expect(preview.locator('.settings-reading-preview-text')).toHaveCSS('row-gap', '25.6px');
+  await expect(preview.locator('.settings-reading-preview-text')).toHaveCSS('row-gap', '30.4px');
   expect(writes).toEqual([{ paragraphSpacing: 1.6 }]);
 });
 

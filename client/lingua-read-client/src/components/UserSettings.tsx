@@ -1,4 +1,5 @@
 import { applyTheme, persistTheme, THEME_OPTIONS } from '../utils/theme';
+import { READER_FONTS } from '../utils/readerAppearance';
 import React, { useState, useEffect } from 'react';
 import { Form, Button, Card, Row, Col } from 'react-bootstrap';
 import { getUserSettings, updateUserSettings } from '../utils/api';
@@ -135,16 +136,9 @@ const UserSettings = () => {
                   value={settings.textFont}
                   onChange={handleChange}
                 >
-                  <option value="default">Inter (Default)</option>
-                  <option value="serif">Lora (Serif)</option>
-                  <option value="open-sans">Open Sans</option>
-                  <option value="lato">Lato</option>
-                  <option value="atkinson">Atkinson Hyperlegible</option>
-                  <option value="merriweather">Merriweather</option>
-                  <option value="roboto-slab">Roboto Slab</option>
-                  <option value="monospace">Monospace</option>
-                  <option value="comic-sans">Comic Sans</option>
-                  <option value="dyslexic">OpenDyslexic</option>
+                  {READER_FONTS.map(option => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
                 </Form.Select>
               </Form.Group>
             </Col>

@@ -1,7 +1,7 @@
 LinguaRead bundled font and icon notices
 
-Full application fonts: Inter, Lora, Lato, Merriweather, Open Sans,
-Atkinson Hyperlegible, Roboto Slab. The static demo uses Inter and Lora.
+The application and static demo include Inter, Lora, Literata, Source Serif 4,
+EB Garamond, Lato, Merriweather, Open Sans, Atkinson Hyperlegible and Roboto Slab.
 See font-*.txt for each font's original copyright and complete license.
 Bootstrap CSS and Bootstrap Icons notices are in bootstrap.txt and
 bootstrap-icons.txt. Assets retain those licenses, separate from LinguaRead's MIT.

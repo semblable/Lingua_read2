@@ -4,7 +4,7 @@ import type { Settings } from '../../contexts/SettingsContext';
 import { THEME_OPTIONS } from '../../utils/theme';
 import {
   MAX_READER_TEXT_SIZE, MAX_READING_PANE_WIDTH, MIN_READER_TEXT_SIZE, MIN_READING_PANE_WIDTH,
-  PARAGRAPH_SPACING_OPTIONS, readerContentMaxWidth, readerFontFamily,
+  PARAGRAPH_SPACING_OPTIONS, READER_FONTS, readerContentMaxWidth, readerFontFamily,
 } from '../../utils/readerAppearance';
 import ReaderWidthControl from '../reader/ReaderWidthControl';
 import './AppearanceSettings.css';
@@ -64,16 +64,9 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
           <Form.Group controlId="textFont">
             <Form.Label>Font Family</Form.Label>
             <Form.Select name="textFont" value={settings.textFont} onChange={handleChange}>
-              <option value="default">Default (Inter)</option>
-              <option value="serif">Serif (Lora)</option>
-              <option value="open-sans">Open Sans</option>
-              <option value="lato">Lato</option>
-              <option value="atkinson">Atkinson Hyperlegible</option>
-              <option value="merriweather">Merriweather</option>
-              <option value="roboto-slab">Roboto Slab</option>
-              <option value="monospace">Monospace</option>
-              <option value="comic-sans">Comic Sans</option>
-              <option value="dyslexic">OpenDyslexic</option>
+              {READER_FONTS.map(option => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
             </Form.Select>
           </Form.Group>
           <Form.Group controlId="textSize">
@@ -88,8 +81,8 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
           <Form.Group controlId="lineSpacing">
             <Form.Label>Line Spacing</Form.Label>
             <Form.Select name="lineSpacing" value={settings.lineSpacing} onChange={handleChange}>
-              <option value={1.5}>Default (1.5)</option>
-              <option value={1.75}>Relaxed (1.75)</option>
+              <option value={1.5}>Compact (1.5)</option>
+              <option value={1.75}>Default (1.75)</option>
               <option value={2.0}>Spacious (2.0)</option>
             </Form.Select>
           </Form.Group>

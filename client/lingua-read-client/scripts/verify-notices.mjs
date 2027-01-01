@@ -10,8 +10,8 @@ const repoRoot = resolve(clientRoot, '../..');
 const output = resolve(clientRoot, process.argv[2] || 'build');
 const notices = [
   'README.txt', 'jieba.txt', 'tinysegmenter.txt', 'words_th.txt', 'krdict.txt', 'bootstrap.txt', 'bootstrap-icons.txt', 'flag-icons.txt',
-  ...['atkinson-hyperlegible', 'inter', 'lato', 'lora', 'merriweather',
-    'open-sans', 'roboto-slab'].map((font) => `font-${font}.txt`),
+  ...['atkinson-hyperlegible', 'eb-garamond', 'inter', 'lato', 'literata', 'lora', 'merriweather',
+    'open-sans', 'roboto-slab', 'source-serif-4'].map((font) => `font-${font}.txt`),
 ];
 const requiredTerms = [
   'py-fsrs',

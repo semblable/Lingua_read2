@@ -18,6 +18,7 @@ export interface SecondaryControlsProps {
   setShowWordInfoPanel: (show: boolean) => void;
   setReaderParagraphIndent: (indent: boolean) => void;
   setReaderTextAlignment: (alignment: string) => void;
+  setTextFont: (font: string) => void;
   setTextSize: (size: number) => void;
   setLeftPanelWidth: (width: number) => void;
   handleLineSpacingChange: (value: number) => void;

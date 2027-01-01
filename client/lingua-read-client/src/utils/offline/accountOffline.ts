@@ -1,15 +1,16 @@
 import {
   accountSession, announceVaultLocked, bindOfflineAccount, can, credentialsChangedEvent, invalidateAccount, isAccountMode,
-  isAccountSessionOpen, isMultiUser, isOfflineAccountSession, legacyOfflineRetired, lockedContext, modeKey, sessionEvent,
+  isAccountSessionOpen, isMultiUser, isOfflineAccountSession, legacyOfflineRetired, lockedContext, modeKey, offlineLeaseKey, sessionEvent,
   subscribeAccountEvents, subscribeVaultLock, vaultLockedEvent, type AccountStatus,
 } from '../accountSession';
 import { notifyOfflineEvent } from './events';
 
 const database = 'lingua-read-account-offline-v1';
 const storeName = 'encrypted-records';
-export const offlineLeaseKey = 'linguaReadOfflineLeaseV1';
+export { offlineLeaseKey };
 const keyChanged = 'linguaread:offline-key-changed';
-const leaseLength = 24 * 60 * 60 * 1000;
+const day = 24 * 60 * 60 * 1000;
+const leaseLength = 90 * day;
 const clockSkewGraceMs = 60 * 1000;
 const disconnectedIdleLimit = 5 * 60 * 1000;
 const encoder = new TextEncoder();
@@ -17,9 +18,9 @@ const decoder = new TextDecoder();
 
 type Identity = { owner: string; installation: string; mode: AccountStatus['accountMode'] };
 type AccountIdentity = Identity & { context: string };
-type Lease = AccountIdentity & { issuedAt: number; expiresAt: number; sessionMarker: string | null; credentialsMarker: string | null };
+type Lease = AccountIdentity & { device?: true; issuedAt: number; expiresAt: number; sessionMarker: string | null; credentialsMarker: string | null };
 type Ciphertext = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
-type Enrollment = { salt: Uint8Array<ArrayBuffer>; verifier: Ciphertext };
+type Enrollment = { verifier: Ciphertext } & ({ salt: Uint8Array<ArrayBuffer> } | { deviceKey: CryptoKey });
 type AccountOfflineScope = {
   identity: Identity;
   namespace: string;
@@ -122,13 +123,15 @@ function readLease(): { lease: Lease; proof: number[]; iv: number[] } | undefine
     if (!lease || !isAccountMode(mode) || mode !== lease.mode || typeof lease.owner !== 'string' ||
         typeof lease.installation !== 'string' || typeof lease.context !== 'string' ||
         !Number.isFinite(lease.issuedAt) || !Number.isFinite(lease.expiresAt) || now + clockSkewGraceMs < lease.issuedAt ||
-        now >= lease.expiresAt || lease.expiresAt - lease.issuedAt !== leaseLength ||
+        now >= lease.expiresAt || lease.expiresAt - lease.issuedAt !== (lease.device ? leaseLength : day) ||
         lease.sessionMarker !== localStorage.getItem(sessionEvent) || lease.credentialsMarker !== localStorage.getItem(credentialsChangedEvent) ||
         !Array.isArray(record.proof) ||
         record.proof.length !== 16 || !Array.isArray(record.iv) || record.iv.length !== 12) return;
     return record;
   } catch { return; }
 }
+
+export const offlineNeedsPassphrase = () => readLease()?.lease.device !== true;
 
 export const hasOfflineAdmission = () => offlineVaultSupported() && readLease() !== undefined;
 
@@ -218,7 +221,14 @@ function installScope(identity: Identity, key: CryptoKey, lease: Lease) {
     window.removeEventListener('keydown', onActivity);
     document.removeEventListener('visibilitychange', onVisibility);
   };
-  expiryTimer = setTimeout(() => lockAccountOffline(false), remaining);
+  // A single 90-day delay overflows the browser's signed 32-bit timer.
+  const checkExpiry = () => {
+    if (scope !== current) return;
+    const left = Math.min(lease.expiresAt - Date.now(), scope.monotonicDeadline - performance.now());
+    if (left <= 0) lockAccountOffline(false);
+    else expiryTimer = setTimeout(checkExpiry, Math.min(left, day));
+  };
+  checkExpiry();
   announceKeyChange();
 }
 
@@ -253,10 +263,22 @@ export function noteVerifiedOfflineAccount(status: AccountStatus) {
   }
 }
 
-export async function accountOfflineIsEnrolled(): Promise<boolean> {
+export async function accountOfflineEnrollment(): Promise<'none' | 'device' | 'passphrase'> {
   const identity = identityFor(accountSession());
-  if (!identity || !offlineVaultSupported() || isOfflineAccountSession()) return false;
-  return !!await transact('readonly', store => store.get(idFor(namespaceFor(identity), 'enrollment', 'v1')));
+  if (!identity || !offlineVaultSupported() || isOfflineAccountSession()) return 'none';
+  const enrollment = await transact<Enrollment | undefined>('readonly',
+    store => store.get(idFor(namespaceFor(identity), 'enrollment', 'v1')));
+  return !enrollment ? 'none' : 'deviceKey' in enrollment ? 'device' : 'passphrase';
+}
+
+export async function disableOfflineAccess() {
+  const scope = current;
+  await lockAccountOfflineWithFlush();
+  // Explicit lock invalidates permission to reopen offline until signed in again.
+  // Leave the encrypted records and any unsynced work on this device.
+  const lease = readLease()?.lease;
+  if (scope && lease && namespaceFor(lease) === scope.namespace && lease.context === scope.lease.context)
+    localStorage.removeItem(offlineLeaseKey);
 }
 
 export async function hasLockedAccountOfflinePending(): Promise<boolean> {
@@ -303,22 +325,31 @@ export async function resetAccountOfflineVault(): Promise<void> {
   announceKeyChange();
 }
 
-async function unlockKey(namespace: string, passphrase: string, enrolling: boolean): Promise<CryptoKey> {
+async function unlockKey(namespace: string, passphrase: string, enrolling: boolean, verified?: () => boolean): Promise<CryptoKey> {
   const enrollmentId = idFor(namespace, 'enrollment', 'v1');
   const enrollment = await transact<Enrollment | undefined>('readonly', store => store.get(enrollmentId));
   if (enrollment) {
+    if ('deviceKey' in enrollment) {
+      await unseal(enrollment.deviceKey, enrollmentId, enrollment.verifier);
+      return enrollment.deviceKey;
+    }
+    // Older downloads need their original passphrase once, while signed in.
+    // Reuse the verified key so ciphertext and pending edits stay untouched.
     const key = await deriveKey(passphrase, enrollment.salt);
     try { await unseal(key, enrollmentId, enrollment.verifier); }
     catch { throw new Error('Incorrect offline passphrase.'); }
+    if (verified) {
+      if (!verified()) throw new Error('The active account changed.');
+      await transact('readwrite', store => store.put({ deviceKey: key, verifier: enrollment.verifier } satisfies Enrollment, enrollmentId));
+    }
     return key;
   }
-  if (!enrolling) throw new Error('Offline study has not been enabled on this device.');
-  if (passphrase.length < 12 || passphrase.length > 200) throw new Error('Use an offline passphrase of 12 to 200 characters.');
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await deriveKey(passphrase, salt);
-  const verifier = await seal(key, enrollmentId, encoder.encode('LinguaRead offline study'));
-  await transact('readwrite', store => store.add({ salt, verifier } satisfies Enrollment, enrollmentId));
-  return key;
+  if (!enrolling || !verified) throw new Error('Offline study has not been enabled on this device.');
+  const deviceKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const verifier = await seal(deviceKey, enrollmentId, encoder.encode('LinguaRead offline study'));
+  if (!verified()) throw new Error('The active account changed.');
+  await transact('readwrite', store => store.add({ deviceKey, verifier } satisfies Enrollment, enrollmentId));
+  return deviceKey;
 }
 
 export async function openVerifiedOfflineVault(passphrase: string, enrolling: boolean) {
@@ -330,15 +361,15 @@ export async function openVerifiedOfflineVault(passphrase: string, enrolling: bo
   const namespace = namespaceFor(identity);
   const unchanged = () => {
     const now = identityFor(accountSession());
-    return now && now.context === identity.context && namespaceFor(now) === namespace && isAccountSessionOpen() &&
+    return !!now && now.context === identity.context && namespaceFor(now) === namespace && isAccountSessionOpen() &&
       localStorage.getItem(sessionEvent) === sessionMarker && localStorage.getItem(credentialsChangedEvent) === credentialsMarker &&
       !localStorage.getItem(lockedContext);
   };
   await navigator.locks.request(idFor(namespace, 'lock', 'enrollment'), async () => {
     if (!unchanged()) throw new Error('The active account changed.');
-    const key = await unlockKey(namespace, passphrase, enrolling);
+    const key = await unlockKey(namespace, passphrase, enrolling, unchanged);
     const issuedAt = Date.now();
-    const lease = { ...identity, sessionMarker, credentialsMarker, issuedAt, expiresAt: issuedAt + leaseLength };
+    const lease: Lease = { ...identity, device: true, sessionMarker, credentialsMarker, issuedAt, expiresAt: issuedAt + leaseLength };
     const { iv, data } = await seal(key, JSON.stringify(lease), new Uint8Array(0));
     if (!unchanged()) throw new Error('The active account changed.');
     localStorage.setItem(offlineLeaseKey, JSON.stringify({ lease, iv: [...iv], proof: [...new Uint8Array(data)] }));
@@ -346,7 +377,20 @@ export async function openVerifiedOfflineVault(passphrase: string, enrolling: bo
   });
 }
 
-export async function openDisconnectedStudy(passphrase: string) {
+// Reopen on a connected reload only with the same verified account and signed
+// lease. A new login, manual lock or account switch requires a fresh opt-in.
+export async function resumeDeviceStudy() {
+  const identity = identityFor(accountSession());
+  const record = readLease();
+  if (!record?.lease.device || !identity || !isAccountSessionOpen() || isOfflineAccountSession() ||
+      identity.context !== record.lease.context || namespaceFor(identity) !== namespaceFor(record.lease)) return;
+  const key = await unlockKey(namespaceFor(identity), '', false);
+  await unseal(key, JSON.stringify(record.lease), { iv: new Uint8Array(record.iv), data: new Uint8Array(record.proof).buffer });
+  if (JSON.stringify(readLease()) === JSON.stringify(record) && isAccountSessionOpen())
+    installScope(identity, key, record.lease);
+}
+
+export async function openDisconnectedStudy(passphrase = '') {
   const record = readLease();
   if (!record || isMultiUser() || !offlineVaultSupported()) throw new Error('Reconnect and sign in to enable offline study.');
   const { lease } = record;

@@ -68,7 +68,7 @@ const OnboardingHome: React.FC<OnboardingHomeProps> = ({ username }) => {
             title={isMultiUser() ? "Choose your study language" : "Configure languages"}
             body={isMultiUser() ? "Select an existing language preset to get started." : "Pick the languages you study and set translation preferences."}
             cta="Languages"
-            to={isMultiUser() ? "/settings" : "/settings/languages"}
+            to={isMultiUser() ? "/settings#settings-reading" : "/settings/languages"}
             variant="outline-primary"
           />
         </Col>

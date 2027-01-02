@@ -1,11 +1,13 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { Settings } from '../contexts/SettingsContext';
 
 type ReadingAnchor = { word: Element; top: number; pane: HTMLElement | null };
 
 // Keep the line near the middle of the visible passage in place. The modern
 // desktop reader scrolls its own pane, other layouts scroll the page.
-function capturePassage(content: HTMLElement): ReadingAnchor | null {
+function capturePassage(ref: RefObject<HTMLDivElement | null>): ReadingAnchor | null {
+  const content = ref.current;
+  if (!content?.classList.contains('text-content')) return null;
   const surface = content.closest<HTMLElement>('.reader-main-surface');
   const pane = surface && getComputedStyle(surface).overflowY === 'auto' ? surface : null;
   const bounds = (pane ?? content).getBoundingClientRect();
@@ -31,44 +33,86 @@ function capturePassage(content: HTMLElement): ReadingAnchor | null {
   return y < bottom ? { word, top: y, pane } : null;
 }
 
+// Failed CSS font faces stay in the error state even after connectivity
+// returns. Recreate their declarations in place, keeping the original URLs,
+// unicode ranges and weights so only the subsets in use are requested.
+function retryFailedFonts() {
+  const failed = new Set<string>();
+  const unquote = (family: string) => family.replace(/^["']|["']$/g, '');
+  document.fonts?.forEach(face => {
+    if (face.status === 'error') failed.add(unquote(face.family));
+  });
+  if (!failed.size) return;
+  for (const sheet of document.styleSheets) {
+    if (!sheet.href || new URL(sheet.href).origin !== location.origin) continue;
+    const rules = sheet.cssRules;
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if (rule instanceof CSSFontFaceRule && failed.has(unquote(rule.style.getPropertyValue('font-family')))) {
+        sheet.insertRule(rule.cssText, i);
+        sheet.deleteRule(i + 1);
+      }
+    }
+  }
+}
+
+function restorePassage(content: RefObject<HTMLDivElement | null>, anchor: ReadingAnchor | null) {
+  if (!anchor) return;
+  const { word, top, pane } = anchor;
+  const restore = () => {
+    if (!content.current?.contains(word)) return;
+    const offset = word.getBoundingClientRect().top - top;
+    if (Math.abs(offset) < 1) return;
+    if (pane) pane.scrollTop += offset;
+    else window.scrollBy({ top: offset, behavior: 'instant' });
+  };
+  restore();
+  // A cold font can replace its fallback a frame or more after React
+  // commits. Stop following the old anchor if the reader moves on.
+  if (document.fonts?.status !== 'loading') return;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+    window.addEventListener(event, cancel, { capture: true, signal: controller.signal });
+  }
+  void document.fonts.ready.then(() => {
+    if (!controller.signal.aborted) restore();
+    cancel();
+  });
+  return cancel;
+}
+
 export function useReaderReflow(
   content: RefObject<HTMLDivElement | null>,
   settings: Settings,
   save: (patch: Partial<Settings>) => void,
 ) {
   const pending = useRef<ReadingAnchor | null>(null);
+  useEffect(() => {
+    let cancel: (() => void) | undefined;
+    const reconnect = () => {
+      cancel?.();
+      const anchor = capturePassage(content);
+      retryFailedFonts();
+      cancel = restorePassage(content, anchor);
+    };
+    // The connection may have returned while the reader was unmounted.
+    if (navigator.onLine) retryFailedFonts();
+    window.addEventListener('online', reconnect);
+    return () => {
+      cancel?.();
+      window.removeEventListener('online', reconnect);
+    };
+  }, [content]);
   useLayoutEffect(() => {
     const anchor = pending.current;
     pending.current = null;
-    if (!anchor) return;
-    const { word, top, pane } = anchor;
-    const restore = () => {
-      if (!content.current?.contains(word)) return;
-      const offset = word.getBoundingClientRect().top - top;
-      if (Math.abs(offset) < 1) return;
-      if (pane) pane.scrollTop += offset;
-      else window.scrollBy({ top: offset, behavior: 'instant' });
-    };
-    restore();
-    // A cold font can replace its fallback a frame or more after React
-    // commits. Stop following the old anchor if the reader moves on.
-    if (document.fonts?.status !== 'loading') return;
-    const controller = new AbortController();
-    const cancel = () => controller.abort();
-    for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
-      window.addEventListener(event, cancel, { capture: true, signal: controller.signal });
-    }
-    void document.fonts.ready.then(() => {
-      if (!controller.signal.aborted) restore();
-      cancel();
-    });
-    return cancel;
+    return restorePassage(content, anchor);
   }, [content, settings.textFont, settings.textSize, settings.lineSpacing, settings.paragraphSpacing,
     settings.readerContentWidth, settings.readerParagraphIndent, settings.readerTextAlignment,
     settings.readingDensity, settings.leftPanelWidth]);
   return useCallback((patch: Partial<Settings>) => {
-    const element = content.current;
-    pending.current = element?.classList.contains('text-content') ? capturePassage(element) : null;
+    pending.current = capturePassage(content);
     save(patch);
   }, [content, save]);
 }

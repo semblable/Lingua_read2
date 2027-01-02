@@ -191,7 +191,9 @@ function App() {
   }, [checkAuth]);
 
   useEffect(() => {
-    if (isLoading || isMultiUser()) return;
+    // The unlock screen has no bound account yet. Its offline session must
+    // reconnect explicitly, never through a legacy tab's online handler.
+    if (isLoading || offlineUnlockAvailable || isMultiUser()) return;
     const recheck = () => {
       const keepReader = /^\/texts\/\d+$/.test(window.location.pathname);
       void checkAuth({ background: true, keepReader });
@@ -230,7 +232,7 @@ function App() {
       window.removeEventListener('storage', handleStorage);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [checkAuth, isLoading]);
+  }, [checkAuth, isLoading, offlineUnlockAvailable]);
 
   // Register the PWA service worker once on mount. Safe in tests — the
   // wrapper silently skips when the virtual module isn't available.

@@ -1,10 +1,21 @@
 import AxeBuilder from '@axe-core/playwright';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './reader-redesign.fixture';
-import { expectPageFits, horizontalOverflow, unmaskRootOverflow } from './bounds';
+import { activate, expectPageFits, horizontalOverflow, unmaskRootOverflow } from './bounds';
 import { textContrast } from './contrast';
 
 const themes = ['light', 'dark', 'classic-dark', 'high-contrast-light', 'high-contrast-dark'] as const;
+const crossBrowser = { tag: '@reader-cross-browser' } as const;
+
+async function expectReaderFont(text: Locator, family: string) {
+  // Engines differ on whether they quote multi-word names in computed CSS.
+  await expect.poll(() => text.evaluate(node =>
+    getComputedStyle(node).fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, '')
+  )).toBe(family);
+  const faces = await text.evaluate(async (node, name) =>
+    (await document.fonts.load(`${getComputedStyle(node).fontSize} "${name}"`, 'Éloïse')).length, family);
+  expect(faces, `Loaded faces for ${family}`).toBeGreaterThan(0);
+}
 
 async function openTools(page: Page) {
   await expect(page.locator('.clickable-word').first()).toBeVisible();
@@ -281,7 +292,7 @@ test('indentation and paragraph spacing visibly change modern text lessons', asy
 });
 
 for (const mode of ['classic', 'modern']) {
-  test(`Aa keeps the visible passage in a long ${mode} lesson`, async ({ page, openLayout }) => {
+  test(`Aa keeps the visible passage in a long ${mode} lesson`, crossBrowser, async ({ page, openLayout }) => {
     if (page.viewportSize()!.width === 390) await page.emulateMedia({ reducedMotion: 'no-preference' });
     const paragraph = 'Éloïse suit la rivière. Le soleil éclaire les petites maisons. Les maisons bordent la rivière. Éloïse regarde le soleil et continue sa promenade.';
     await page.route('**/api/texts/801*', route => route.fulfill({ json: {
@@ -296,22 +307,60 @@ for (const mode of ['classic', 'modern']) {
     const font = page.getByRole('combobox', { name: 'Font family' });
     await page.evaluate(() => document.fonts.ready);
     await word.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    const position = () => word.evaluate(node => node.getBoundingClientRect().top);
+    const position = () => word.evaluate(async node => {
+      await document.fonts.ready;
+      // Measure after paint so a transient position during reflow cannot pass.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return node.getBoundingClientRect().top;
+    });
     const before = await position();
     expect(before).toBeGreaterThan(200);
     expect(before).toBeLessThan(page.viewportSize()!.height - 100);
+    const expectPassage = async (change: string) => {
+      expect(Math.abs(await position() - before), `Word displacement after ${change}`).toBeLessThan(80);
+    };
+    const content = page.locator('.text-content');
+    const group = content.locator('.reader-paragraph, .reading-block-group').first();
+    const width = page.getByRole('slider', { name: 'Text column width' });
+    const hasWidthControl = page.viewportSize()!.width > 520;
+    const margin = () => group.evaluate(node => parseFloat(getComputedStyle(node).marginBottom));
+    const initialMargin = await margin();
     await font.selectOption('eb-garamond');
-    await expect(word).toHaveCSS('font-family', /^"EB Garamond Variable"/);
-    await page.evaluate(() => document.fonts.ready);
-    await expect.poll(async () => Math.abs(await position() - before), { timeout: 2000 }).toBeLessThan(80);
-    const afterFont = await position();
+    await expectReaderFont(word, 'EB Garamond Variable');
+    await expectPassage('font change');
     await page.getByRole('button', { name: 'Increase text size', exact: true }).click();
-    await expect(page.locator('.text-content')).toHaveCSS('font-size', '20px');
-    await expect.poll(async () => Math.abs(await position() - afterFont), { timeout: 2000 }).toBeLessThan(80);
+    await expect(content).toHaveCSS('font-size', '20px');
+    await expectPassage('size change');
+    await font.selectOption('default');
+    await expectReaderFont(word, 'Literata Variable');
+    await expectPassage('return to Literata');
+    await page.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
+    await expect(content).toHaveCSS('line-height', '40px');
+    await expectPassage('line spacing');
+    const normal = await margin();
+    await page.getByRole('button', { name: 'Set relaxed paragraph spacing' }).click();
+    await expect.poll(margin).toBeGreaterThan(normal);
+    await expectPassage('paragraph spacing');
+    // The slider is hidden on phones at or below its minimum column width.
+    if (hasWidthControl) {
+      const initialWidth = (await group.boundingBox())!.width;
+      await width.fill('520');
+      await expect(width).toHaveAttribute('aria-valuetext', '520 px');
+      await expect(group).toHaveCSS('max-width', '520px');
+      expect((await group.boundingBox())!.width).toBeLessThan(initialWidth);
+      await expectPassage('column width');
+    }
+    await expect(font).toHaveValue('default');
+    await page.getByRole('button', { name: 'Reset reading appearance' }).click();
+    if (hasWidthControl) await expect(width).toHaveAttribute('aria-valuetext', '680 px');
+    await expect(content).toHaveCSS('font-size', '19px');
+    await expect(content).toHaveCSS('line-height', '33.25px');
+    await expect.poll(margin).toBe(initialMargin);
+    await expectPassage('reset with Literata already selected');
   });
 }
 
-test('Aa changes the lesson font in place and resets to Literata', async ({ page, openLayout, appearanceWrites }) => {
+test('Aa changes the lesson font in place and resets to Literata', crossBrowser, async ({ page, openLayout, appearanceWrites }) => {
   await openLayout('texts/801?redesign=1');
   await openTools(page);
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
@@ -323,16 +372,16 @@ test('Aa changes the lesson font in place and resets to Literata', async ({ page
     expect(await page.evaluate(async text => (await document.fonts.load('19px "Literata Variable"', text)).length, sample)).toBeGreaterThan(0);
   }
   await font.selectOption('eb-garamond');
-  await expect(word).toHaveCSS('font-family', /^"EB Garamond Variable"/);
+  await expectReaderFont(word, 'EB Garamond Variable');
   await expect(appearance).toBeVisible();
   await expect.poll(() => appearanceWrites).toEqual([{ textFont: 'eb-garamond' }]);
   await appearance.getByRole('button', { name: 'Reset reading appearance' }).click();
   await expect(font).toHaveValue('default');
-  await expect(word).toHaveCSS('font-family', /^"Literata Variable"/);
+  await expectReaderFont(word, 'Literata Variable');
   await expect.poll(() => appearanceWrites.some(patch => patch.textFont === 'default')).toBe(true);
 });
 
-test('Appearance stays in bounds, retains keyboard focus, and applies reader preferences', async ({ page, openLayout, appearanceWrites }, info) => {
+test('Appearance stays in bounds, retains keyboard focus, and applies reader preferences', crossBrowser, async ({ page, openLayout, appearanceWrites }, info) => {
   test.setTimeout(90_000);
   await openLayout('texts/801?redesign=1&mode=modern');
   await openTools(page);
@@ -361,7 +410,7 @@ test('Appearance stays in bounds, retains keyboard focus, and applies reader pre
     await page.screenshot({ path: info.outputPath(`${theme}-appearance.png`), fullPage: false, animations: 'disabled' });
     await expect(appearance).toBeVisible();
   }
-  await expect(page.locator('.text-content')).toHaveCSS('font-family', /^"Literata Variable"/);
+  await expectReaderFont(page.locator('.text-content'), 'Literata Variable');
   await expect(page.locator('.text-content')).toHaveCSS('line-height', '33.25px');
   await appearance.getByRole('button', { name: 'Increase text size', exact: true }).click();
   await expect(page.locator('.text-content')).toHaveCSS('font-size', '20px');
@@ -440,7 +489,7 @@ test('hover shortcuts save the actual later occurrence sentence without opening 
   await expect(page.getByRole('textbox', { name: 'Translation', exact: true })).toHaveCount(0);
 });
 
-test('audio layout preferences live in Appearance and retain the transcript', async ({ page, openLayout }, info) => {
+test('audio layout preferences live in Appearance and retain the transcript', crossBrowser, async ({ page, openLayout }, info) => {
   await openLayout('texts/802?redesign=1');
   await expect(page.locator('.audio-transcript-container')).toBeVisible();
   await expect(page.locator('.audio-transcript-layout-controls')).toHaveCount(0);
@@ -453,12 +502,12 @@ test('audio layout preferences live in Appearance and retain the transcript', as
   const cue = page.locator('.audio-transcript-container .transcript-paragraph').first();
   await expect(cue).toHaveCSS('line-height', '38px');
   await appearance.getByRole('combobox', { name: 'Font family' }).selectOption('source-serif-4');
-  await expect(cue).toHaveCSS('font-family', /^"Source Serif 4 Variable"/);
+  await expectReaderFont(cue, 'Source Serif 4 Variable');
   await page.keyboard.press('Escape');
   const closeTools = page.locator('.lesson-topbar').getByRole('button', { name: 'Close lesson controls', exact: true });
   if (await closeTools.isVisible()) await closeTools.click();
   await expect(page.locator('.audio-transcript-container .clickable-word').first()).toBeVisible();
-  await page.locator('.audio-transcript-container .clickable-word').filter({ hasText: /^rivière$/ }).first().click();
+  await activate(page.locator('.audio-transcript-container .clickable-word').filter({ hasText: /^rivière$/ }).first(), page);
   await expect(page.locator('.audio-transcript-container .reader-word-selected')).toHaveCount(1);
   await page.mouse.move(5, 100);
   for (const theme of themes) {
@@ -468,12 +517,12 @@ test('audio layout preferences live in Appearance and retain the transcript', as
   }
 });
 
-test('sentence mode uses the shared appearance preferences and selection marker', async ({ page, openLayout }, info) => {
+test('sentence mode uses the shared appearance preferences and selection marker', crossBrowser, async ({ page, openLayout }, info) => {
   await openLayout('texts/801?redesign=1&sentence=1');
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   const sentence = page.locator('.sentence-mode-text');
   await expect(sentence).toContainText('maisons');
-  await sentence.locator('.clickable-word').filter({ hasText: /^maisons$/ }).click();
+  await activate(sentence.locator('.clickable-word').filter({ hasText: /^maisons$/ }), page);
   await expect(sentence.locator('.reader-word-selected')).toHaveCount(1);
   const lookup = page.getByRole('dialog', { name: 'Word information', exact: true });
   if (await lookup.isVisible()) await page.keyboard.press('Escape');
@@ -485,7 +534,7 @@ test('sentence mode uses the shared appearance preferences and selection marker'
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
   await expect(sentence).toHaveCSS('line-height', '38px');
   await appearance.getByRole('combobox', { name: 'Font family' }).selectOption('eb-garamond');
-  await expect(sentence).toHaveCSS('font-family', /^"EB Garamond Variable"/);
+  await expectReaderFont(sentence, 'EB Garamond Variable');
   await page.keyboard.press('Escape');
   await page.evaluate(() => { document.body.className = 'classic-dark-theme'; });
   await page.screenshot({ path: info.outputPath('classic-dark-sentence.png'), fullPage: true, animations: 'disabled' });

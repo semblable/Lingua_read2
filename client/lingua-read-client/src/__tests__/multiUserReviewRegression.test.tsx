@@ -1012,6 +1012,27 @@ describe('multi-user security & isolation regressions', () => {
     vi.useRealTimers();
   });
 
+  test.each(['hidden', 'unreachable'])('a local deadline locks the %s tab without revoking device offline access', async reason => {
+    vi.useFakeTimers();
+    const session = await import('../utils/accountSession');
+    const auth = await import('../utils/api/auth');
+    const status = vi.spyOn(auth, 'authStatus').mockRejectedValue(new auth.AuthStatusUnavailable());
+    session.bindAccount({
+      accountMode: 'shared-local', isAuthenticated: true, userId: 'reader', installationId: 'local',
+      sessionContext: 'shared', capabilities: ['offline-study'], idleExpiresAt: new Date(Date.now() + 1000).toISOString(),
+    });
+    const admission = JSON.stringify({ lease: { owner: 'reader', installation: 'local', context: 'shared', mode: 'shared-local' } });
+    localStorage.setItem(session.offlineLeaseKey, admission);
+    setDocumentHidden(reason === 'hidden');
+    const { SessionGuard } = await import('../components/Accounts');
+    render(<SessionGuard><div>private lesson</div></SessionGuard>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(status).toHaveBeenCalledTimes(reason === 'hidden' ? 0 : 1);
+    expect(screen.getByText('Study session closed')).toBeVisible();
+    expect(screen.queryByText('private lesson')).toBeNull();
+    expect(localStorage.getItem(session.offlineLeaseKey)).toBe(admission);
+  });
+
   test('SessionGuard hides visible tab when local deadline timer fires and re-arms 5m timer after hidden settlement + fast return', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     const now = Date.parse('2026-12-14T12:00:00Z');

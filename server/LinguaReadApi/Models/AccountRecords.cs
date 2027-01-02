@@ -89,6 +89,7 @@ public sealed class AccountBrowserSession
     public required string Stamp { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset LastActivityAt { get; set; }
+    public bool PersistentOnline { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
 }

@@ -225,8 +225,13 @@ namespace LinguaReadApi.Controllers
             if (IsProfileSession)
             {
                 updateDto = StudySettingsFields.Update(updateDto);
-                return await LessonStudyActivity.AtomicAsync<ActionResult<UserSettingsDto>>(_context, userId, async () =>
+                // Acquire the account lock before the user lock, as in account
+                // lifecycle changes. Key edits must serialize with sharing changes.
+                var changingKey = updateDto.DeepLApiKey != null;
+                var lockId = changingKey ? AccountLifecycle.AccountLock : userId;
+                return await LessonStudyActivity.AtomicAsync<ActionResult<UserSettingsDto>>(_context, lockId, async () =>
                 {
+                    if (changingKey) await LessonStudyActivity.LockAsync(_context, userId);
                     if (updateDto.DefaultLanguageId is { } languageId && languageId != 0)
                     {
                         var exists = _context.Database.IsNpgsql()
@@ -275,7 +280,7 @@ namespace LinguaReadApi.Controllers
             settings.ReaderCharacterShortcutsEnabled = updateDto.ReaderCharacterShortcutsEnabled ?? settings.ReaderCharacterShortcutsEnabled;
             settings.ReaderStatusMarkersEnabled = updateDto.ReaderStatusMarkersEnabled ?? settings.ReaderStatusMarkersEnabled;
             settings.TextSize = updateDto.TextSize ?? settings.TextSize;
-            settings.TextFont = updateDto.TextFont ?? settings.TextFont;
+            settings.TextFont = updateDto.TextFont?.Trim().ToLowerInvariant() ?? settings.TextFont;
             if (!string.IsNullOrWhiteSpace(updateDto.ReadingUiMode))
             {
                 var normalizedReadingUiMode = updateDto.ReadingUiMode.Trim().ToLowerInvariant();
@@ -359,9 +364,16 @@ namespace LinguaReadApi.Controllers
             }
             if (IsProfileSession && updateDto.DeepLApiKey != null)
             {
+                var hadKey = !string.IsNullOrWhiteSpace(settings.DeepLApiKey);
                 settings.DeepLApiKey = string.IsNullOrWhiteSpace(updateDto.DeepLApiKey)
                     ? null
                     : updateDto.DeepLApiKey.Trim();
+                if ((!hadKey || settings.DeepLApiKey == null) &&
+                    await _context.AccountDeepLQuotas.FindAsync(userId) is { Enabled: true } pool)
+                {
+                    pool.Enabled = false;
+                    AccountLifecycle.Audit(_context, userId, null, "disable-shared-deepl", DateTimeOffset.UtcNow);
+                }
             }
             settings.AutoAdvanceToNextLesson = updateDto.AutoAdvanceToNextLesson ?? settings.AutoAdvanceToNextLesson;
             settings.AutoAdvanceAudiobookTracks = updateDto.AutoAdvanceAudiobookTracks ?? settings.AutoAdvanceAudiobookTracks;
@@ -1148,7 +1160,7 @@ namespace LinguaReadApi.Controllers
         public bool TooltipOnlyForSavedWords { get; set; } = false;
         public bool ReaderParagraphIndent { get; set; }
         public string ReaderTextAlignment { get; set; } = "left";
-        public int LeftPanelWidth { get; set; } // Already added in previous step, ensure it's correct
+        public int LeftPanelWidth { get; set; } = 85;
         public bool AutoTranslateWords { get; set; } = true;
         public bool AutoTranslateOnOpen { get; set; } = false;
         public int AutoTranslateWordStatus { get; set; } = 5;
@@ -1237,11 +1249,13 @@ namespace LinguaReadApi.Controllers
 
     public class UpdateUserSettingsDto : IValidatableObject
     {
+        [StringLength(32)]
         public string? Theme { get; set; }
         
         [Range(10, 36)]
         public int? TextSize { get; set; }
         
+        [StringLength(32)]
         public string? TextFont { get; set; }
         [StringLength(20)]
         public string? ReadingUiMode { get; set; }
@@ -1437,6 +1451,8 @@ namespace LinguaReadApi.Controllers
 
         public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
         {
+            if (TextFont != null && !UserSettings.IsReaderFont(TextFont))
+                yield return new ValidationResult("Choose an available reader font.", [nameof(TextFont)]);
             if (ReaderContentWidth is int width && width is not (0 or >= 520 and <= 2560))
             {
                 yield return new ValidationResult(

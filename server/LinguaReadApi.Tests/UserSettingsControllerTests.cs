@@ -210,6 +210,24 @@ public class UserSettingsControllerTests
     }
 
     [Theory]
+    [InlineData("  ")]
+    [InlineData("custom")]
+    [InlineData("an invalid name that exceeds the length limit")]
+    public void RejectsUnknownReaderFonts(string key)
+    {
+        var dto = new UpdateUserSettingsDto { TextFont = key };
+        Assert.False(Validator.TryValidateObject(dto, new ValidationContext(dto), null, true));
+    }
+
+    [Fact]
+    public void BackupReaderBoundsMatchSettings()
+    {
+        foreach (var row in new UserSettings[] { new() { TextSize = -1 }, new() { ReaderContentWidth = 1 },
+            new() { LeftPanelWidth = 110 }, new() { Theme = new string('a', 33) }, new() { TextFont = new string('a', 33) } })
+            Assert.False(Validator.TryValidateObject(row, new ValidationContext(row), null, true));
+    }
+
+    [Theory]
     [InlineData("justify", false, 620)]
     [InlineData("left", true, 1543)]
     [InlineData("left", true, 0)]
@@ -223,6 +241,7 @@ public class UserSettingsControllerTests
 
         await controller.UpdateUserSettings(new UpdateUserSettingsDto
         {
+            TextFont = " EB-Garamond ",
             ReaderTextAlignment = alignment,
             ReaderParagraphIndent = indent,
             ReaderContentWidth = width,
@@ -235,6 +254,7 @@ public class UserSettingsControllerTests
         context.ChangeTracker.Clear();
 
         var reloaded = (await CreateController(context, userId).GetUserSettings()).Value!;
+        Assert.Equal("eb-garamond", reloaded.TextFont);
         Assert.Equal(alignment, reloaded.ReaderTextAlignment);
         Assert.Equal(indent, reloaded.ReaderParagraphIndent);
         Assert.Equal(width, reloaded.ReaderContentWidth);

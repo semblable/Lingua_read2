@@ -86,6 +86,14 @@ namespace LinguaReadApi.Controllers
                 .AsNoTracking()
                 .FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
 
+            var scoped = AccountMpv.IsDevice(User) || VerifiedAccountSession.Get(HttpContext) != null;
+            var canBulk = settings?.WordTranslationProvider?.Trim().ToLowerInvariant() switch
+            {
+                "wiktionary" => false,
+                "google" => !scoped || !string.IsNullOrWhiteSpace(settings.GoogleTranslateApiKey),
+                "azure" => !scoped || !string.IsNullOrWhiteSpace(settings.AzureTranslatorKey),
+                _ => !scoped || !string.IsNullOrWhiteSpace(settings?.DeepLApiKey)
+            };
             return Ok(new MpvLanguagesResponseDto
             {
                 TranslationTargetLanguageCode = string.IsNullOrWhiteSpace(settings?.TranslationTargetLanguageCode)
@@ -93,7 +101,7 @@ namespace LinguaReadApi.Controllers
                     : settings.TranslationTargetLanguageCode,
                 PauseOnWordClick = settings?.PauseOnWordClick ?? false,
                 AutoTranslateWords = settings?.AutoTranslateWords ?? true,
-                AutoTranslateOnOpen = settings?.AutoTranslateOnOpen ?? false,
+                AutoTranslateOnOpen = canBulk && settings?.AutoTranslateOnOpen == true,
                 AutoTranslateWordStatus = Math.Clamp(settings?.AutoTranslateWordStatus ?? 5, 1, 5),
                 WordTranslationProvider = string.IsNullOrWhiteSpace(settings?.WordTranslationProvider)
                     ? "deepl"
@@ -672,6 +680,10 @@ namespace LinguaReadApi.Controllers
         {
             if (!TryGetUserId(out var userId)) return Unauthorized();
 
+            if ((AccountMpv.IsDevice(User) || VerifiedAccountSession.Get(HttpContext) != null) &&
+                _throttles?.AdmitLookup(HttpContext, userId) == false)
+                return StatusCode(429, new { message = "Too many word lookups. Please try again shortly." });
+
             var trimmedTerm = (request?.Term ?? string.Empty).Trim();
             if (request == null || request.LanguageId <= 0 || string.IsNullOrWhiteSpace(trimmedTerm) || trimmedTerm.Length > MaxTermLength)
             {
@@ -736,7 +748,7 @@ namespace LinguaReadApi.Controllers
                 }
             }
 
-            if (string.IsNullOrWhiteSpace(translation))
+            if (string.IsNullOrWhiteSpace(translation) && !(mode == "sentence_only" && request.IncludeSentenceTranslation))
             {
                 try
                 {
@@ -745,6 +757,10 @@ namespace LinguaReadApi.Controllers
                         ? wordService.TranslateTextAsync(trimmedTerm, language.Code, targetCode, sentenceContext)
                         : wordService.TranslateTextAsync(trimmedTerm, language.Code, targetCode)) ?? string.Empty).Trim();
                     provider = wordProviderName;
+                }
+                catch (SharedDeepLUnavailableException ex)
+                {
+                    return StatusCode(503, new { message = ex.Message });
                 }
                 catch (TranslationProviderNotConfiguredException ex)
                 {

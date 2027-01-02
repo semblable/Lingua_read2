@@ -31,6 +31,7 @@ type AccountOfflineScope = {
 };
 
 let current: AccountOfflineScope | undefined;
+let flushingLock: AccountOfflineScope | undefined;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let change = 0;
@@ -43,6 +44,7 @@ export function registerOfflineVaultFlush(listener: () => void | Promise<unknown
 }
 
 export async function lockAccountOfflineWithFlush(broadcast = true) {
+  const original = current;
   if (current && flushListeners.size > 0) {
     const tasks = Array.from(flushListeners).map(listener => {
       try { return Promise.resolve(listener()).catch(() => undefined); }
@@ -55,7 +57,7 @@ export async function lockAccountOfflineWithFlush(broadcast = true) {
     ]);
     clearTimeout(timer);
   }
-  lockAccountOffline(broadcast);
+  if (current === original) lockAccountOffline(broadcast);
 }
 
 function identityFor(status: AccountStatus | undefined): AccountIdentity | undefined {
@@ -131,7 +133,10 @@ function readLease(): { lease: Lease; proof: number[]; iv: number[] } | undefine
   } catch { return; }
 }
 
-export const offlineNeedsPassphrase = () => readLease()?.lease.device !== true;
+export const offlineNeedsPassphrase = () => {
+  const record = readLease();
+  return !!record && !record.lease.device;
+};
 
 export const hasOfflineAdmission = () => offlineVaultSupported() && readLease() !== undefined;
 
@@ -234,6 +239,9 @@ function installScope(identity: Identity, key: CryptoKey, lease: Lease) {
 
 export function captureAccountOffline(): AccountOfflineScope | undefined {
   if (!current || !isAccountSessionOpen() || !can('offline-study') || current.controller.signal.aborted) return;
+  // An explicit lock revokes admission synchronously. Existing writers have
+  // at most 250 ms to finish persisting pending work in this tab.
+  if (current === flushingLock) return current;
   const record = readLease();
   if (!record || record.lease.context !== current.lease.context || namespaceFor(record.lease) !== current.namespace ||
       Date.now() >= current.lease.expiresAt || performance.now() >= current.monotonicDeadline) return;
@@ -251,14 +259,22 @@ function assertScope(scope: AccountOfflineScope) {
 }
 
 export function noteVerifiedOfflineAccount(status: AccountStatus) {
-  let hasRaw = false;
-  try { hasRaw = localStorage.getItem(offlineLeaseKey) !== null; } catch { return; }
-  if (!hasRaw) return;
+  let raw: string | null;
+  try { raw = localStorage.getItem(offlineLeaseKey); } catch { return; }
+  if (!raw) return;
+  const bound = accountSession();
+  if (bound) {
+    try {
+      const lease = JSON.parse(raw)?.lease;
+      if (lease && (lease.context !== bound.sessionContext || lease.owner !== bound.userId ||
+          lease.mode !== bound.accountMode || lease.installation !== bound.installationId)) return;
+    } catch { /* malformed records cannot grant admission */ }
+  }
   const record = readLease();
   const identity = identityFor(status);
   if (!record || !identity || identity.context !== record.lease.context ||
       namespaceFor(identity) !== namespaceFor(record.lease)) {
-    try { localStorage.removeItem(offlineLeaseKey); } catch { /* ignore */ }
+    try { if (localStorage.getItem(offlineLeaseKey) === raw) localStorage.removeItem(offlineLeaseKey); } catch { /* ignore */ }
     lockAccountOffline();
   }
 }
@@ -273,12 +289,22 @@ export async function accountOfflineEnrollment(): Promise<'none' | 'device' | 'p
 
 export async function disableOfflineAccess() {
   const scope = current;
-  await lockAccountOfflineWithFlush();
-  // Explicit lock invalidates permission to reopen offline until signed in again.
-  // Leave the encrypted records and any unsynced work on this device.
-  const lease = readLease()?.lease;
-  if (scope && lease && namespaceFor(lease) === scope.namespace && lease.context === scope.lease.context)
-    localStorage.removeItem(offlineLeaseKey);
+  if (!scope) return true;
+  let revoked = true;
+  try {
+    // Cover a sibling renewal in this same session, independent of clock
+    // skew. Never revoke or broadcast into a different session.
+    const lease = JSON.parse(localStorage.getItem(offlineLeaseKey) ?? 'null')?.lease as Lease | undefined;
+    if (lease && (lease.context !== scope.lease.context || namespaceFor(lease) !== scope.namespace)) {
+      lockAccountOffline(false);
+      return true;
+    }
+    if (lease) localStorage.removeItem(offlineLeaseKey);
+  } catch { revoked = false; }
+  flushingLock = scope;
+  try { await lockAccountOfflineWithFlush(); }
+  finally { if (flushingLock === scope) flushingLock = undefined; }
+  return revoked;
 }
 
 export async function hasLockedAccountOfflinePending(): Promise<boolean> {
@@ -322,6 +348,7 @@ export async function resetAccountOfflineVault(): Promise<void> {
       });
     }
   });
+  announceVaultLocked();
   announceKeyChange();
 }
 

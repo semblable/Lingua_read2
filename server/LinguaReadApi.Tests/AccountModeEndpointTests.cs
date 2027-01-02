@@ -156,6 +156,7 @@ public partial class AccountModeEndpointTests
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var old = await db.AccountBrowserSessions.SingleAsync(s => s.Context == learner.Context);
+            old.PersistentOnline = false;
             old.ExpiresAt = old.CreatedAt.AddDays(7);
             await db.SaveChangesAsync();
         }
@@ -737,6 +738,7 @@ public partial class AccountModeEndpointTests
         if (status.AccountMode == AccountMode.Online)
         {
             var parsed = Microsoft.Net.Http.Headers.SetCookieHeaderValue.Parse(cookie);
+            Assert.Equal(TimeSpan.FromDays(90), parsed.MaxAge);
             Assert.Equal(status.AbsoluteExpiresAt!.Value.ToUnixTimeSeconds(), parsed.Expires?.ToUnixTimeSeconds());
         }
         else Assert.DoesNotContain("Expires=", cookie, StringComparison.OrdinalIgnoreCase);

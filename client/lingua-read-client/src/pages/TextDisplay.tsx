@@ -83,7 +83,7 @@ import { isChineseSegmentationReady } from '../utils/chineseRuntime';
 import { isThaiSegmentationReady } from '../utils/thaiRuntime';
 import { getScrollBehavior } from '../utils/motion';
 import {
-  DEFAULT_READER_APPEARANCE, MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, readerContentMaxWidth, readerFontFamily,
+  DEFAULT_READER_APPEARANCE, MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, readerContentMaxWidth, readerFontFamily, readerFontOption,
 } from '../utils/readerAppearance';
 import { sentenceAtReaderOccurrence } from '../utils/readerOccurrenceContext';
 import { hasSentenceRange, includeSentenceReadRanges, mergeSentenceCoverage, type SentenceReadSegment,
@@ -3074,7 +3074,7 @@ const TextDisplay = () => {
             >
               <div
                 className={`reader-main-surface-inner reader-main-surface-inner-${readingUiMode}`}
-                data-reader-font={globalSettings.textFont}
+                data-reader-font={readerFontOption(globalSettings.textFont).value}
                 style={{
                   '--reader-content-max-width': readerContentMaxWidth(globalSettings.readerContentWidth),
                   '--reading-line-height': globalSettings.lineSpacing,

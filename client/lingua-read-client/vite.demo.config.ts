@@ -31,6 +31,7 @@ export default defineConfig({
   server: { host: '127.0.0.1', port: 4174, strictPort: true },
   preview: { host: '127.0.0.1', port: 4174, strictPort: true },
   build: {
+    assetsInlineLimit: (filePath) => (/\.(woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined),
     outDir: '../demo-dist',
     emptyOutDir: true,
     sourcemap: false,

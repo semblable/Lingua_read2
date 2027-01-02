@@ -4,6 +4,7 @@ import '@testing-library/jest-dom';
 import { SettingsProvider } from '../contexts/SettingsProvider';
 import { SettingsContext } from '../contexts/SettingsContext';
 import { getUserSettings } from '../utils/api';
+import * as vault from '../utils/offline/accountOffline';
 
 vi.mock('../utils/api', () => ({
   getUserSettings: vi.fn()
@@ -37,6 +38,23 @@ const Probe = () => {
 const cached = () => JSON.parse(localStorage.getItem('cachedSettings') || '{}');
 
 describe('SettingsProvider', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  test('disconnected reading restores and saves only appearance in the active vault', async () => {
+    const scope = {};
+    vi.spyOn(vault, 'captureAccountOffline').mockReturnValue(scope);
+    vi.spyOn(vault, 'readVaultJson').mockResolvedValue({ leftPanelWidth: 75, hasDeepLApiKey: true });
+    vi.spyOn(vault, 'withVaultLock').mockImplementation((_scope, _group, action) => action());
+    const write = vi.spyOn(vault, 'writeVaultJson').mockResolvedValue();
+    render(<SettingsProvider loadRemote={false}><Probe /></SettingsProvider>);
+    await waitFor(() => expect(screen.getByTestId('width')).toHaveTextContent('75'));
+    fireEvent.click(screen.getByText('change'));
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith(scope, 'appearance', 'v1',
+      expect.objectContaining({ leftPanelWidth: 60, paragraphSpacing: 1.6 })));
+    expect(write.mock.calls.at(-1)[3]).not.toHaveProperty('hasDeepLApiKey');
+    expect(getUserSettings).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     localStorage.clear();
     document.body.className = '';

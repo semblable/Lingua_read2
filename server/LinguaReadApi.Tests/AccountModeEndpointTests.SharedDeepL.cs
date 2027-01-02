@@ -18,6 +18,29 @@ public partial class AccountModeEndpointTests
     public async Task SharedDeepL_OnlinePolicyAndCounters() => await CheckSharing(null);
 
     [PostgresStudyFact]
+    public async Task Upgrade_PreservesExistingSessionPoliciesAndDisablesSharingWithoutAKey()
+    {
+        await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
+        await using var db = target.Context();
+        await db.Database.MigrateAsync();
+        using var fixture = new Fixture(AccountMode.Online, target.ConnectionString);
+        using var browser = fixture.Client();
+        var (owner, learner) = await EnrollOnlineAccountsAsync(fixture, browser);
+        var old = await db.AccountBrowserSessions.SingleAsync(row => row.Context == learner.Context);
+        old.ExpiresAt = old.CreatedAt.AddDays(7);
+        db.AccountDeepLQuotas.Add(new() { UserId = owner.Status.UserId!.Value, Enabled = true, Used = 19 });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await db.Database.MigrateAsync("20261231165036_SharedDeepLQuotas");
+        await db.Database.MigrateAsync();
+        Assert.True((await db.AccountBrowserSessions.SingleAsync(row => row.Context == owner.Context)).PersistentOnline);
+        Assert.False((await db.AccountBrowserSessions.SingleAsync(row => row.Context == learner.Context)).PersistentOnline);
+        var pool = await db.AccountDeepLQuotas.SingleAsync(row => row.UserId == owner.Status.UserId);
+        Assert.False(pool.Enabled);
+        Assert.Equal(19, pool.Used);
+    }
+
+    [PostgresStudyFact]
     public async Task SharedDeepL_ConcurrentPoolReservations()
     {
         await using var target = await InstallationStartupTests.IsolatedTarget.CreateAsync();
@@ -68,6 +91,32 @@ public partial class AccountModeEndpointTests
         Assert.False(await Lookup(learner, "a"));
         Assert.Equal(HttpStatusCode.OK, await Save(owner, true, 2, 3));
         Assert.False(await Lookup(learner, "a", batch: true));
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Put, "/api/usersettings",
+            new { deepLApiKey = "" }, owner)).StatusCode);
+        Assert.False((await Status(owner)).Enabled);
+        // Simulate an existing installation which previously cleared the key without disabling sharing.
+        using (var scope = fixture.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.AccountDeepLQuotas.SingleAsync(row => row.UserId == owner.Status.UserId)).Enabled = true;
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Send(browser, HttpMethod.Put, "/api/usersettings",
+            new { deepLApiKey = OperatorKey }, owner)).StatusCode);
+        Assert.False((await Status(owner)).Enabled);
+        Assert.Equal(HttpStatusCode.OK, await Save(owner, true, 2, 3));
+        foreach (var failure in new[] { "timeout", "error" })
+        {
+            handler.Failure = failure;
+            var failed = await Send(browser, HttpMethod.Post, "/api/translation", new
+            {
+                text = "a", sourceLanguageCode = "JA", targetLanguageCode = "EN"
+            }, learner);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.StatusCode);
+            Assert.Equal(0, (await Status(learner)).Used);
+            Assert.Equal(0, (await Status(owner)).Used);
+        }
+        handler.Failure = null;
         Assert.False(await Lookup(learner, "a\nb"));
         var translated = await Send(browser, HttpMethod.Post, "/api/translation", new
         {
@@ -114,13 +163,16 @@ public partial class AccountModeEndpointTests
 
     private sealed class QuotaHandler : HttpMessageHandler
     {
+        public string? Failure { get; set; }
         public System.Collections.Concurrent.ConcurrentQueue<(string Key, string Body)> Requests { get; } = new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var key = request.Headers.GetValues("Authorization").Single();
             var body = await request.Content!.ReadAsStringAsync(ct);
+            if (Failure == "timeout") throw new TaskCanceledException();
+            if (Failure == "error") return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             Requests.Enqueue((key, body));
-            if (body.Contains("source_lang=JA"))
+            if (key.Contains(OperatorKey))
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = JsonContent.Create(new { translations = new[] { new { text = "lucky" } } })

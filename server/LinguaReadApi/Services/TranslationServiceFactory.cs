@@ -146,7 +146,8 @@ namespace LinguaReadApi.Services
                     _googleService.UseApiKey(userSettings!.GoogleTranslateApiKey);
                     return _googleService;
                 default:
-                    if (_sharedQuota != null && string.IsNullOrWhiteSpace(userSettings?.DeepLApiKey))
+                    if (_sharedQuota != null && string.IsNullOrWhiteSpace(userSettings?.DeepLApiKey) &&
+                        await _context.AccountAccess.AnyAsync(a => a.UserId == userId && a.Role == Models.AccountAccess.Learner))
                         return new SharedDeepLQuota.Lookup(_sharedQuota, userId, _deepLService);
                     if (_accountScoped) _deepLService.UseAccountKey(userSettings?.DeepLApiKey);
                     return _deepLService;

@@ -49,7 +49,9 @@ export const READER_FONTS = [
 ] as const;
 
 // Older clients also saved arbitrary font names. Show the same fallback in both pickers and the text.
-export const readerFontOption = (font: string = DEFAULT_READER_APPEARANCE.textFont) =>
-  READER_FONTS.find(option => option.value === font) ?? inter;
+export const readerFontOption = (font?: string | null) => {
+  const key = font?.trim().toLowerCase() || DEFAULT_READER_APPEARANCE.textFont;
+  return READER_FONTS.find(option => option.value === key) ?? inter;
+};
 
-export const readerFontFamily = (font: string): string => readerFontOption(font).family;
+export const readerFontFamily = (font?: string | null): string => readerFontOption(font).family;

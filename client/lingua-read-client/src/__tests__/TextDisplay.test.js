@@ -3652,7 +3652,7 @@ describe('TextDisplay', () => {
       fireEvent.click(screen.getByLabelText('Set relaxed paragraph spacing'));
       expect(textContent).toHaveClass('reader-align-justify');
       if (!audio) expect(textContent).toHaveClass('reader-indent-off');
-      expect(textContent).toHaveStyle({ fontSize: '18px' });
+      expect(textContent).toHaveStyle({ fontSize: '17px' });
       const widthContainer = audio ? textContent : textContent.closest('.reader-main-surface-inner');
       expect(widthContainer.style.getPropertyValue('--reader-content-max-width')).toBe(maxWidth);
       if (audio) {
@@ -3661,12 +3661,12 @@ describe('TextDisplay', () => {
         expect(screen.queryByRole('switch', { name: 'Indent paragraphs' })).not.toBeInTheDocument();
       }
       expect(JSON.parse(localStorage.getItem('cachedSettings'))).toEqual(expect.objectContaining({
-        readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, textFont: 'source-serif-4', readerParagraphIndent: audio,
+        readerTextAlignment: audio ? 'left' : 'justify', textSize: 17, textFont: 'source-serif-4', readerParagraphIndent: audio,
         readerContentWidth, readingDensity
       }));
       await act(async () => { vi.advanceTimersByTime(500); });
       expect(serverSettings).toEqual(expect.objectContaining({
-        readerTextAlignment: audio ? 'left' : 'justify', textSize: 18, textFont: 'source-serif-4', readerParagraphIndent: audio,
+        readerTextAlignment: audio ? 'left' : 'justify', textSize: 17, textFont: 'source-serif-4', readerParagraphIndent: audio,
         readerContentWidth, readingDensity,
         lineSpacing: 1.75, paragraphSpacing: 1.6
       }));
@@ -3680,7 +3680,7 @@ describe('TextDisplay', () => {
           const reloadedText = screen.getByText('Hello').closest(audio ? '.audio-transcript-container' : '.text-content');
           expect(reloadedText).toHaveClass('reader-align-justify');
           if (!audio) expect(reloadedText).toHaveClass('reader-indent-off');
-          expect(reloadedText).toHaveStyle({ fontSize: '18px' });
+          expect(reloadedText).toHaveStyle({ fontSize: '17px' });
           expect(reloadedText.style.fontFamily).toContain('Source Serif 4 Variable');
           const reloadedWidthContainer = audio ? reloadedText : reloadedText.closest('.reader-main-surface-inner');
           expect(reloadedWidthContainer.style.getPropertyValue('--reader-content-max-width')).toBe(maxWidth);

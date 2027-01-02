@@ -10,6 +10,8 @@ export default function SharedDeepLSettings({ personal }: { personal: boolean })
   const operator = can('manage-accounts');
   const [status, setStatus] = useState<Status>();
   const [message, setMessage] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [learner, setLearner] = useState('');
@@ -25,20 +27,24 @@ export default function SharedDeepLSettings({ personal }: { personal: boolean })
       setTotal(String(data.totalLimit ?? ''));
     }).catch(() => { if (current) setMessage('Unable to load shared DeepL settings.'); });
     return () => { current = false; };
-  }, []);
+  }, [retry]);
 
-  if (!status) return <p role="status">{message || 'Loading shared DeepL usage…'}</p>;
+  if (!status) return message ? <div role="alert">{message}{' '}
+    <Button size="sm" onClick={() => { setMessage(''); setRetry(value => value + 1); }}>Retry</Button></div>
+    : <p role="status">Loading shared DeepL usage…</p>;
   const learnerLimit = Number(learner);
   const totalLimit = Number(total);
   const valid = Number.isInteger(learnerLimit) && learnerLimit >= 1 && Number.isInteger(totalLimit)
     && totalLimit >= learnerLimit && totalLimit <= 2147483647;
   const save = async () => {
     setBusy(true);
+    setFailed(false);
     setMessage('');
     try {
       setStatus(await accountRequest<Status>(path, { enabled, learnerLimit, totalLimit }, 'PUT'));
       setMessage('Shared DeepL settings saved.');
     } catch (error) {
+      setFailed(true);
       setMessage(error instanceof Error ? error.message : 'Unable to save shared DeepL settings.');
     } finally {
       setBusy(false);
@@ -66,7 +72,7 @@ export default function SharedDeepLSettings({ personal }: { personal: boolean })
         <Button type="button" size="sm" onClick={save} disabled={!valid || (enabled && !personal)}>
           {busy ? 'Saving…' : 'Save shared limits'}
         </Button>
-        <span className="ms-2 small" role="status">{message}</span>
+        <span className="ms-2 small" role={failed ? 'alert' : 'status'}>{message}</span>
       </fieldset>
     </> : <p className="small">{personal ? 'Your personal key takes priority. Failed requests never switch to the shared key.'
       : status.enabled ? 'Individual lookups use shared DeepL. Only the selected term is sent, up to 100 characters.'
@@ -74,7 +80,9 @@ export default function SharedDeepLSettings({ personal }: { personal: boolean })
     {(operator || status.enabled) && <p className="small mt-2 mb-0">
       {operator ? 'All learners' : 'Your shared usage'} this month: {status.used.toLocaleString()} of{' '}
       {(status.totalLimit ?? status.learnerLimit).toLocaleString()} characters. Resets on the first of each month at 00:00 UTC.
-      Each attempt counts, even if it fails. {status.exhausted && 'Shared limit reached.'}
+      Failed requests restore the shared allowance, including timeouts. {operator && 'DeepL may still bill an interrupted request.'}
+      {status.exhausted && (operator || status.used < status.learnerLimit
+        ? ' Shared limit reached for all learners.' : ' Your monthly shared limit has been reached.')}
     </p>}
   </section>;
 }

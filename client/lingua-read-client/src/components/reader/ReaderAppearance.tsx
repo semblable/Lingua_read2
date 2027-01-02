@@ -94,18 +94,18 @@ export default function ReaderAppearance({ isMobile, isAudioTranscript = false, 
         <Popover.Body>
           <Form.Group controlId={`${id}-font`} className="reader-appearance-field">
             <Form.Label>Font family</Form.Label>
-            <ReaderFontSelect value={settings.textFont} onChange={event => setTextFont(event.target.value)} />
+            <ReaderFontSelect size="sm" value={settings.textFont} onChange={event => setTextFont(event.target.value)} />
           </Form.Group>
           <fieldset className="reader-appearance-field">
             <legend>Font size</legend>
             <div className="reader-font-stepper">
               <Button size="sm" variant="outline-secondary" aria-label="Decrease text size"
                 disabled={settings.textSize <= MIN_READER_TEXT_SIZE}
-                onClick={() => setTextSize(Math.max(MIN_READER_TEXT_SIZE, settings.textSize - 2))}>A−</Button>
+                onClick={() => setTextSize(Math.max(MIN_READER_TEXT_SIZE, settings.textSize - 1))}>A−</Button>
               <output aria-label="Current font size">{settings.textSize}px</output>
               <Button size="sm" variant="outline-secondary" aria-label="Increase text size"
                 disabled={settings.textSize >= MAX_READER_TEXT_SIZE}
-                onClick={() => setTextSize(Math.min(MAX_READER_TEXT_SIZE, settings.textSize + 2))}>A+</Button>
+                onClick={() => setTextSize(Math.min(MAX_READER_TEXT_SIZE, settings.textSize + 1))}>A+</Button>
             </div>
           </fieldset>
           <div className="reader-appearance-field reader-appearance-width">

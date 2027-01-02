@@ -44,6 +44,9 @@ public sealed class AccountThrottles : IDisposable
         }
     }
 
+    internal bool AdmitLookup(HttpContext context, Guid userId) =>
+        Admit(context, "word-lookup", userId.ToString("N"), perSource: 300, perTarget: 60, window: TimeSpan.FromMinutes(1));
+
     internal static string CanonicalSource(IPAddress? address)
     {
         if (address == null) return "unknown";

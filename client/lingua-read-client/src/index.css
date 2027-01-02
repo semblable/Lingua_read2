@@ -1,5 +1,17 @@
 /* Self-hosted book fonts shared by the reader, preview and demo.
    The standard bundles include both optical size and weight axes. */
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+@import '@fontsource/lora/400.css';
+@import '@fontsource/lora/500.css';
+@import '@fontsource/lora/600.css';
+@import '@fontsource/lora/700.css';
+@import '@fontsource/lora/400-italic.css';
+@import '@fontsource/lora/500-italic.css';
+@import '@fontsource/lora/600-italic.css';
+@import '@fontsource/lora/700-italic.css';
 @import '@fontsource-variable/literata/standard.css';
 @import '@fontsource-variable/literata/standard-italic.css';
 @import '@fontsource-variable/source-serif-4/standard.css';
@@ -741,6 +753,14 @@ body:not(.reader-status-markers) [data-reader-font="default"] .word-status-0 {
   box-shadow: inset 0 -2px var(--status-0-color);
 }
 
+.settings-reading-preview-text .word-status-0 {
+  background-color: var(--status-0-color);
+}
+
+body:is(.high-contrast-dark-theme, .high-contrast-light-theme):not(.reader-status-markers) [data-reader-font="default"] .word-status-0 {
+  box-shadow: inset 0 -2px currentColor;
+}
+
 @media (forced-colors: active) {
   body:not(.reader-status-markers) [data-reader-font="default"] .word-status-0 {
     text-decoration: underline;
@@ -803,7 +823,7 @@ body:not(.reader-status-markers) [data-reader-font="default"] .word-status-0 {
 }
 
 .text-content {
-  font-size: 1.125rem;
+  font-size: 19px;
   /* Slightly smaller than before, but with better base rem */
   line-height: var(--reading-line-height, 1.75);
 }
@@ -999,6 +1019,11 @@ html {
 }
 
 /* Ensure dropdowns in custom navbar also follow dark theme */
+/* Above the sticky lesson, settings and offline bars, below modal navigation. */
+.app-navigation .dropdown-menu {
+  --bs-dropdown-zindex: 1022;
+}
+
 .navbar-custom-bg .dropdown-menu {
   background-color: var(--ui-background-dark);
   border-color: var(--border-color-dark);

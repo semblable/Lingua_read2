@@ -107,11 +107,18 @@ import and global text maintenance are blocked in account modes. See the
 Enable **Settings → Offline study** while connected on a personal device.
 This browser stores a non-exportable key. Anyone using the same browser
 profile can open the saved study for up to 90 days. A disconnected device
-cannot see remote sign-outs or suspension until it reconnects. Lock offline
-study or sign out on that device before sharing it. Reconnect and unlock in
+cannot see remote sign-outs or suspension until it reconnects. After five idle
+minutes, or when a shared-local tab is hidden, disconnected study pauses.
+You can reopen it offline while the 90-day permission is valid. Manual lock
+and sign-out revoke access through the app but leave encrypted records and
+the usable device key in this browser profile. Use a private browser profile.
+Before sharing the profile, sync pending changes and choose **Reset offline
+data on this device** to remove this account’s records and key. Reconnect and unlock in
 Settings to renew access. For older downloads enter the original passphrase
 once while signed in to keep the encrypted records and pending edits.
-Open texts and
+Reader appearance is saved in this account’s offline storage. Changes made
+while disconnected stay on this device until the next connected session,
+when your account settings take precedence. Open texts and
 start reviews while connected to save them. Download audio lessons again
 from the reader after conversion. Account downloads are limited to 128 MiB
 per lesson. Preserve the old browser until all pending work is accounted for.

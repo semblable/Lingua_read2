@@ -51,16 +51,16 @@ cat > /stubs/docker <<'SH'
 set -euo pipefail
 case "$1" in
   inspect)
-    case "$3" in
+    case "${3:-}" in
       *com.docker.compose.project*) echo fixture ;;
-      *RestartCount*State.Status*|*State.Status*RestartCount*)
+      '')
         starts=$(cat /starts)
         if [ "${CRASH_LOOP_ON_START:-0}" = 1 ] && [ "$starts" = 1 ]; then
-          echo "running|starting|2"
+          echo '[{"State":{"Status":"running","Health":{"Status":"starting"}},"RestartCount":2}]'
         elif [ "${FAIL_FIRST_START:-0}" = 1 ] && [ "$starts" = 1 ]; then
-          echo "running|unhealthy|0"
+          echo '[{"State":{"Status":"running","Health":{"Status":"unhealthy"}},"RestartCount":0}]'
         else
-          echo "running|healthy|0"
+          echo '[{"State":{"Status":"running"},"RestartCount":0}]'
         fi
         ;;
       *'{{.RestartCount}}'*)

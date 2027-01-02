@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useState } from 'react';
 import { Alert, Button, Card, Form } from 'react-bootstrap';
 import { Link } from 'react-router-dom';
-import { accountSession, bindAccount, invalidateAccount } from '../utils/accountSession';
+import { accountSession, bindAccount, invalidateAccount, subscribeVaultLock, vaultLockedEvent } from '../utils/accountSession';
 import { authStatus } from '../utils/api/auth';
 import { cancelSpeech } from '../utils/browserTts';
 import { SessionPortalContext } from '../contexts/SessionPortalContext';
@@ -37,6 +37,18 @@ function OpenOfflineStudy({ legacy, label, open }: { legacy: boolean; label: str
   </Form>;
 }
 
+function LockButton({ label, onFailure }: { label: string; onFailure: () => void }) {
+  const [busy, setBusy] = useState(false);
+  return <Button variant="outline-secondary" disabled={busy} title="Reconnect to unlock after locking"
+    onClick={async () => {
+      setBusy(true);
+      if (!await disableOfflineAccess()) onFailure();
+      setBusy(false);
+    }}>{busy ? 'Locking…' : label}</Button>;
+}
+
+const lockFailure = 'This tab is locked, but the browser could not remove offline access. Keep the device private until you can reconnect and reset offline data.';
+
 export function AccountOfflineSettings() {
   const revision = useOfflineVaultRevision();
   const opened = !!captureAccountOffline();
@@ -48,12 +60,22 @@ export function AccountOfflineSettings() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState('');
+  const [peerRevision, setPeerRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setPeerRevision(value => value + 1);
+    const onStorage = (event: StorageEvent) => { if (event.key === vaultLockedEvent || event.key === null) refresh(); };
+    const stop = subscribeVaultLock(refresh);
+    window.addEventListener('storage', onStorage);
+    return () => { stop(); window.removeEventListener('storage', onStorage); };
+  }, []);
   useEffect(() => {
     let active = true;
-    void accountOfflineEnrollment().then(value => { if (active) setEnrollment(value); }, () => { if (active) setFailed(true); });
+    void accountOfflineEnrollment().then(value => {
+      if (active) { setFailed(false); setEnrollment(value); }
+    }, () => { if (active) setFailed(true); });
     if (opened) void pending().then(count => { if (active) setQueued(count); }, () => undefined);
     return () => { active = false; };
-  }, [opened, revision]);
+  }, [opened, revision, peerRevision]);
 
   const resetLocalVault = async () => {
     setResetting(true);
@@ -71,11 +93,12 @@ export function AccountOfflineSettings() {
   };
 
   return <>
+    {resetError && <Alert variant="warning">{resetError}</Alert>}
     {!offlineVaultSupported() || failed ? <p>This browser cannot open secure offline storage.</p> : opened ? <>
       <p>Offline study is unlocked. Open a text or start a review while connected to save it for offline use. Audio lessons can be downloaded from the reader.</p>
       {queued > 0 && <p>{queued} {queued === 1 ? 'change' : 'changes'} waiting to sync.</p>}
-      <p>Locking offline study requires reconnecting to open it again. Your saved work stays on this device.</p>
-      <Button variant="outline-secondary" onClick={() => void disableOfflineAccess()}>Lock offline study</Button>
+      <p>Locking requires reconnecting to open offline study again. The browser keeps your saved work and device key until you reset offline data.</p>
+      <LockButton label="Lock offline study" onFailure={() => setResetError(lockFailure)} />
       <Link to="/downloads" className="ms-3">Open downloads</Link>
     </> : enrollment !== undefined && <>
       <p>Use a personal device. Anyone with access to this browser profile can open your offline study for up to 90 days, even without an internet connection.</p>
@@ -92,8 +115,8 @@ export function AccountOfflineSettings() {
         setEnrollment('device');
         setConfirmReset(false);
       }} />
-      {enrolled && <div className="mt-3 pt-3 border-top">
-        {resetError && <Alert variant="warning">{resetError}</Alert>}
+    </>}
+    {(opened || (enrollment !== undefined && enrolled)) && <div className="mt-3 pt-3 border-top">
         {confirmReset ? <>
           <p className="small text-muted mb-2">
             Resetting offline study erases only this account’s saved downloads and any unsynced offline edits on this device.
@@ -107,8 +130,7 @@ export function AccountOfflineSettings() {
         </> : <Button size="sm" variant="outline-danger" onClick={() => setConfirmReset(true)}>
           Reset offline data on this device
         </Button>}
-      </div>}
-    </>}
+    </div>}
   </>;
 }
 
@@ -125,6 +147,7 @@ export function AccountOfflineUnlock() {
 
 export function AccountOfflineSession({ children }: { children: React.ReactNode }) {
   useOfflineVaultRevision();
+  const [lockFailed, setLockFailed] = useState(false);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
   const backgroundId = useId();
   useLayoutEffect(() => {
@@ -139,6 +162,7 @@ export function AccountOfflineSession({ children }: { children: React.ReactNode 
   }, [content]);
   if (!captureAccountOffline()) return <main className="container py-4">
     <h1 className="h4">Offline study locked</h1>
+    {lockFailed && <Alert variant="warning">{lockFailure}</Alert>}
     <Button onClick={() => location.reload()}>Continue</Button>
   </main>;
   return <div ref={setContent}>
@@ -148,7 +172,7 @@ export function AccountOfflineSession({ children }: { children: React.ReactNode 
           <Link to="/downloads">Downloads</Link>
           <Link to="/srs">Reviews</Link>
           <Button size="sm" variant="outline-primary" onClick={() => location.reload()}>Reconnect and sync</Button>
-          <Button size="sm" variant="outline-secondary" onClick={() => void disableOfflineAccess()} title="Reconnect to unlock after locking">Lock</Button>
+          <LockButton label="Lock" onFailure={() => setLockFailed(true)} />
         </nav>
         {children}
       </div>

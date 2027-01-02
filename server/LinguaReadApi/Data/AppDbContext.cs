@@ -87,6 +87,8 @@ namespace LinguaReadApi.Data
             base.OnModelCreating(modelBuilder);
             modelBuilder.Entity<AccountDeepLQuota>()
                 .HasOne<AccountAccess>().WithOne().HasForeignKey<AccountDeepLQuota>(q => q.UserId);
+            modelBuilder.Entity<AccountDeepLQuota>().ToTable(t => t.HasCheckConstraint("CK_AccountDeepLQuotas_Bounds",
+                "\"LearnerLimit\" >= 1 AND \"TotalLimit\" >= \"LearnerLimit\" AND \"Used\" >= 0 AND \"Month\" >= 0"));
             AccountModel.Configure(modelBuilder);
 
             modelBuilder.Entity<LessonStudyEvent>().HasIndex(e => new { e.UserId, e.ClientEventId }).IsUnique();

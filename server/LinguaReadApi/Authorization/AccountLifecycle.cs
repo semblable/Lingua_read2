@@ -22,7 +22,7 @@ public sealed class AccountLifecycle(
     AppDbContext db, AccountRuntime runtime, AccountSessions sessions, IPasswordHasher<User> hasher,
     AccountThrottles throttles, TimeProvider clock)
 {
-    private static readonly Guid AccountLock = new("03e5833f-e810-49a6-ad00-b144b9c9b526");
+    internal static readonly Guid AccountLock = new("03e5833f-e810-49a6-ad00-b144b9c9b526");
     private static readonly Lazy<string> DummyPasswordHash = new(() =>
         new PasswordHasher<User>().HashPassword(new User(), Convert.ToHexString(RandomNumberGenerator.GetBytes(32))));
 

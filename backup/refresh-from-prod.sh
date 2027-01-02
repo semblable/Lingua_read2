@@ -27,7 +27,7 @@ log() { echo "[refresh $(date -u +%H:%M:%S)] $*"; }
 die() {
   log "FAILED: $*"
   NOTIFIED=1
-  notify "❌ LinguaRead staging refresh-from-prod FAILED: $*"
+  notify_urgent "❌ LinguaRead staging refresh-from-prod FAILED: $*"
   exit 1
 }
 
@@ -84,7 +84,7 @@ on_exit() {
       rm -f "$WORK/cutover"
     else
       log "rollback could not finish; preserve $WORK/cutover and its recovery files and keep staging offline"
-      notify "🚨 LinguaRead staging refresh ROLLBACK FAILED — staging is OFFLINE; preserve $WORK/cutover and recover manually."
+      notify_urgent "🚨 LinguaRead staging refresh ROLLBACK FAILED — staging is OFFLINE; preserve $WORK/cutover and recover manually."
     fi
   fi
   # prod.backup too, also after a failure: a leftover copy of production's database that ever
@@ -100,7 +100,7 @@ on_exit() {
       "$WORK/installation.json" "$WORK/installation.pending.json" "$WORK/installation.stopped.json"
   fi
   if [ "$code" -ne 0 ] && [ "$NOTIFIED" = 0 ]; then
-    notify "❌ LinguaRead staging refresh-from-prod FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')."
+    notify_urgent "❌ LinguaRead staging refresh-from-prod FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')."
   fi
 }
 umask 077
@@ -319,7 +319,7 @@ wait_healthy() {
   local start_restarts=${1:-0}
   local info state health restarts
   for _ in $(seq 1 120); do
-    info=$(docker inspect --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}' "$API") \
+    info=$(docker inspect "$API" | jq -er '.[0] | [(.State.Status // error), (.State.Health.Status // "none"), .RestartCount] | join("|")') \
       || return 1
     IFS='|' read -r state health restarts <<< "$info"
     case "$restarts" in ''|*[!0-9]*) restarts="$start_restarts" ;; esac

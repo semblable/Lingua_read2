@@ -8,11 +8,6 @@ html.settings-page-open body {
   overflow-anchor: none;
 }
 
-/* Keep open navigation menus above both sticky settings bars. */
-.settings-page-open .app-navigation .dropdown-menu {
-  --bs-dropdown-zindex: 1022;
-}
-
 .settings-page-open .app-offline-indicator {
   position: sticky;
   top: 0;

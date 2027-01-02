@@ -475,12 +475,12 @@
 }
 
 .reader-title-line-classic {
-  font-family: var(--font-family-serif);
+  font-family: inherit;
   font-size: 1.22em;
 }
 
 .reader-title-line-modern {
-  font-family: var(--font-family-serif);
+  font-family: inherit;
   font-size: 1.32em;
   line-height: 1.95;
 }
@@ -584,6 +584,7 @@
 }
 
 .audio-transcript-container .transcript-paragraph {
+  line-height: inherit;
   box-sizing: border-box;
   width: 100%;
   max-width: var(--reader-content-max-width, 680px);
@@ -680,7 +681,7 @@
   text-align: center;
   max-width: calc(var(--reader-content-max-width, 680px) * 0.78);
   margin: 0 auto;
-  font-family: var(--font-family-serif);
+  font-family: inherit;
   padding-bottom: 0.5rem;
 }
 

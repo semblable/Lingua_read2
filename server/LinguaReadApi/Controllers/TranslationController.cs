@@ -75,7 +75,10 @@ namespace LinguaReadApi.Controllers
 
             try
             {
-                var translationService = await _translationServiceFactory.GetServiceForUserAsync(GetUserId());
+                var userId = GetUserId();
+                if (VerifiedAccountSession.Get(HttpContext) != null && _throttles?.AdmitLookup(HttpContext, userId) == false)
+                    return StatusCode(429, new { message = "Too many word lookups. Please try again shortly." });
+                var translationService = await _translationServiceFactory.GetServiceForUserAsync(userId);
                 var sentenceContext = string.IsNullOrWhiteSpace(request.SentenceContext)
                     ? null
                     : request.SentenceContext.Trim();
@@ -97,6 +100,10 @@ namespace LinguaReadApi.Controllers
                     SourceLanguageCode = request.SourceLanguageCode,
                     TargetLanguageCode = request.TargetLanguageCode
                 });
+            }
+            catch (SharedDeepLUnavailableException ex)
+            {
+                return StatusCode(503, new { message = ex.Message });
             }
             catch (WiktionaryRateLimitException)
             {

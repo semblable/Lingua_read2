@@ -120,6 +120,9 @@ namespace LinguaReadApi.Data.Migrations
                     b.Property<DateTimeOffset>("LastActivityAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("PersistentOnline")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset?>("RevokedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -163,7 +166,10 @@ namespace LinguaReadApi.Data.Migrations
 
                     b.HasKey("UserId");
 
-                    b.ToTable("AccountDeepLQuotas");
+                    b.ToTable("AccountDeepLQuotas", t =>
+                        {
+                            t.HasCheckConstraint("CK_AccountDeepLQuotas_Bounds", "\"LearnerLimit\" >= 1 AND \"TotalLimit\" >= \"LearnerLimit\" AND \"Used\" >= 0 AND \"Month\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("LinguaReadApi.Models.AccountEmailClaim", b =>

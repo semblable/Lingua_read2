@@ -265,6 +265,7 @@ public sealed class InstallationStartupTests
             {
                 base.OnModelCreating(builder);
                 builder.Entity<LinguaReadApi.Models.UserSettings>().Ignore(x => x.DeepLApiKey);
+                builder.Entity<LinguaReadApi.Models.AccountBrowserSession>().Ignore(x => x.PersistentOnline);
             }
         }
 

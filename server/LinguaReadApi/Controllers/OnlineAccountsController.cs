@@ -71,11 +71,12 @@ public sealed class OperatorAccountsController(AccountRuntime runtime, OnlineAcc
     }
 
     [HttpPut("shared-deepl")]
-    public async Task<IActionResult> SharedDeepL(SharedDeepLPolicy policy, [FromServices] SharedDeepLQuota quota)
+    public async Task<IActionResult> SharedDeepL(SharedDeepLPolicy policy, [FromServices] SharedDeepLQuota quota,
+        [FromServices] AccountLifecycle lifecycle)
     {
         if (runtime.Mode != AccountMode.Online) return NotFound();
         if (VerifiedAccountSession.Get(HttpContext) is not { IsOperator: true } session) return Forbid();
-        if (!await quota.ConfigureAsync(session.Access.UserId, policy))
+        if (!await quota.ConfigureAsync(HttpContext, lifecycle, policy))
             return BadRequest(new { message = "Check your limits and save your DeepL key before enabling sharing." });
         return Ok(await quota.StatusAsync(session.Access));
     }

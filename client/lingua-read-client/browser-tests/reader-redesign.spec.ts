@@ -288,6 +288,9 @@ test('Aa changes the lesson font in place and resets to Literata', async ({ page
   const font = appearance.getByRole('combobox', { name: 'Font family' });
   const word = page.locator('.text-content .clickable-word').first();
   await expect(font).toHaveValue('default');
+  for (const sample of ['Ελληνικά', 'Книга']) {
+    expect(await page.evaluate(async text => (await document.fonts.load('19px "Literata Variable"', text)).length, sample)).toBeGreaterThan(0);
+  }
   await font.selectOption('eb-garamond');
   await expect(word).toHaveCSS('font-family', /^"EB Garamond Variable"/);
   await expect(appearance).toBeVisible();
@@ -330,10 +333,10 @@ test('Appearance stays in bounds, retains keyboard focus, and applies reader pre
   await expect(page.locator('.text-content')).toHaveCSS('font-family', /^"Literata Variable"/);
   await expect(page.locator('.text-content')).toHaveCSS('line-height', '33.25px');
   await appearance.getByRole('button', { name: 'Increase text size', exact: true }).click();
-  await expect(page.locator('.text-content')).toHaveCSS('font-size', '21px');
+  await expect(page.locator('.text-content')).toHaveCSS('font-size', '20px');
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
-  await expect(page.locator('.text-content')).toHaveCSS('line-height', '42px');
-  await expect.poll(() => appearanceWrites.some(patch => patch.textSize === 21)).toBe(true);
+  await expect(page.locator('.text-content')).toHaveCSS('line-height', '40px');
+  await expect.poll(() => appearanceWrites.some(patch => patch.textSize === 20)).toBe(true);
   const scan = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
   expect(scan.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
   await page.keyboard.press('Escape');
@@ -416,7 +419,10 @@ test('audio layout preferences live in Appearance and retain the transcript', as
   await appearance.getByRole('switch', { name: 'Flowing text', exact: true }).check();
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
   await expect(page.locator('.audio-transcript-container')).toHaveClass(/audio-transcript-layout-flow/);
-  await expect(page.locator('.audio-transcript-container')).toHaveCSS('line-height', '38px');
+  const cue = page.locator('.audio-transcript-container .transcript-paragraph').first();
+  await expect(cue).toHaveCSS('line-height', '38px');
+  await appearance.getByRole('combobox', { name: 'Font family' }).selectOption('source-serif-4');
+  await expect(cue).toHaveCSS('font-family', /^"Source Serif 4 Variable"/);
   await page.keyboard.press('Escape');
   const closeTools = page.locator('.lesson-topbar').getByRole('button', { name: 'Close lesson controls', exact: true });
   if (await closeTools.isVisible()) await closeTools.click();
@@ -447,6 +453,8 @@ test('sentence mode uses the shared appearance preferences and selection marker'
   await expect(appearance.getByRole('switch', { name: 'Indent paragraphs' })).toHaveCount(0);
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
   await expect(sentence).toHaveCSS('line-height', '38px');
+  await appearance.getByRole('combobox', { name: 'Font family' }).selectOption('eb-garamond');
+  await expect(sentence).toHaveCSS('font-family', /^"EB Garamond Variable"/);
   await page.keyboard.press('Escape');
   await page.evaluate(() => { document.body.className = 'classic-dark-theme'; });
   await page.screenshot({ path: info.outputPath('classic-dark-sentence.png'), fullPage: true, animations: 'disabled' });

@@ -6,7 +6,7 @@ import { OFFLINE_ACCOUNT_KEY } from './storage';
 import { readUnsyncedAudioPositions, retireAcknowledgedAudioPositions } from './legacyAudioPositions';
 import { noteVerifiedOfflineAccount, offlineLeaseKey, resumeDeviceStudy } from './offline/accountOffline';
 
-const PUBLIC_DICTIONARY_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1']);
+const PUBLIC_ASSET_CACHES = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1', 'lr-reader-fonts']);
 const RETAINED_MULTI_USER_KEYS = new Set([modeKey, sessionEvent, credentialsChangedEvent, lockedContext, offlineLeaseKey]);
 
 const accountSafeWorker = (worker: ServiceWorker | null | undefined) =>
@@ -29,6 +29,11 @@ function clearRetiredLegacyStorage() {
 // ambiguous work untouched and keep this browser out of shared use until the
 // owner has recovered it. In particular do not call clearOfflineState here.
 export async function prepareAccountBrowser(account: AccountStatus) {
+  const generation = () => JSON.stringify([localStorage.getItem(sessionEvent), localStorage.getItem(credentialsChangedEvent)]);
+  const initial = generation();
+  const checkSession = () => {
+    if (initial !== generation()) throw new Error('Your session changed. Reload to continue.');
+  };
   let modeWritten = false;
   let wasAccountBrowser = false;
   try { localStorage.removeItem(OFFLINE_ACCOUNT_KEY); } catch { /* ignore */ }
@@ -63,11 +68,12 @@ export async function prepareAccountBrowser(account: AccountStatus) {
   if (hasPendingWork) await preserveLegacyBrowserWork(work);
   await clearAllDownloadedLessons();
   if ('caches' in window) {
-    const isRetiredCache = (name: string) => name.startsWith('lr-') && !PUBLIC_DICTIONARY_CACHES.has(name);
+    const isRetiredCache = (name: string) => name.startsWith('lr-') && !PUBLIC_ASSET_CACHES.has(name);
     const names = await caches.keys();
     await Promise.all(names.filter(isRetiredCache).map(name => caches.delete(name)));
     if ((await caches.keys()).some(isRetiredCache)) throw new Error('Unable to retire old reader caches.');
   }
+  checkSession();
   const pendingLogout = localStorage.getItem(lockedContext);
   if (pendingLogout) {
     if (account.isAuthenticated && account.sessionContext === pendingLogout) {
@@ -82,6 +88,7 @@ export async function prepareAccountBrowser(account: AccountStatus) {
   if (hasPendingWork || positions.length) {
     throw new Error('This browser contains unsynced work from legacy study. Keep its storage intact for owner recovery. Use another browser profile for now.');
   }
+  checkSession();
   retireAcknowledgedAudioPositions();
   clearRetiredLegacyStorage();
   if (!modeWritten) localStorage.setItem(modeKey, account.accountMode);

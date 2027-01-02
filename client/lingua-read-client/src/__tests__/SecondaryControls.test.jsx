@@ -28,7 +28,7 @@ describe('reader utility controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const appearance = await screen.findByRole('dialog', { name: 'Reader appearance' });
     fireEvent.click(within(appearance).getByRole('button', { name: 'Increase text size' }));
-    expect(props.setTextSize).toHaveBeenCalledWith(21);
+    expect(props.setTextSize).toHaveBeenCalledWith(20);
     const font = within(appearance).getByRole('combobox', { name: 'Font family' });
     expect(font).toHaveDisplayValue('Literata (default)');
     fireEvent.change(font, { target: { value: 'eb-garamond' } });
@@ -56,7 +56,7 @@ describe('reader utility controls', () => {
   test('font value follows changes while advanced density and panel width remain distinct', async () => {
     const props = propsFor({ isAudioTranscript: true, readingPaneWidthLimit: 78 });
     function Harness() {
-      const [settings, setSettings] = useState({ ...props.globalSettings, textSize: 34 });
+      const [settings, setSettings] = useState({ ...props.globalSettings, textSize: 35 });
       return <SecondaryControls {...props} globalSettings={settings}
         setTextSize={textSize => setSettings(current => ({ ...current, textSize }))} />;
     }

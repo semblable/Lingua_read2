@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
-import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
+import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, denyAccountSession, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
 import { authStatus, AuthStatusUnavailable, serverNow } from '../utils/api/auth';
 import { cancelSpeech } from '../utils/browserTts';
@@ -279,7 +279,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       hide();
       const current = request;
       if (document.hidden) {
-        if (deadlineExpired()) invalidateAccount();
+        if (deadlineExpired()) denyAccountSession();
         return;
       }
       try {
@@ -301,7 +301,8 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
           unavailable();
           return;
         }
-        invalidateAccount();
+        if (deadlineExpired()) denyAccountSession();
+        else invalidateAccount();
       }
     };
     function schedule(session: NonNullable<ReturnType<typeof accountSession>>, justVerified = false) {

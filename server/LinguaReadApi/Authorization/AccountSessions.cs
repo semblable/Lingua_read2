@@ -27,10 +27,8 @@ public sealed record AccountStatus(
 internal sealed record VerifiedAccountSession(AccountInstallation Installation, AccountAccess Access,
     User User, AccountBrowserSession Session)
 {
-    // Only new 90-day sessions persist. Keep the 24-hour idle cutoff on
-    // existing 7-day sessions so an idle-expired cookie cannot become valid again.
-    public bool PersistentOnline => Access.Mode == AccountMode.Online &&
-        Session.ExpiresAt - Session.CreatedAt == AccountSessions.OnlineLifetime;
+    // The policy is fixed at sign-in, independent of future lifetime changes.
+    public bool PersistentOnline => Access.Mode == AccountMode.Online && Session.PersistentOnline;
 
     public TimeSpan? IdleLimit => Access.Mode == AccountMode.Online
         ? (PersistentOnline ? null : TimeSpan.FromHours(24))
@@ -132,6 +130,7 @@ public sealed partial class AccountSessions(AppDbContext db, AccountRuntime runt
             Stamp = user.SecurityStamp,
             CreatedAt = now,
             LastActivityAt = now,
+            PersistentOnline = runtime.Mode == AccountMode.Online,
             ExpiresAt = now + (runtime.Mode == AccountMode.Online ? OnlineLifetime : TimeSpan.FromHours(12))
         };
         db.AccountBrowserSessions.Add(session);
@@ -152,7 +151,11 @@ public sealed partial class AccountSessions(AppDbContext db, AccountRuntime runt
             session.CreatedAt.UtcDateTime, session.ExpiresAt.UtcDateTime,
             new SigningCredentials(runtime.SigningKey!, SecurityAlgorithms.HmacSha256));
         var options = CookiePolicy();
-        if (verified.PersistentOnline) options.Expires = session.ExpiresAt;
+        if (verified.PersistentOnline)
+        {
+            options.Expires = session.ExpiresAt;
+            options.MaxAge = session.ExpiresAt - clock.GetUtcNow();
+        }
         context.Response.Cookies.Append(Cookie, Jwt.WriteToken(token), options);
     }
 

@@ -30,6 +30,15 @@ public partial class AccountModeEndpointTests
             });
 
         Assert.Equal(HttpStatusCode.OK, (await Device("/api/mpv/languages")).StatusCode);
+        foreach (var provider in new[] { "wiktionary", "deepl", "azure", "google" })
+        {
+            var change = await Send(client, HttpMethod.Put, "/api/usersettings",
+                new { wordTranslationProvider = provider, autoTranslateOnOpen = true }, browser);
+            change.EnsureSuccessStatusCode();
+            var languages = await Device("/api/mpv/languages");
+            Assert.False((await languages.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("autoTranslateOnOpen").GetBoolean());
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(client, HttpMethod.Get, SharedPath, session: browser)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Device("/api/mpv/languages", session: browser)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Device("/api/usersettings")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Device("/api/auth/mpv-token", HttpMethod.Post)).StatusCode);

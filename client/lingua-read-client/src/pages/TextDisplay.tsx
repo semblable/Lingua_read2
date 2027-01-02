@@ -33,6 +33,7 @@ import { useWordTranslation } from '../hooks/useWordTranslation';
 import { useReaderAudioSync } from '../hooks/useReaderAudioSync';
 import { useReaderState, type FetchReaderVocabulary, type ReaderText } from '../hooks/useReaderState';
 import { useSettingsSaver } from '../hooks/useSettingsSaver';
+import { useReaderReflow } from '../hooks/useReaderReflow';
 import { extractTranslatedTextFromPairedTags } from '../utils/translationTags';
 import { cancelSpeech, isSpeechSynthesisSupported, speakText } from '../utils/browserTts';
 import { parseSrtContent, findSrtLineIndex } from '../utils/srtParser';
@@ -83,7 +84,7 @@ import { isChineseSegmentationReady } from '../utils/chineseRuntime';
 import { isThaiSegmentationReady } from '../utils/thaiRuntime';
 import { getScrollBehavior } from '../utils/motion';
 import {
-  DEFAULT_READER_APPEARANCE, MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, readerContentMaxWidth, readerFontFamily,
+  DEFAULT_READER_APPEARANCE, MAX_READER_TEXT_SIZE, MIN_READER_TEXT_SIZE, readerContentMaxWidth, readerFontFamily, readerFontOption,
 } from '../utils/readerAppearance';
 import { sentenceAtReaderOccurrence } from '../utils/readerOccurrenceContext';
 import { hasSentenceRange, includeSentenceReadRanges, mergeSentenceCoverage, type SentenceReadSegment,
@@ -639,12 +640,13 @@ const TextDisplay = () => {
 
   // Reader toolbar settings apply at once and are saved to the server in the background.
   const saveSettings = useSettingsSaver(updateSetting);
+  const saveAppearance = useReaderReflow(textContentRef, globalSettings, saveSettings);
 
   const handleLineSpacingChange = (newSpacing: number | string) => {
     const numericSpacing = parseFloat(String(newSpacing));
     if (!isNaN(numericSpacing)) {
       document.body.style.setProperty('--reading-line-height', numericSpacing.toString()); // Apply immediately
-      saveSettings({ lineSpacing: numericSpacing });
+      saveAppearance({ lineSpacing: numericSpacing });
     }
   };
 
@@ -652,17 +654,17 @@ const TextDisplay = () => {
     const numeric = parseFloat(String(newSpacing));
     if (!isNaN(numeric)) {
       document.body.style.setProperty('--reader-paragraph-spacing', numeric + 'em');
-      saveSettings({ paragraphSpacing: numeric });
+      saveAppearance({ paragraphSpacing: numeric });
     }
   };
 
   const setReadingDensity = useCallback((nextValue: string) => {
-    saveSettings({ readingDensity: nextValue });
-  }, [saveSettings]);
+    saveAppearance({ readingDensity: nextValue });
+  }, [saveAppearance]);
 
   const setReaderContentWidth = useCallback((nextValue: number) => {
-    saveSettings({ readerContentWidth: nextValue });
-  }, [saveSettings]);
+    saveAppearance({ readerContentWidth: nextValue });
+  }, [saveAppearance]);
 
   const setShowWordInfoPanel = useCallback((nextValue: boolean) => {
     saveSettings({ showWordInfoPanel: nextValue });
@@ -674,12 +676,12 @@ const TextDisplay = () => {
   }, [saveSettings, globalSettings.showDesktopLessonControls]);
 
   const setReaderParagraphIndent = useCallback((nextValue: boolean) => {
-    saveSettings({ readerParagraphIndent: nextValue });
-  }, [saveSettings]);
+    saveAppearance({ readerParagraphIndent: nextValue });
+  }, [saveAppearance]);
 
   const setReaderTextAlignment = useCallback((nextValue: string) => {
-    saveSettings({ readerTextAlignment: nextValue });
-  }, [saveSettings]);
+    saveAppearance({ readerTextAlignment: nextValue });
+  }, [saveAppearance]);
 
   const setSentenceModeEnabled = useCallback((nextValue: boolean) => {
     saveSettings({ sentenceMode: nextValue });
@@ -709,20 +711,20 @@ const TextDisplay = () => {
   }, [sentenceTtsRate, saveSettings]);
 
   const setTextFont = useCallback((textFont: string) => {
-    saveSettings({ textFont });
-  }, [saveSettings]);
+    saveAppearance({ textFont });
+  }, [saveAppearance]);
 
   const setTextSize = useCallback((nextValue: number) => {
-    saveSettings({ textSize: Math.max(MIN_READER_TEXT_SIZE, Math.min(MAX_READER_TEXT_SIZE, nextValue)) });
-  }, [saveSettings]);
+    saveAppearance({ textSize: Math.max(MIN_READER_TEXT_SIZE, Math.min(MAX_READER_TEXT_SIZE, nextValue)) });
+  }, [saveAppearance]);
 
   const setLeftPanelWidth = useCallback((nextValue: number) => {
-    saveSettings({ leftPanelWidth: nextValue });
-  }, [saveSettings]);
+    saveAppearance({ leftPanelWidth: nextValue });
+  }, [saveAppearance]);
 
   const resetReadingAppearance = useCallback(() => {
-    saveSettings(DEFAULT_READER_APPEARANCE);
-  }, [saveSettings]);
+    saveAppearance(DEFAULT_READER_APPEARANCE);
+  }, [saveAppearance]);
 
   const lookupTerm = useCallback((term: string) => lowercaseLookupTerm(
     term, languageConfig?.code || languageConfig?.languageCode || text?.languageCode
@@ -3074,7 +3076,7 @@ const TextDisplay = () => {
             >
               <div
                 className={`reader-main-surface-inner reader-main-surface-inner-${readingUiMode}`}
-                data-reader-font={globalSettings.textFont}
+                data-reader-font={readerFontOption(globalSettings.textFont).value}
                 style={{
                   '--reader-content-max-width': readerContentMaxWidth(globalSettings.readerContentWidth),
                   '--reading-line-height': globalSettings.lineSpacing,

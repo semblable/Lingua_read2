@@ -80,7 +80,7 @@ const SettingsSection = ({ id, children }: { id: SectionId; children: ReactNode 
 };
 
 // The settings response carries only booleans for write-only secrets (never the values).
-const applyProviderKeyFlags = (saved: UserSettingsResponse): Partial<Settings> => ({
+const applyProviderKeyFlags = (saved: UserSettingsResponse) => ({
   hasWiktionaryAccessToken: saved.hasWiktionaryAccessToken ?? false,
   hasDeepLApiKey: saved.hasDeepLApiKey ?? false,
   hasAzureTranslatorKey: saved.hasAzureTranslatorKey ?? false,
@@ -145,7 +145,7 @@ const saveSettingsPatch = async (patch: PageSettings): Promise<UserSettingsRespo
   return updateUserSettings(serverPatch as UpdateUserSettingsInput, { keepalive: true });
 };
 
-const UserSettings = ({ offlineIndicatorRef, sectionHash }: { offlineIndicatorRef?: RefObject<HTMLDivElement | null>; sectionHash?: string }) => {
+const UserSettings = ({ offlineIndicatorRef, sectionHash, navigationKey }: { offlineIndicatorRef?: RefObject<HTMLDivElement | null>; sectionHash?: string; navigationKey?: string }) => {
   const browserTimezoneOffsetMinutes = -new Date().getTimezoneOffset();
   const { updateSetting } = useContext(SettingsContext);
 
@@ -805,19 +805,25 @@ const UserSettings = ({ offlineIndicatorRef, sectionHash }: { offlineIndicatorRe
     }
   }, [applyServerValues, updateSetting]);
 
-  // Write-only provider keys (Azure/Google/Wiktionary/Discord). Saved/cleared on their
+  const syncKeyFlags = useCallback((saved: UserSettingsResponse) => {
+    const flags = applyProviderKeyFlags(saved);
+    applyServerValues(flags);
+    for (const key of Object.keys(flags) as (keyof typeof flags)[]) updateSetting(key, flags[key]);
+  }, [applyServerValues, updateSetting]);
+
+  // Write-only provider keys (DeepL/Azure/Google/Wiktionary/Discord). Saved/cleared on their
   // own, never with the other settings; the server returns only the has* booleans. Re-throws so
   // SecretKeyField shows the error and keeps the typed value for a retry.
   const handleSaveProviderKey = useCallback(async (field: string, value: string) => {
     if (!value.trim()) return;
     const saved = await updateUserSettings({ [field]: value.trim() } as UpdateUserSettingsInput);
-    applyServerValues(applyProviderKeyFlags(saved));
-  }, [applyServerValues]);
+    syncKeyFlags(saved);
+  }, [syncKeyFlags]);
 
   const handleClearProviderKey = useCallback(async (field: string) => {
     const saved = await updateUserSettings({ [field]: '' } as UpdateUserSettingsInput);
-    applyServerValues(applyProviderKeyFlags(saved));
-  }, [applyServerValues]);
+    syncKeyFlags(saved);
+  }, [syncKeyFlags]);
 
   const handleSyncAllHardcover = useCallback(async () => {
     setSyncingHardcover(true);
@@ -895,12 +901,12 @@ const UserSettings = ({ offlineIndicatorRef, sectionHash }: { offlineIndicatorRe
   }, []);
 
   useEffect(() => {
-    if (loading || loadFailed || !sectionHash) return;
+    if (loading || !sectionHash) return;
     const target = visibleSectionIds.find(id => sectionHash === '#settings-' + id);
     if (!target) return;
     const frame = window.requestAnimationFrame(() => scrollToSection(target));
     return () => window.cancelAnimationFrame(frame);
-  }, [loading, loadFailed, sectionHash, visibleSectionIds, scrollToSection]);
+  }, [loading, loadFailed, sectionHash, navigationKey, visibleSectionIds, scrollToSection]);
 
   if (loading) {
     return (
@@ -912,8 +918,15 @@ const UserSettings = ({ offlineIndicatorRef, sectionHash }: { offlineIndicatorRe
     );
   }
 
-  // Settings never loaded: render the error on its own. Showing the form here would let a save
-  // PUT the component's default values over the real ones on the server.
+  const accountSections = <>
+    <SettingsSection id="account">
+      {isMultiUser() ? <AccountPreferences /> : <PasswordSettings />}
+    </SettingsSection>
+    {showOffline && <SettingsSection id="offline"><AccountOfflineSettings /></SettingsSection>}
+    {showLearners && <SettingsSection id="learners"><OperatorPanel /></SettingsSection>}
+  </>;
+
+  // Account controls are independent. Never expose the preference form for saving unloaded defaults.
   if (loadFailed) {
     return (
       <Container as="main" className="settings-page py-4">
@@ -924,6 +937,7 @@ const UserSettings = ({ offlineIndicatorRef, sectionHash }: { offlineIndicatorRe
             Try again
           </Button>
         </Alert>
+        {isMultiUser() && accountSections}
       </Container>
     );
   }
@@ -1055,12 +1069,7 @@ const UserSettings = ({ offlineIndicatorRef, sectionHash }: { offlineIndicatorRe
             <MpvSettings />
           </SettingsSection>
 
-          <SettingsSection id="account">
-            {isMultiUser() ? <AccountPreferences /> : <PasswordSettings />}
-          </SettingsSection>
-
-          {showOffline && <SettingsSection id="offline"><AccountOfflineSettings /></SettingsSection>}
-          {showLearners && <SettingsSection id="learners"><OperatorPanel /></SettingsSection>}
+          {accountSections}
 
           <SettingsSection id="data">
             {isMultiUser() && can('personal-backup') && <PersonalBackupSettings />}

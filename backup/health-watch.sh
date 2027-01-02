@@ -45,6 +45,10 @@ RESTARTS_FILE=$STATE_DIR/restarts   # "<container id> <restart count>" from the 
 LAST_RUN_FILE=$STATE_DIR/last-run   # epoch of the previous check: start of the OOM event window
 mkdir -p "$STATE_DIR"
 env_label="${BACKUP_ENV:-unknown}"
+for queued in "$(alert_dir)"/.notification-draft.*.pending; do
+  if [ -f "$queued" ]; then send_pending "$queued" || true; fi
+done
+# Accept a pending incident left by the previous image too.
 if [ -f /backups/.backup-alert-pending ]; then
   if deliver_webhook "❌ LinguaRead backup ($env_label) FAILED earlier. Initial notification failed. Check the backup log."; then
     rm -f /backups/.backup-alert-pending
@@ -109,10 +113,16 @@ else
   ids=""
 fi
 if [ -n "$ids" ]; then
-  # One inspect for all ids; one that vanished in between (a deploy recreating it) is just skipped.
-  # Docker omits Health on services without a healthcheck. Direct field access drops those rows.
+  # Docker omits Health for some containers. A failed or partial inspection
+  # must not resolve previous incidents or discard restart counts.
   # shellcheck disable=SC2086 # one argument per id
-  inspect=$(docker inspect --format '{{.Id}}|{{.Name}}|{{.State.Status}}|{{with index .State "Health"}}{{.Status}}{{else}}none{{end}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.State.ExitCode}}' $ids 2>/dev/null) || true
+  if ! inspect=$(docker inspect $ids | jq -er '
+    .[] | [(.Id // error), (.Name // error), (.State.Status // error),
+      (.State.Health.Status // "none"), .State.OOMKilled, .RestartCount, .State.ExitCode] | join("|")'); then
+    inspect=""
+    docker_ok=0
+    add_condition docker "Docker container inspection failed"
+  fi
   while IFS='|' read -r id name status health oom count exit_code; do
     [ -n "$id" ] || continue
     name=${name#/}
@@ -215,15 +225,22 @@ for k in "${old_keys[@]}"; do
   [ -n "${msg[$k]+x}" ] || resolved+="${resolved:+; }${alerted[$k]}"
 done
 
-# Retain the previous observation on delivery failure, so the next check retries.
+# If an alert fails, keep the old observation. Once it succeeds, checkpoint
+# those events even if the separate recovery notification needs another try.
 if [ -n "$new_alerts" ]; then
   deliver_webhook "🚨 LinguaRead ($env_label) health alert: $new_alerts${still_open:+ (still open: $still_open)}"
 fi
+delivery_rc=0
 if [ -n "$resolved" ]; then
   if [ -z "$next_alerted" ]; then
-    deliver_webhook "✅ LinguaRead ($env_label) recovered, all checks passing. Cleared: $resolved"
+    deliver_webhook "✅ LinguaRead ($env_label) recovered, all checks passing. Cleared: $resolved" || delivery_rc=1
   else
-    deliver_webhook "✅ LinguaRead ($env_label) cleared: $resolved (still open: ${still_open:-see previous alert})"
+    deliver_webhook "✅ LinguaRead ($env_label) cleared: $resolved (still open: ${still_open:-see previous alert})" || delivery_rc=1
+  fi
+  if [ "$delivery_rc" != 0 ]; then
+    for k in "${!alerted[@]}"; do
+      [ -n "${msg[$k]+x}" ] || next_alerted+="$k"$'\t'"${alerted[$k]}"$'\n'
+    done
   fi
 fi
 
@@ -233,3 +250,4 @@ if [ "$docker_ok" = 1 ]; then
   printf '%s' "$restarts_now" > "$RESTARTS_FILE"
   echo "$now_ts" > "$LAST_RUN_FILE"
 fi
+exit "$delivery_rc"

@@ -1953,7 +1953,7 @@ local function fetch_lookup(mode, include_sentence)
     languageId = state.language_id,
     term = target_term,
     sentenceContext = sentence_ctx ~= "" and sentence_ctx or nil,
-    mode = effective_mode,
+    mode = sentence_only and "sentence_only" or effective_mode,
     includeSentenceTranslation = include_sentence and true or false,
   }, { timeout = 30, playback_only = true }, function(ok, data, _, err)
     if state.session_gen ~= gen or state.popup ~= target_popup then

@@ -226,7 +226,7 @@ const ReadingSettings = ({
           <small>Translation by <a href="https://www.deepl.com/" target="_blank" rel="noopener noreferrer">DeepL</a>.
             Avoid submitting personal information.</small>
           {accountSession()?.accountMode === 'online' && !isOfflineAccountSession() &&
-            <SharedDeepLSettings personal={settings.hasDeepLApiKey} />}
+            <SharedDeepLSettings key={String(settings.hasDeepLApiKey)} personal={settings.hasDeepLApiKey} />}
         </>
         )}
 

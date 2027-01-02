@@ -12,6 +12,7 @@ describe('static demo boundary', () => {
   it('defaults accessibility preferences compatibly and retains explicit changes in this tab', async () => {
     const backend = createDemoBackend('/Lingua_read2/');
     const initial = await (await backend.respond(request('/usersettings'))).json();
+    expect(initial).toMatchObject({ textFont: 'default', textSize: 19, lineSpacing: 1.75, readerContentWidth: 680, readerParagraphIndent: false });
     expect(initial.readerCharacterShortcutsEnabled).toBe(true);
     expect(initial.readerStatusMarkersEnabled).toBe(false);
     expect(initial.srsAutoCreateCards).toBe('always');

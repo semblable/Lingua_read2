@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountSession, lockedContext, modeKey } from '../utils/accountSession';
+import { accountSession, lockedContext, modeKey, sessionEvent, offlineLeaseKey } from '../utils/accountSession';
 import { prepareAccountBrowser } from '../utils/accountBootstrap';
 import { clearAll, drain, enqueue, readLegacyQueue } from '../utils/offline/syncQueue';
 import { OFFLINE_ACCOUNT_KEY, LAST_AUTH_USER_KEY } from '../utils/storage';
@@ -85,12 +85,23 @@ describe('legacy browser preparation', () => {
     expect(await readLegacyQueue()).toEqual([original]);
   });
 
-  it('allows empty bookmark arrays and preserves public dictionary caches while retiring other lr-* caches', async () => {
+  it('leaves a newer sign-in intact if the browser switches during preparation', async () => {
+    vi.stubGlobal('caches', { keys: async () => {
+      localStorage.setItem(sessionEvent, 'new-session');
+      localStorage.setItem(offlineLeaseKey, 'replacement');
+      return [];
+    } });
+    await expect(prepareAccountBrowser(profile)).rejects.toThrow('session changed');
+    expect(localStorage.getItem(offlineLeaseKey)).toBe('replacement');
+    expect(accountSession()).toBeUndefined();
+  });
+
+  it('allows empty bookmark arrays and preserves public asset caches while retiring other lr-* caches', async () => {
     localStorage.setItem('linguaReadBookmarks', '{"1":[]}');
     const savedPosition = '{"position":4,"timestamp":1000}';
     localStorage.setItem('audioPos:book:9', savedPosition);
     acknowledgeAudioPosition('audioPos:book:9', savedPosition);
-    const storedCaches = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1', 'lr-old-reader-v1']);
+    const storedCaches = new Set(['lr-chinese-dictionary-v1', 'lr-thai-dict-v1', 'lr-reader-fonts', 'lr-old-reader-v1']);
     const deleteCache = vi.fn(async (name: string) => storedCaches.delete(name));
     vi.stubGlobal('caches', {
       keys: vi.fn(async () => Array.from(storedCaches)),
@@ -102,6 +113,7 @@ describe('legacy browser preparation', () => {
     expect(deleteCache).toHaveBeenCalledWith('lr-old-reader-v1');
     expect(storedCaches.has('lr-chinese-dictionary-v1')).toBe(true);
     expect(storedCaches.has('lr-thai-dict-v1')).toBe(true);
+    expect(storedCaches.has('lr-reader-fonts')).toBe(true);
     expect(localStorage.getItem('audioPos:book:9')).toBeNull();
     expect(localStorage.getItem('audioPos:ack:book:9')).toBeNull();
     expect(accountSession()).toEqual(profile);

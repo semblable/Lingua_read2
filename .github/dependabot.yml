@@ -45,6 +45,11 @@ updates:
     ignore:
       # Staying on .NET 10 LTS (EOL Nov 2028, same as .NET 11 STS).
       # EF Core 11 targets net11.0 only, so Tools 11.x mismatches EF Core Design/Runtime 10.x.
+      # Review framework-adjacent majors with the target framework upgrade.
+      - dependency-name: "Microsoft.Bcl.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "Microsoft.EntityFrameworkCore.*"
         update-types: ["version-update:semver-major"]
       # Swashbuckle 11 upgrades to OpenAPI.NET v3.11 and must stay in lockstep with the CLI tool;

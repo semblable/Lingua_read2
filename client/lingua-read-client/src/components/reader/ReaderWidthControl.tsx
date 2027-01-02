@@ -17,7 +17,7 @@ export default function ReaderWidthControl({ width, onChange }: {
 
   return <>
     <div className="d-flex justify-content-between align-items-baseline gap-2">
-      <Form.Label htmlFor={id} className="reader-width-label mb-1">Text column width</Form.Label>
+      <Form.Label htmlFor={id} className="mb-1">Text column width</Form.Label>
       <span className="small" aria-hidden="true">{displayedWidth}</span>
     </div>
     <Form.Range id={id} min={MIN_READER_CONTENT_WIDTH} max={fullWidthPosition} step={1}

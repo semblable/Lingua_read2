@@ -51,6 +51,9 @@ if [ "$1" = -q ]; then
     *) echo unexpected >> /tmp/webhook.log; exit 1 ;;
   esac
   echo "${STUB_HTTP_STATUS:-204}"
+  if [ "${STUB_FAIL_RECOVERY:-}" = 1 ]; then
+    case "$*" in *recovered*|*cleared:*) exit 28 ;; esac
+  fi
   [ -z "${STUB_CURL_ERROR:-}" ] || exit 28
   case "${STUB_HTTP_STATUS:-204}" in 2??) ;; *) exit 0 ;; esac
 fi
@@ -207,7 +210,7 @@ check "webhook alerts when backup.sh fails"            grep -qF 'FAILED (exit' /
 
 check "failed dump pings start and fail only" \
   test "$(cat /tmp/heartbeat.log)" = "$(printf 'url = "https://hc.test/id/start"\nurl = "https://hc.test/id/fail"')"
-check "delivered failure has no pending retry" absent /backups/.backup-alert-pending
+check "delivered failure has no pending retry" none_found "$B" -name '.notification-draft.*.pending'
 
 # Notification errors must not mask a failed dump or leak the ping URL.
 rc=0
@@ -215,7 +218,7 @@ STUB_CURL_ERROR=1 BACKUP_ENV=test BACKUP_WEBHOOK_URL=https://webhook.test/report
   HEALTHCHECK_URL=https://hc.test/private POSTGRES_USER=u POSTGRES_PASSWORD=p POSTGRES_DB=d \
   /backup.sh > /tmp/delivery.log 2>&1 || rc=$?
 check "failure preserved when destinations are down" test "$rc" = "$fail_status"
-check "undelivered backup alert queued" exists /backups/.backup-alert-pending
+check "undelivered backup alert queued" grep -qF "FAILED (exit $fail_status)" "$B"/.notification-draft.*.pending
 check "heartbeat failure visible" grep -qF 'Heartbeat /fail delivery failed' /tmp/delivery.log
 check "delivery diagnostics omit secrets" test "$(grep -cE 'private|https://' /tmp/delivery.log || true)" = 0
 
@@ -294,7 +297,14 @@ case "$1" in
   inspect)
     case "$*" in
       *com.docker.compose.project*) echo "${STUB_PROJECT_LABEL:-}" ;;
-      *) echo "${STUB_INSPECT:-abc123|/lingua-read-api-1|running|healthy|false|0|0}" ;;
+      *)
+        [ -z "$STUB_INSPECT_FAILED" ] || exit 1
+        echo "${STUB_INSPECT:-abc123|/lingua-read-api-1|running|healthy|false|0|0}" | jq -Rsc '
+          split("\n") | map(select(length > 0) | split("|") |
+            {Id: .[0], Name: .[1], RestartCount: (.[5]|tonumber),
+             State: ({Status: .[2], OOMKilled: (.[4]=="true"), ExitCode: (.[6]|tonumber)}
+               + (if .[3]=="none" then {} else {Health:{Status:.[3]}} end))})'
+        ;;
     esac
     ;;
   events)  [ -z "$STUB_EVENTS" ] || printf '%s\n' "$STUB_EVENTS" ;;
@@ -320,10 +330,10 @@ API_EXITED="abc123|/lingua-read-api-1|exited|none|false|0|137"
 
 hw_reset
 watch STUB_CURL_ERROR=1
-check "failed retry keeps pending backup alert" exists /backups/.backup-alert-pending
+check "failed retry keeps pending backup alert" grep -qF "FAILED (exit $fail_status)" "$B"/.notification-draft.*.pending
 watch
-check "watch retries failed backup notification" sent 'backup (test) FAILED earlier'
-check "successful retry acknowledges pending alert" absent /backups/.backup-alert-pending
+check "watch retries failed backup notification" sent "backup (test) FAILED (exit $fail_status)"
+check "successful retry acknowledges pending alert" none_found "$B" -name '.notification-draft.*.pending'
 quiet
 watch
 check "health-watch is silent when healthy"            silent
@@ -358,6 +368,19 @@ if STUB_HTTP_STATUS=503 BACKUP_WEBHOOK_URL=https://webhook.test/report \
 fi
 watch
 check "watch retries rejected recovery" sent 'recovered, all checks passing'
+
+hw_reset
+watch STUB_INSPECT="$API_EXITED"; watch STUB_INSPECT="$API_EXITED"
+quiet; watch STUB_INSPECT_FAILED=1
+check "failed inspect preserves open container incident" silent
+if STUB_FAIL_RECOVERY=1 STUB_INSPECT="abc123|/lingua-read-api-1|running|none|false|1|0" \
+    BACKUP_WEBHOOK_URL=https://webhook.test/report MEMINFO_PATH=/tmp/meminfo DISK_WARN_PCT=100 /health-watch.sh; then
+  echo "FAIL watcher acknowledged rejected recovery"; failures=$((failures + 1))
+fi
+check "restart sent before recovery failure" sent 'restarted 1x'
+quiet; watch STUB_INSPECT="abc123|/lingua-read-api-1|running|none|false|1|0"
+check "successful restart notification is not replayed" not_sent 'restarted'
+check "only the failed recovery is retried" sent 'recovered, all checks passing'
 
 # Isolated blips (e.g. a deploy recreating a container) never alert.
 hw_reset

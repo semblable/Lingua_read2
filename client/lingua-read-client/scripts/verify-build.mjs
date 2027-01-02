@@ -83,7 +83,7 @@ if (eagerCharts.length > 0) {
 
 // 4. Fonts are bundled locally.
 if (!staticFiles.some((f) => f.endsWith('.woff2'))) {
-  failures.push('no .woff2 files in build/static — @fontsource imports in src/index.tsx are missing');
+  failures.push('no .woff2 files in build/static — @fontsource imports in src/index.css are missing');
 }
 
 // 5. PWA service worker generated.

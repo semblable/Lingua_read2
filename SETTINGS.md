@@ -90,9 +90,9 @@ port binding with its HTTPS server ports (Compose 2.24.4 or later is required).
 ---
 
 ### 3. Translation & AI Provider Keys
-The server-level DeepL variable applies to legacy owner mode. In online mode, open **Settings → Reading → Word lookup** and choose **DeepL**. The operator can save a key, enable sharing and select **Save shared limits**. Sharing starts off. It does not open registration or learner access.
+The server-level DeepL variable applies to legacy owner mode. In online mode, open **Settings → Reading → Translation & languages** and choose **DeepL**. The operator can save a key, enable sharing and select **Save shared limits**. Sharing starts off. It does not open registration or learner access.
 
-The defaults are 50,000 source characters per learner and 250,000 across all learners per UTC calendar month. All study languages count together. A shared lookup sends just the selected term (up to 100 Unicode code points). Each attempt counts, including failed requests. Changing limits or toggling sharing keeps the current month's usage. These local limits do not track the provider's billing cycle, operator activity or other applications.
+The defaults are 50,000 source characters per learner and 250,000 across all learners per UTC calendar month. All study languages count together. A shared lookup sends just the selected term (up to 100 Unicode code points). Failed lookups, including timeouts, restore both local allowances. DeepL may still bill an interrupted request. Clearing the operator key turns sharing off. Saving a replacement after clearing requires opting in again. Changing limits or toggling sharing keeps the current month's usage. These local limits do not track the provider's billing cycle, operator activity or other applications.
 
 Personal keys take priority, including when a request fails. Shared DeepL and Wiktionary allow individual lookups only. AI generation and sentence translation always use personal AI settings. [AI provider setup](#5-advanced-ai-translation--overrides)
 
@@ -147,11 +147,13 @@ Use the sidebar on desktop or the **Settings section** picker and **Go** on mobi
 ### 1. UI Preferences
 Tailor the look, theme, size, and layout of the reader.
 
+**Upgrading from Inter.** If your font was set to Default, lessons now use Literata. Your saved size, spacing and column width stay the same. To return to the previous font, choose **Aa → Font family → Inter**. To try the new size and spacing too, choose **Reset reading appearance**. Comic Sans and OpenDyslexic rely on fonts installed on your device. If a font is missing, your browser will use a fallback.
+
 | Setting Field | Default Value | Allowed Values | Description |
 | :--- | :---: | :--- | :--- |
 | `Theme` | `"light"` | `"light"`, `"dark"`, `"classic-dark"`, `"high-contrast-light"`, `"high-contrast-dark"`, `"system"` | Light, Dark, Classic Dark, High Contrast Light, High Contrast Dark, or System Default. The High Contrast themes are optional. |
 | `TextSize` | `19` | 10 to 36 px in the reader | Base font size for reading lessons. |
-| `TextFont` | `"default"` | Reader font key | Change the font in **Aa → Font family** or **Settings → Appearance**. `default` uses Literata. Other choices include `source-serif-4`, `eb-garamond`, `serif` (Lora), and `inter`. |
+| `TextFont` | `"default"` | Reader font key | Change the font in **Aa → Font family** or **Settings → Appearance**. `default` uses Literata. Other choices are `source-serif-4`, `eb-garamond`, `merriweather`, `serif` (Lora), `roboto-slab`, `inter`, `atkinson`, `open-sans`, `lato`, `monospace`, `comic-sans` and `dyslexic`. |
 | `ReadingUiMode` | `"classic"` | `"classic"`, `"modern"` | Layout structure for reading interface. |
 | `ReaderContentWidth` | `680` | Pixels | Text column width from 520 to 2560 pixels. A value of `0` (Full width) fills the available reading area. |
 | `ReadingDensity` | `"balanced"` | `"compact"`, `"balanced"`, `"spacious"` | Block padding and sentence grouping in mobile text, and padding in audio transcripts. Available under **Aa → Advanced layout** in those layouts. |

@@ -45,7 +45,7 @@ export async function signOutAccount(retry = false): Promise<boolean> {
   }
   if (!context) {
     if (retry) {
-      const current = await authStatus().catch(() => null);
+      const current = await authStatus({ afterSignOut: true }).catch(() => null);
       if (current?.account?.isAuthenticated && current.account.sessionContext) {
         context = current.account.sessionContext;
       } else if (current && !current.account?.isAuthenticated) {

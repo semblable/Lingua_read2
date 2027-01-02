@@ -82,8 +82,9 @@ export const useWordTranslation = ({
       // context on DeepL) rather than invoking AI by default; drag selections and explicit
       // AI Translate actions pass mode: 'ai'.
       const useAiSelection = mode === 'ai' && !!trimmedContext && (force || !useWiktionary);
-      const cacheContext = useAiSelection || provider === 'deepl' ? trimmedContext : '';
-      const cacheKey = `${text.languageCode}|${targetLanguageCode}|${useAiSelection ? 'sel' : `word:${provider}`}|${cacheContext}|${termToTranslate}`;
+      const shared = provider === 'deepl' && isMultiUser() && !globalSettings.hasDeepLApiKey;
+      const cacheContext = useAiSelection || (provider === 'deepl' && !shared) ? trimmedContext : '';
+      const cacheKey = `${text.languageCode}|${targetLanguageCode}|${useAiSelection ? 'sel' : shared ? 'shared-deepl' : `word:${provider}`}|${cacheContext}|${termToTranslate}`;
       const cached = translationCacheRef.current.get(cacheKey);
       if (!force && cached) {
         translationCacheRef.current.delete(cacheKey);
@@ -108,7 +109,7 @@ export const useWordTranslation = ({
               termToTranslate,
               text.languageCode,
               targetLanguageCode,
-              trimmedContext
+              !shared && trimmedContext
                 ? { signal: controller.signal, sentenceContext: trimmedContext }
                 : { signal: controller.signal }
             );
@@ -143,7 +144,7 @@ export const useWordTranslation = ({
         }
       }
     },
-    [globalSettings.autoTranslateWords, globalSettings.wordTranslationProvider, text?.languageCode, targetLanguageCode, applyTranslationToDisplayedWord]
+    [globalSettings.autoTranslateWords, globalSettings.wordTranslationProvider, globalSettings.hasDeepLApiKey, text?.languageCode, targetLanguageCode, applyTranslationToDisplayedWord]
   );
 
   const appendAutoTranslation = useCallback(

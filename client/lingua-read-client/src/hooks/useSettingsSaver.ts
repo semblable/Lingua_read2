@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { accountSession, isMultiUser } from '../utils/accountSession';
+import { accountSession, isMultiUser, isOfflineAccountSession } from '../utils/accountSession';
 import { updateUserSettings } from '../utils/api';
 import type { UpdateUserSettingsInput } from '../utils/api/settings';
 import type { Settings, SettingKey } from '../contexts/SettingsContext';
@@ -72,6 +72,8 @@ export function useSettingsSaver(updateSetting: UpdateSetting): (patch: Partial<
   const saveSettings = useCallback((patch: Partial<Settings>) => {
     const apply = <K extends SettingKey>(key: K, value: Settings[typeof key]) => updateSetting(key, value);
     (Object.keys(patch) as SettingKey[]).forEach((key) => apply(key, patch[key] as Settings[typeof key]));
+    // Disconnected reader preferences stay in this account's encrypted vault.
+    if (isOfflineAccountSession()) return;
     sessionRef.current = { multiUser: isMultiUser(), context: accountSession()?.sessionContext ?? null };
     pendingRef.current = { ...pendingRef.current, ...patch };
     if (timerRef.current) clearTimeout(timerRef.current);

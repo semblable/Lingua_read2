@@ -32,6 +32,15 @@ test('operator saves only the shared policy and cannot exceed the pool', async (
     { enabled: true, learnerLimit: 45000, totalLimit: 250000 }, 'PUT');
 });
 
+test('a failed usage request is announced and can be retried', async () => {
+  vi.mocked(can).mockReturnValue(false);
+  vi.mocked(accountRequest).mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ enabled: false });
+  render(<SharedDeepLSettings personal={false} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText(/Shared DeepL is unavailable/)).toBeVisible();
+});
+
 test('learners see read-only usage and no sharing controls', async () => {
   vi.mocked(can).mockReturnValue(false);
   vi.mocked(accountRequest).mockResolvedValue({ enabled: true, learnerLimit: 50000, used: 123, exhausted: true });
@@ -42,6 +51,8 @@ test('learners see read-only usage and no sharing controls', async () => {
 });
 
 test('bulk requires a personal DeepL key and never runs for Wiktionary', () => {
+  expect(canBulkTranslate({ wordTranslationProvider: 'google', hasDeepLApiKey: true })).toBe(false);
+  expect(canBulkTranslate({ wordTranslationProvider: 'azure', hasDeepLApiKey: false, hasAzureTranslatorKey: true })).toBe(true);
   expect(canBulkTranslate({ wordTranslationProvider: 'deepl', hasDeepLApiKey: false })).toBe(false);
   expect(canBulkTranslate({ wordTranslationProvider: 'deepl', hasDeepLApiKey: true })).toBe(true);
   expect(canBulkTranslate({ wordTranslationProvider: 'wiktionary', hasDeepLApiKey: true })).toBe(false);

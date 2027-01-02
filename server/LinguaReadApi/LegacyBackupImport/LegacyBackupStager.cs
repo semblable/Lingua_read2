@@ -62,9 +62,12 @@ internal static partial class LegacyBackupStager
     private const int MaxTocBytes = 16 * 1024 * 1024;
     private static readonly TimeSpan PgRestoreTimeout = TimeSpan.FromMinutes(3);
 
-    // Exact allowlist of LinguaRead's 4 schema CHECK constraints introduced in 20261212202735_AddAccountModes.
-    // Every other CHECK constraint in a staged backup is rejected, and even these 4 must have zero pg_proc
-    // dependencies and contain only the expected column/literal/keyword vocabulary.
+    // Quota bounds are checked separately against the exact PostgreSQL definition,
+    // so the original vocabulary does not need new operators or identifiers.
+    private const string QuotaCheckDefinition =
+        """CHECK ((("LearnerLimit" >= 1) AND ("TotalLimit" >= "LearnerLimit") AND ("Used" >= 0) AND ("Month" >= 0)))""";
+
+    // The four original constraints from 20261212202735_AddAccountModes.
     private static readonly HashSet<(string Table, string Constraint)> AllowedAccountCheckConstraints = new()
     {
         ("AccountInstallations", "CK_AccountInstallations_Singleton"),
@@ -710,9 +713,7 @@ internal static partial class LegacyBackupStager
             }
         }
 
-        // Verify CHECK constraints: only the 4 known LinguaRead AddAccountModes constraints on public
-        // Account* tables are permitted, and even those must have zero function dependencies and only
-        // contain their safe column/literal/keyword vocabulary.
+        // Only known constraints on public account tables with no function dependencies.
         const string checkSql = """
             SELECT n.nspname, COALESCE(c.relname, ''), con.conname,
                    pg_catalog.pg_get_constraintdef(con.oid),
@@ -738,10 +739,10 @@ internal static partial class LegacyBackupStager
             var def = reader.GetString(3);
             var hasProcDep = reader.GetBoolean(4);
 
-            if (!string.Equals(schema, "public", StringComparison.Ordinal) ||
-                hasProcDep ||
-                !AllowedAccountCheckConstraints.Contains((table, name)) ||
-                !IsSafeAllowedAccountCheckDefinition(def))
+            var known = (table, name) == ("AccountDeepLQuotas", "CK_AccountDeepLQuotas_Bounds")
+                ? def == QuotaCheckDefinition
+                : AllowedAccountCheckConstraints.Contains((table, name)) && IsSafeAllowedAccountCheckDefinition(def);
+            if (!string.Equals(schema, "public", StringComparison.Ordinal) || hasProcDep || !known)
             {
                 throw new LegacyBackupImportException(400, "unsafe_backup_contents",
                     "This backup archive contains unsupported constraint definitions and cannot be imported.");

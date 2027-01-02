@@ -145,7 +145,8 @@ const AuthenticatedApp = () => {
                 {(!isMultiUser() || can('decks')) && <Route path="/srs/decks/:languageId" element={<SrsDeckBrowser />} />}
                 {(!isMultiUser() || can('decks')) && <Route path="/srs/story" element={<SrsStoryReview />} />}
 
-                <Route path="/settings" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} sectionHash={location.hash} />} />
+                <Route path="/settings/preferences" element={<Navigate to="/settings" replace />} />
+                <Route path="/settings" element={<UserSettings offlineIndicatorRef={offlineIndicatorRef} sectionHash={location.hash} navigationKey={location.key} />} />
                 <Route path="/settings/languages" element={!isMultiUser() || can("manage-presets") ? <LanguagesPage /> : <Navigate to="/" replace />} />
               </Route>
 

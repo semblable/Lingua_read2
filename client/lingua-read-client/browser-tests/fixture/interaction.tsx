@@ -13,8 +13,6 @@ import type { WordStatus } from '../../src/types/wordStatus';
 import { buildSpikePassage } from './interactionData';
 import type { SpikeScenario } from './interactionData';
 import 'bootstrap/dist/css/bootstrap.min.css';
-import '@fontsource/inter/400.css';
-import '@fontsource/lora/400.css';
 import '../../src/index.css';
 import '../../src/pages/TextDisplay.css';
 import './interaction.css';

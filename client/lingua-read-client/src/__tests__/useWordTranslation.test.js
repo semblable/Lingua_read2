@@ -7,6 +7,8 @@ vi.mock('../utils/api', () => ({
 }));
 
 import { translateText, translateSelectionWithContext } from '../utils/api';
+vi.mock('../utils/accountSession', () => ({ isMultiUser: vi.fn(() => false), can: () => true }));
+import { isMultiUser } from '../utils/accountSession';
 import { useWordTranslation } from '../hooks/useWordTranslation';
 
 const baseText = {
@@ -35,6 +37,7 @@ const renderTranslationHook = (overrides = {}) => {
 
 describe('useWordTranslation', () => {
   beforeEach(() => {
+    isMultiUser.mockReturnValue(false);
     translateText.mockReset();
     translateSelectionWithContext.mockReset();
   });
@@ -97,6 +100,17 @@ describe('useWordTranslation', () => {
       await result.current.triggerAutoTranslation('hola');
     });
     expect(result.current.wordTranslationError).toBe('');
+  });
+
+  test('shared DeepL reuses the same term across sentences and omits the private context', async () => {
+    isMultiUser.mockReturnValue(true);
+    translateText.mockResolvedValue({ translatedText: 'bank' });
+    const { result } = renderTranslationHook();
+    for (const sentenceContext of ['Voy al banco.', 'Salgo del banco.']) {
+      await act(async () => result.current.triggerAutoTranslation('banco', { sentenceContext }));
+    }
+    expect(translateText).toHaveBeenCalledTimes(1);
+    expect(translateText.mock.calls[0][3]).not.toHaveProperty('sentenceContext');
   });
 
   test('appendAutoTranslation merges a new context-aware translation with the existing one', async () => {

@@ -5,7 +5,7 @@ using LinguaReadApi.Services.Ai;
 
 namespace LinguaReadApi.Models
 {
-    public class UserSettings
+    public class UserSettings : IValidatableObject
     {
         [Key]
         [ForeignKey("User")]
@@ -15,8 +15,23 @@ namespace LinguaReadApi.Models
         public const int DefaultReaderContentWidth = 680;
         public const double DefaultLineSpacing = 1.75;
 
+        internal static bool IsReaderFont(string key) => key.Trim().ToLowerInvariant() is
+            "default" or "inter" or "source-serif-4" or "eb-garamond" or "merriweather" or "serif" or
+            "roboto-slab" or "atkinson" or "open-sans" or "lato" or "monospace" or "comic-sans" or "dyslexic";
+
+        // Personal backups can predate the current font list. Bound legacy keys without
+        // rejecting older archives solely because a named font is no longer offered.
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            if (TextFont is null or { Length: > 32 } || Theme is null or { Length: > 32 })
+                yield return new ValidationResult("Invalid font or theme.");
+            if (ReaderContentWidth is not (0 or >= 520 and <= 2560))
+                yield return new ValidationResult("Invalid reader column width.", [nameof(ReaderContentWidth)]);
+        }
+
         // UI Preferences
         public string Theme { get; set; } = "light"; // light, dark, classic-dark, high-contrast-light, high-contrast-dark, system
+        [Range(10, 36)]
         public int TextSize { get; set; } = DefaultTextSize; // font size for reading
         public string TextFont { get; set; } = "default"; // font family for reading
         [StringLength(20)]
@@ -33,6 +48,7 @@ namespace LinguaReadApi.Models
         public bool ReaderParagraphIndent { get; set; } // indent body paragraphs in reading mode
         [StringLength(20)]
         public string ReaderTextAlignment { get; set; } = "left"; // left, justify
+        [Range(10, 100)]
         public int LeftPanelWidth { get; set; } = 85; // Reading panel width percentage (default 85%)
 
         // Reading Preferences

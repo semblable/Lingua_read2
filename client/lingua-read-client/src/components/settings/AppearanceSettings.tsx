@@ -4,7 +4,7 @@ import type { Settings } from '../../contexts/SettingsContext';
 import { THEME_OPTIONS } from '../../utils/theme';
 import {
   MAX_READER_TEXT_SIZE, MAX_READING_PANE_WIDTH, MIN_READER_TEXT_SIZE, MIN_READING_PANE_WIDTH,
-  PARAGRAPH_SPACING_OPTIONS, readerContentMaxWidth, readerFontFamily,
+  PARAGRAPH_SPACING_OPTIONS, readerContentMaxWidth, readerFontFamily, readerFontOption,
 } from '../../utils/readerAppearance';
 import ReaderFontSelect from '../reader/ReaderFontSelect';
 import ReaderWidthControl from '../reader/ReaderWidthControl';
@@ -42,7 +42,7 @@ const AppearanceSettings = ({ settings, handleChange, setReaderContentWidth, res
         <h3 id="settings-reading-comfort" className="h6 fw-semibold">Reading comfort</h3>
         <figure className="settings-reading-preview" aria-label="Synthetic reading preview" tabIndex={0}>
           <figcaption className="fw-semibold">Live reading preview</figcaption>
-          <div className="settings-reading-preview-text" data-reader-font={settings.textFont} lang="en" style={{
+          <div className="settings-reading-preview-text" data-reader-font={readerFontOption(settings.textFont).value} lang="en" style={{
             maxWidth: readerContentMaxWidth(settings.readerContentWidth),
             fontSize: `${settings.textSize}px`, lineHeight: settings.lineSpacing,
             fontFamily: readerFontFamily(settings.textFont), rowGap: `${settings.paragraphSpacing}em`,

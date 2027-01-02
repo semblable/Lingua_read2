@@ -62,7 +62,7 @@ export default defineConfig({
         // Static assets are precached by Workbox. Increase the size cap so the
         // larger React bundle from the migration fits.
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-        globPatterns: ['**/*.{js,css,html}', '**/bootstrap-icons-*.woff2'],
+        globPatterns: ['**/*.{js,css,html}', '**/bootstrap-icons-*.woff2', '**/literata-*.woff2'],
         // No NavigationRoute to the precached index.html (the plugin's default). With it, the
         // first page load after a deploy always started the previous build, and the page
         // reloaded itself seconds later once the new service worker took over. Page loads now
@@ -90,6 +90,13 @@ export default defineConfig({
             options: {
               precacheFallback: { fallbackURL: 'index.html' },
             },
+          },
+          {
+            // Keep selected alternative fonts for disconnected lessons. Names are content-hashed.
+            urlPattern: ({ request, url, sameOrigin }) => sameOrigin && request.destination === 'font' &&
+              url.pathname.startsWith('/static/') && url.pathname.endsWith('.woff2'),
+            handler: 'CacheFirst',
+            options: { cacheName: 'lr-reader-fonts', expiration: { maxEntries: 64 } },
           },
           {
             // Text DTO/content reads are served fresh when

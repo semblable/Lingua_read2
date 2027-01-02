@@ -105,6 +105,37 @@ describe('Phase 5 review regressions: offline vault, sync queue and UI parity', 
     offline.lockAccountOffline(false);
   });
 
+  test('manual lock revokes before flush even when the clock went backwards', async () => {
+    const session = await import('../utils/accountSession');
+    const offline = await import('../utils/offline/accountOffline');
+    session.bindAccount(makeAccount('user-a'));
+    await offline.openVerifiedOfflineVault('', true);
+    const renewed = JSON.parse(localStorage.getItem(offline.offlineLeaseKey)!);
+    renewed.lease.issuedAt += 500;
+    renewed.lease.expiresAt += 500;
+    localStorage.setItem(offline.offlineLeaseKey, JSON.stringify(renewed));
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 120000);
+    const stop = offline.registerOfflineVaultFlush(() => Promise.resolve());
+    const closing = offline.disableOfflineAccess();
+    expect(localStorage.getItem(offline.offlineLeaseKey)).toBeNull();
+    expect(offline.offlineNeedsPassphrase()).toBe(false);
+    expect(await closing).toBe(true);
+    stop();
+  });
+
+  test('an old tab cannot revoke a replacement admission during verification or lock', async () => {
+    const session = await import('../utils/accountSession');
+    const offline = await import('../utils/offline/accountOffline');
+    session.bindAccount(makeAccount('user-a'));
+    await offline.openVerifiedOfflineVault('', true);
+    const next = JSON.parse(localStorage.getItem(offline.offlineLeaseKey)!);
+    next.lease.context = 'another-session';
+    localStorage.setItem(offline.offlineLeaseKey, JSON.stringify(next));
+    offline.noteVerifiedOfflineAccount(makeAccount('user-a'));
+    await offline.disableOfflineAccess();
+    expect(localStorage.getItem(offline.offlineLeaseKey)).toBe(JSON.stringify(next));
+  });
+
   test.each(['JSON', 'media'])('%s denial removes only the matching offline permission', async kind => {
     const session = await import('../utils/accountSession');
     const offline = await import('../utils/offline/accountOffline');

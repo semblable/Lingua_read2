@@ -127,7 +127,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: client/lingua-read-client/package-lock.json
 
@@ -184,7 +184,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: client/lingua-read-client/package-lock.json
 
@@ -249,7 +249,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: client/lingua-read-client/package-lock.json
 
@@ -309,7 +309,7 @@ jobs:
 
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: client/lingua-read-client/package-lock.json
 

@@ -9,8 +9,12 @@ umask 077
 # notify MESSAGE: posts to BACKUP_WEBHOOK_URL (no-op while unset).
 # shellcheck source=backup/notify.sh
 . /notify.sh
+BACKUP_DIR=/backups
 hc() {
   [ -n "${HEALTHCHECK_URL:-}" ] || return 0
+  case "$HEALTHCHECK_URL" in
+    *'?'*|*'#'*) echo "[backup] Heartbeat URLs cannot contain a query or fragment." >&2; return 0 ;;
+  esac
   send_https "${HEALTHCHECK_URL%/}$1" 9>&- ||
     echo "[backup] Heartbeat ${1:-success} delivery failed. Check HTTPS destination and connectivity." >&2
 }
@@ -22,11 +26,8 @@ on_exit() {
     rm -f "$DUMP_PARTIAL" || echo "[backup] Could not remove partial dump" >&2
   fi
   if [ "$code" -ne 0 ]; then
+    notify_urgent "❌ LinguaRead backup (${BACKUP_ENV:-unknown}) FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')." 9>&-
     hc /fail
-    if ! deliver_webhook "❌ LinguaRead backup (${BACKUP_ENV:-unknown}) FAILED (exit $code) at $(date -u '+%Y-%m-%d %H:%M:%S UTC')." 9>&-; then
-      # Keep one pending incident on the persistent volume until the watcher can deliver it.
-      touch /backups/.backup-alert-pending || echo "[backup] Could not queue failure alert" >&2
-    fi
   fi
 }
 trap 'on_exit $?' EXIT
@@ -37,7 +38,6 @@ hc /start
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 YEAR=$(date +%Y)
 MONTH=$(date +%m)
-BACKUP_DIR=/backups
 mkdir -p "$BACKUP_DIR"
 exec 9>>"$BACKUP_DIR/.refresh-from-prod.lock"
 lock_acquired=0

@@ -280,6 +280,37 @@ test('indentation and paragraph spacing visibly change modern text lessons', asy
   await page.screenshot({ path: info.outputPath('reader-paragraph-spacing.png') });
 });
 
+for (const mode of ['classic', 'modern']) {
+  test(`Aa keeps the visible passage in a long ${mode} lesson`, async ({ page, openLayout }) => {
+    if (page.viewportSize()!.width === 390) await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const paragraph = 'Éloïse suit la rivière. Le soleil éclaire les petites maisons. Les maisons bordent la rivière. Éloïse regarde le soleil et continue sa promenade.';
+    await page.route('**/api/texts/801*', route => route.fulfill({ json: {
+      textId: 801, title: 'Une promenade', languageId: 21, languageCode: 'fr', words: [],
+      content: Array(50).fill(paragraph).join('\n\n'),
+    } }));
+    await openLayout(`texts/801?redesign=1&mode=${mode}`);
+    const word = page.locator('.text-content .clickable-word').nth(600);
+    await expect(word).toBeAttached({ timeout: 15_000 });
+    await openTools(page);
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+    const font = page.getByRole('combobox', { name: 'Font family' });
+    await page.evaluate(() => document.fonts.ready);
+    await word.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const position = () => word.evaluate(node => node.getBoundingClientRect().top);
+    const before = await position();
+    expect(before).toBeGreaterThan(200);
+    expect(before).toBeLessThan(page.viewportSize()!.height - 100);
+    await font.selectOption('eb-garamond');
+    await expect(word).toHaveCSS('font-family', /^"EB Garamond Variable"/);
+    await page.evaluate(() => document.fonts.ready);
+    await expect.poll(async () => Math.abs(await position() - before), { timeout: 2000 }).toBeLessThan(80);
+    const afterFont = await position();
+    await page.getByRole('button', { name: 'Increase text size', exact: true }).click();
+    await expect(page.locator('.text-content')).toHaveCSS('font-size', '20px');
+    await expect.poll(async () => Math.abs(await position() - afterFont), { timeout: 2000 }).toBeLessThan(80);
+  });
+}
+
 test('Aa changes the lesson font in place and resets to Literata', async ({ page, openLayout, appearanceWrites }) => {
   await openLayout('texts/801?redesign=1');
   await openTools(page);
@@ -288,6 +319,9 @@ test('Aa changes the lesson font in place and resets to Literata', async ({ page
   const font = appearance.getByRole('combobox', { name: 'Font family' });
   const word = page.locator('.text-content .clickable-word').first();
   await expect(font).toHaveValue('default');
+  for (const sample of ['Ελληνικά', 'Книга']) {
+    expect(await page.evaluate(async text => (await document.fonts.load('19px "Literata Variable"', text)).length, sample)).toBeGreaterThan(0);
+  }
   await font.selectOption('eb-garamond');
   await expect(word).toHaveCSS('font-family', /^"EB Garamond Variable"/);
   await expect(appearance).toBeVisible();
@@ -330,10 +364,10 @@ test('Appearance stays in bounds, retains keyboard focus, and applies reader pre
   await expect(page.locator('.text-content')).toHaveCSS('font-family', /^"Literata Variable"/);
   await expect(page.locator('.text-content')).toHaveCSS('line-height', '33.25px');
   await appearance.getByRole('button', { name: 'Increase text size', exact: true }).click();
-  await expect(page.locator('.text-content')).toHaveCSS('font-size', '21px');
+  await expect(page.locator('.text-content')).toHaveCSS('font-size', '20px');
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
-  await expect(page.locator('.text-content')).toHaveCSS('line-height', '42px');
-  await expect.poll(() => appearanceWrites.some(patch => patch.textSize === 21)).toBe(true);
+  await expect(page.locator('.text-content')).toHaveCSS('line-height', '40px');
+  await expect.poll(() => appearanceWrites.some(patch => patch.textSize === 20)).toBe(true);
   const scan = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
   expect(scan.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
   await page.keyboard.press('Escape');
@@ -416,7 +450,10 @@ test('audio layout preferences live in Appearance and retain the transcript', as
   await appearance.getByRole('switch', { name: 'Flowing text', exact: true }).check();
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
   await expect(page.locator('.audio-transcript-container')).toHaveClass(/audio-transcript-layout-flow/);
-  await expect(page.locator('.audio-transcript-container')).toHaveCSS('line-height', '38px');
+  const cue = page.locator('.audio-transcript-container .transcript-paragraph').first();
+  await expect(cue).toHaveCSS('line-height', '38px');
+  await appearance.getByRole('combobox', { name: 'Font family' }).selectOption('source-serif-4');
+  await expect(cue).toHaveCSS('font-family', /^"Source Serif 4 Variable"/);
   await page.keyboard.press('Escape');
   const closeTools = page.locator('.lesson-topbar').getByRole('button', { name: 'Close lesson controls', exact: true });
   if (await closeTools.isVisible()) await closeTools.click();
@@ -447,6 +484,8 @@ test('sentence mode uses the shared appearance preferences and selection marker'
   await expect(appearance.getByRole('switch', { name: 'Indent paragraphs' })).toHaveCount(0);
   await appearance.getByRole('button', { name: 'Set line spacing to 2', exact: true }).click();
   await expect(sentence).toHaveCSS('line-height', '38px');
+  await appearance.getByRole('combobox', { name: 'Font family' }).selectOption('eb-garamond');
+  await expect(sentence).toHaveCSS('font-family', /^"EB Garamond Variable"/);
   await page.keyboard.press('Escape');
   await page.evaluate(() => { document.body.className = 'classic-dark-theme'; });
   await page.screenshot({ path: info.outputPath('classic-dark-sentence.png'), fullPage: true, animations: 'disabled' });

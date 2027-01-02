@@ -1,4 +1,4 @@
-import { protocol, type AccountStatus } from '../accountSession';
+import { credentialsChangedEvent, protocol, sessionEvent, withAccountAbort, type AccountStatus } from '../accountSession';
 // Auth uses bare fetch (not the internal fetchApi helper) because callers in
 // store.js consume the raw Response — they check `res.ok`, sometimes parse
 // JSON, and need to react to specific status codes.
@@ -26,14 +26,22 @@ export class AuthStatusUnavailable extends Error {}
 let serverClockOffsetMs = 0;
 export const serverNow = (): number => Date.now() + serverClockOffsetMs;
 
-export const authStatus = async (): Promise<AuthStatus> => {
+function statusGeneration() {
+  try { return JSON.stringify([localStorage.getItem(sessionEvent), localStorage.getItem(credentialsChangedEvent)]); }
+  catch { return undefined; }
+}
+
+export const authStatus = async ({ afterSignOut = false } = {}): Promise<AuthStatus> => {
+  const generation = statusGeneration();
   const controller = new AbortController();
+  // A sibling tab may already have completed sign-out and aborted this session.
+  const request = afterSignOut ? { signal: controller.signal, release: () => {} } : withAccountAbort(controller.signal);
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(API_URL + '/auth/status', {
       cache: 'no-store',
       credentials: 'include',
-      signal: controller.signal,
+      signal: request.signal,
       headers: { Accept: 'application/json', ...protocol }
     });
     const dateHeader = res.headers?.get?.('Date');
@@ -45,6 +53,7 @@ export const authStatus = async (): Promise<AuthStatus> => {
     if ([502, 503, 504].includes(res.status)) throw new AuthStatusUnavailable();
     if (!res.ok) throw new Error('Failed to check auth status');
     const status: AuthStatus & Partial<AccountStatus> = await res.json();
+    if (request.signal?.aborted || generation !== statusGeneration()) throw new Error('Your session changed. Reload to continue.');
     if (status.accountMode === 'shared-local' || status.accountMode === 'online') {
       if (typeof status.isAuthenticated !== 'boolean') throw new Error('Invalid account status');
       return { authenticated: status.isAuthenticated, account: status as AccountStatus };
@@ -55,6 +64,7 @@ export const authStatus = async (): Promise<AuthStatus> => {
     if (controller.signal.aborted || error instanceof TypeError) throw new AuthStatusUnavailable();
     throw error;
   } finally {
+    request.release();
     clearTimeout(timeout);
   }
 };

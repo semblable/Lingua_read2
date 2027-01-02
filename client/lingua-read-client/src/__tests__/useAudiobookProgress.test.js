@@ -336,6 +336,19 @@ describe('useAudiobookProgress', () => {
     expect(localStorage.getItem(mode.storageKey)).toBe(stored);
   });
 
+  test.each(modes)('$name: paused remote progress poll sends background: true while initial load stays foreground', async mode => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    mode.get.mockResolvedValue(mode.progress(10, new Date().toISOString()));
+    renderProgress(mode.overrides);
+    await act(async () => {});
+    const expectedId = mode.name === 'book' ? 17 : 42;
+    expect(mode.get).toHaveBeenNthCalledWith(1, expectedId);
+    expect(mode.get).toHaveBeenNthCalledWith(2, expectedId, { background: true });
+    mode.get.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(mode.get).toHaveBeenCalledWith(expectedId, { background: true });
+  });
+
   test.each(modes.flatMap(mode => ['transport', 'native'].map(trigger => ({ ...mode, trigger }))))(
     '$name: $trigger Play before loadedmetadata retains the queued resume seek', async mode => {
       mode.get.mockResolvedValue(mode.progress(110, new Date().toISOString()));

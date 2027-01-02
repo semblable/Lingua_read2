@@ -48,6 +48,7 @@ export type LogSentenceReadInput = RequestBodyOf<'/api/activity/logSentenceRead'
 
 type ProgressFetchOptions = Omit<RequestInit, 'method' | 'body' | 'headers'> & {
   headers?: Record<string, string>;
+  background?: boolean;
 };
 
 export type AudiobookProgressInput = {
@@ -88,9 +89,10 @@ export const updateAudiobookProgress = async (
 };
 
 export const getAudiobookProgress = async (
-  bookId: number | string
+  bookId: number | string,
+  options: ProgressFetchOptions = {}
 ): Promise<AudiobookProgress> => {
-  return await fetchApi<AudiobookProgress>(`/activity/audiobookprogress/${bookId}`, { suppressAuthRedirect: true });
+  return await fetchApi<AudiobookProgress>(`/activity/audiobookprogress/${bookId}`, { ...options, suppressAuthRedirect: true });
 };
 
 export type AudioLessonProgressInput = {

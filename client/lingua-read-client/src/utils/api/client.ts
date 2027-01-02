@@ -257,10 +257,10 @@ export const fetchApi = async <T = unknown>(
 
     const fullUrl = API_URL + endpoint;
     const response = await fetch(fullUrl.toString(), requestConfig).catch(error => {
-      if (error instanceof TypeError && !request.signal?.aborted) connectionUnavailable();
+      if (!background && error instanceof TypeError && !request.signal?.aborted) connectionUnavailable();
       throw error;
     });
-    if (response.status === 502 || response.status === 504) connectionUnavailable();
+    if (!background && (response.status === 502 || response.status === 504)) connectionUnavailable();
     checkSessionResponse(response.status);
 
     if (response.status === 401) {
@@ -387,10 +387,10 @@ export const fetchApiDownload = async (
 
     const fullUrl = API_URL + endpoint;
     const response = await fetch(fullUrl.toString(), requestConfig).catch(error => {
-      if (error instanceof TypeError && !request.signal?.aborted) connectionUnavailable();
+      if (!background && error instanceof TypeError && !request.signal?.aborted) connectionUnavailable();
       throw error;
     });
-    if (response.status === 502 || response.status === 504) connectionUnavailable();
+    if (!background && (response.status === 502 || response.status === 504)) connectionUnavailable();
 
     if (!response.ok) {
       let errorData: { message?: string } | undefined;

@@ -386,9 +386,9 @@ export const useAudiobookProgress = ({
                             null = null;
 
         if (isBookMode && book?.bookId) {
-          remoteProgress = await getAudiobookProgress(book.bookId);
+          remoteProgress = await getAudiobookProgress(book.bookId, { background: true });
         } else if (!isBookMode && textId) {
-          remoteProgress = await getAudioLessonProgress(textId);
+          remoteProgress = await getAudioLessonProgress(textId, { background: true });
         }
 
         if (!remoteProgress?.updatedAt) return;

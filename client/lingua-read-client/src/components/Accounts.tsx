@@ -255,6 +255,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     let inFlightRequest = 0;
     let lastVerifiedAt = -Infinity;
     let lastVerifiedWallAt = -Infinity;
+    let scheduledHidden = false;
     let timeout = 0;
     const blockContent = (block: boolean) => {
       // Apply before React commits, including on pagehide before a history snapshot.
@@ -285,6 +286,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     };
     const recheck = async ({ hideFirst = false, force = false } = {}) => {
       if (retired) return;
+      const shouldHide = hideFirst || isSessionDeadlineExpired();
       if (force) {
         lastVerifiedAt = -Infinity;
         lastVerifiedWallAt = -Infinity;
@@ -299,12 +301,18 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
         }
         return;
       }
-      if (!force && !hideFirst) {
+      if (!force && !shouldHide) {
         // Coalesce back-to-back visibilitychange + focus events into a single status check.
         if (inFlightRequest !== 0 && inFlightRequest === request) return;
-        if (!content.hidden && recentlyVerified()) return;
+        if (!content.hidden && recentlyVerified()) {
+          if (scheduledHidden) {
+            const session = accountSession();
+            if (session) schedule(session, true);
+          }
+          return;
+        }
       }
-      if (hideFirst) hide();
+      if (shouldHide) hide();
       else ++request;
       const current = request;
       inFlightRequest = current;
@@ -339,7 +347,8 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       const now = serverNow();
       const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt].map(d => Date.parse(d || '')).filter(Number.isFinite);
       const earliestDeadline = deadlines.length > 0 ? Math.min(...deadlines) : Infinity;
-      const targetAt = document.hidden ? earliestDeadline : Math.min(earliestDeadline, now + 300000);
+      scheduledHidden = document.hidden;
+      const targetAt = scheduledHidden ? earliestDeadline : Math.min(earliestDeadline, now + 300000);
       clearTimeout(timeout);
       if (!Number.isFinite(targetAt)) return;
       const rawDelay = targetAt - now;
@@ -352,10 +361,10 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       if (document.hidden) {
         if (isSessionDeadlineExpired()) denyAccountSession();
       } else {
-        void recheck({ hideFirst: isSessionDeadlineExpired() });
+        void recheck();
       }
     };
-    const backgroundRecheck = () => { void recheck({ hideFirst: isSessionDeadlineExpired() }); };
+    const backgroundRecheck = () => { void recheck(); };
     const forcedRecheck = () => { void recheck({ force: true }); };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted || content.hidden) void recheck({ hideFirst: true, force: true });

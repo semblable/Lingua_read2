@@ -45,6 +45,7 @@ describe('multi-user security & isolation regressions', () => {
     vi.doUnmock('../utils/api/auth');
     vi.doUnmock('../utils/accountBootstrap');
     vi.doUnmock('../utils/accountLinks');
+    vi.doUnmock('../utils/browserTts');
     vi.doUnmock('../utils/store');
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -924,20 +925,40 @@ describe('multi-user security & isolation regressions', () => {
     expect(wrapper.hidden).toBe(false);
     expect(authStatusMock).toHaveBeenCalledTimes(1);
 
-    // credentials-changed while a background check is in flight forces a new request and ignores the stale 200.
+    // credentials-changed while a background check is in flight forces a new request and ignores the stale response.
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: sessionMod.credentialsChangedEvent, newValue: 'cred-1' }));
     });
     expect(authStatusMock).toHaveBeenCalledTimes(2);
     await act(async () => {
-      pendingResolvers[0]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      // Stale request #1 returns unauthenticated and must be ignored once request #2 superseded it.
+      pendingResolvers[0]({ authenticated: false, account: { accountMode: 'shared-local', isAuthenticated: false } });
       await Promise.resolve();
     });
+    expect(screen.queryByText('Study session closed')).toBeNull();
     await act(async () => {
       pendingResolvers[1]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
       await Promise.resolve();
     });
     expect(wrapper.hidden).toBe(false);
+
+    // Retry (linguaread:recheck) and online bypass the 2s dedupe window immediately.
+    act(() => {
+      window.dispatchEvent(new Event('linguaread:recheck'));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      pendingResolvers[2]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      await Promise.resolve();
+    });
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      pendingResolvers[3]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      await Promise.resolve();
+    });
 
     // credentials-changed while hidden invalidates the 2s dedupe window so returning rechecks immediately.
     act(() => {
@@ -947,9 +968,9 @@ describe('multi-user security & isolation regressions', () => {
       setDocumentHidden(false);
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    expect(authStatusMock).toHaveBeenCalledTimes(3);
+    expect(authStatusMock).toHaveBeenCalledTimes(5);
     await act(async () => {
-      pendingResolvers[2]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      pendingResolvers[4]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
       await Promise.resolve();
     });
 
@@ -965,9 +986,9 @@ describe('multi-user security & isolation regressions', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     expect(wrapper.hidden).toBe(true);
-    expect(authStatusMock).toHaveBeenCalledTimes(4);
+    expect(authStatusMock).toHaveBeenCalledTimes(6);
     await act(async () => {
-      pendingResolvers[3]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      pendingResolvers[5]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
       await Promise.resolve();
     });
     expect(wrapper.hidden).toBe(false);
@@ -988,6 +1009,88 @@ describe('multi-user security & isolation regressions', () => {
     expect(cancelSpeechMock).toHaveBeenCalled();
 
     unmount();
+    vi.useRealTimers();
+  });
+
+  test('SessionGuard hides visible tab when local deadline timer fires and re-arms 5m timer after hidden settlement + fast return', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const now = Date.parse('2026-12-14T12:00:00Z');
+    vi.setSystemTime(now);
+    const cancelSpeechMock = vi.fn();
+    vi.doMock('../utils/browserTts', () => ({ cancelSpeech: cancelSpeechMock }));
+
+    const pendingResolvers: Array<(value: unknown) => void> = [];
+    const authStatusMock = vi.fn(() => new Promise(resolve => { pendingResolvers.push(resolve); }));
+    vi.doMock('../utils/api/auth', () => ({
+      authStatus: authStatusMock,
+      AuthStatusUnavailable: class extends Error {},
+      serverNow: () => Date.now(),
+    }));
+
+    const sessionMod = await import('../utils/accountSession');
+    const makeOnlineSession = (idleMs?: number) => ({
+      accountMode: 'online' as const,
+      setupState: 'ready',
+      isAuthenticated: true,
+      userId: 'user-1',
+      sessionContext: 'ctx-timers',
+      ...(idleMs !== undefined ? { idleExpiresAt: new Date(Date.now() + idleMs).toISOString() } : {}),
+      capabilities: ['study'],
+    });
+    sessionMod.bindAccount(makeOnlineSession(2 * 60_000));
+    const { SessionGuard } = await import('../components/Accounts');
+
+    const { container } = render(
+      <SessionGuard>
+        <div>timer-reader</div>
+      </SessionGuard>
+    );
+    const wrapper = container.firstElementChild as HTMLElement;
+
+    // 1) Visible tab hits its 2m local deadline: must hide and cancel speech synchronously while authStatus is pending.
+    act(() => {
+      vi.advanceTimersByTime(2 * 60_000);
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.hidden).toBe(true);
+    expect(wrapper.inert).toBe(true);
+    expect(cancelSpeechMock).toHaveBeenCalledTimes(1);
+
+    // Server confirms a slid session (no idle deadline): content unhides.
+    await act(async () => {
+      pendingResolvers[0]({ authenticated: true, account: makeOnlineSession() });
+      await Promise.resolve();
+    });
+    expect(wrapper.hidden).toBe(false);
+
+    // 2) In-flight authStatus settles while hidden, then tab returns within <2s (hitting recentlyVerified):
+    //    5-minute periodic timer must be re-armed for visible mode.
+    vi.advanceTimersByTime(3000);
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(2);
+    act(() => {
+      setDocumentHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      pendingResolvers[1]({ authenticated: true, account: makeOnlineSession() });
+      await Promise.resolve();
+    });
+    // Return within 500ms (inside 2s dedupe window).
+    vi.advanceTimersByTime(500);
+    act(() => {
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(2);
+    // 5 minutes later while visible, the periodic recheck must still fire.
+    act(() => {
+      vi.advanceTimersByTime(300_000);
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(3);
+
     vi.useRealTimers();
   });
 });

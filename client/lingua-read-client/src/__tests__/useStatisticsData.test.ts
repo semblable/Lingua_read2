@@ -219,16 +219,98 @@ describe('useStatisticsData', () => {
     expect(mockedGetReadingActivity).toHaveBeenCalledTimes(1);
   });
 
-  test('visibilitychange to "visible" triggers another activity fetch', async () => {
-    const { result } = renderHook(() => useStatisticsData({ period: 'all', languageId: 'all' }));
+  test('visibilitychange to "visible" triggers a background activity refresh without flipping loadingActivity to true', async () => {
+    const { result } = renderHook(() => useStatisticsData({ period: 'last_week', languageId: 'all' }));
     await waitFor(() => expect(result.current.loadingActivity).toBe(false));
+    expect(result.current.readingActivity.totalWordsRead).toBe(500);
     mockedGetReadingActivity.mockClear();
+    mockedGetListeningActivity.mockClear();
+    mockedGetKnownWordsActivity.mockClear();
+
+    let resolveReading!: (value: ReadingResult) => void;
+    mockedGetReadingActivity
+      .mockReturnValueOnce(new Promise(resolve => { resolveReading = resolve; }))
+      .mockResolvedValueOnce(readingResponse as unknown as ReadingResult);
 
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
 
-    await waitFor(() => expect(mockedGetReadingActivity).toHaveBeenCalledTimes(1));
+    // Must keep existing charts visible instead of flashing spinners while refreshing.
+    expect(result.current.loadingActivity).toBe(false);
+    expect(result.current.readingActivity.totalWordsRead).toBe(500);
+    expect(mockedGetReadingActivity).toHaveBeenCalledTimes(2);
+    expect(mockedGetReadingActivity.mock.calls[0][4]).toEqual({ background: true });
+    expect(mockedGetReadingActivity.mock.calls[1][4]).toEqual({ background: true });
+    expect(mockedGetListeningActivity.mock.calls[0][4]).toEqual({ background: true });
+    expect(mockedGetKnownWordsActivity.mock.calls[0][4]).toEqual({ background: true });
+
+    await act(async () => {
+      resolveReading({
+        ...readingResponse,
+        totalWordsRead: 750,
+      } as unknown as ReadingResult);
+      await Promise.resolve();
+    });
+
+    expect(result.current.loadingActivity).toBe(false);
+    expect(result.current.readingActivity.totalWordsRead).toBe(750);
+  });
+
+  test('visibilitychange background refresh preserves loaded activity data when requests fail or return {error}', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result } = renderHook(() => useStatisticsData({ period: 'last_week', languageId: 'all' }));
+    await waitFor(() => expect(result.current.loadingActivity).toBe(false));
+    expect(result.current.readingActivity.totalWordsRead).toBe(500);
+    expect(result.current.listeningActivity.totalListeningSeconds).toBe(600);
+    expect(result.current.knownWordsActivity.totalKnownWords).toBe(400);
+    expect(result.current.previousReadingActivity.totalWordsRead).toBe(500);
+
+    // 1) Partial/full { error } payloads during background refresh must not wipe existing data.
+    mockedGetReadingActivity.mockResolvedValue({ error: 'network blip' });
+    mockedGetListeningActivity.mockResolvedValue({ error: 'network blip' });
+    mockedGetKnownWordsActivity.mockResolvedValue({ error: 'network blip' });
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+
+    expect(result.current.loadingActivity).toBe(false);
+    expect(result.current.readingActivity.totalWordsRead).toBe(500);
+    expect(result.current.listeningActivity.totalListeningSeconds).toBe(600);
+    expect(result.current.knownWordsActivity.totalKnownWords).toBe(400);
+    expect(result.current.previousReadingActivity.totalWordsRead).toBe(500);
+
+    // 2) Thrown rejection during background refresh must also preserve existing data.
+    mockedGetReadingActivity.mockRejectedValue(new TypeError('Failed to fetch'));
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+
+    expect(result.current.loadingActivity).toBe(false);
+    expect(result.current.readingActivity.totalWordsRead).toBe(500);
+    expect(result.current.listeningActivity.totalListeningSeconds).toBe(600);
+    expect(result.current.knownWordsActivity.totalKnownWords).toBe(400);
+    consoleSpy.mockRestore();
+  });
+
+  test('visibilitychange skips background refresh while offline', async () => {
+    const { result } = renderHook(() => useStatisticsData({ period: 'all', languageId: 'all' }));
+    await waitFor(() => expect(result.current.loadingActivity).toBe(false));
+    mockedGetReadingActivity.mockClear();
+
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(mockedGetReadingActivity).not.toHaveBeenCalled();
+    } finally {
+      onLineSpy.mockRestore();
+    }
   });
 });

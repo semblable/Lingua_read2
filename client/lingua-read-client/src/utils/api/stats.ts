@@ -24,13 +24,15 @@ export const getDashboard = async (
 
 // Returns the activity data on success, or `{ error: string }` on failure
 // (callers degrade gracefully rather than throwing in the UI).
+export type ActivityFetchOptions = { background?: boolean };
 export type ReadingActivityResult = ReadingActivityResponse | { error: string };
 
 export const getReadingActivity = async (
   period: string = 'all',
   timezoneOffsetMinutes: number | null = null,
   languageId: number | string | null = null,
-  offset: number = 0
+  offset: number = 0,
+  options?: ActivityFetchOptions
 ): Promise<ReadingActivityResult> => {
   try {
     const params = new URLSearchParams({ period });
@@ -44,7 +46,8 @@ export const getReadingActivity = async (
       params.append('offset', String(offset));
     }
     const data = await fetchApi<ReadingActivityResponse>(
-      `/users/reading-activity?${params.toString()}`
+      `/users/reading-activity?${params.toString()}`,
+      options?.background ? { background: true } : undefined
     );
     return data;
   } catch (error) {
@@ -59,7 +62,8 @@ export const getListeningActivity = async (
   period: string = 'all',
   timezoneOffsetMinutes: number | null = null,
   languageId: number | string | null = null,
-  offset: number = 0
+  offset: number = 0,
+  options?: ActivityFetchOptions
 ): Promise<ListeningActivityResult> => {
   try {
     const params = new URLSearchParams({ period });
@@ -73,7 +77,8 @@ export const getListeningActivity = async (
       params.append('offset', String(offset));
     }
     const data = await fetchApi<ListeningActivityResponse>(
-      `/users/listening-activity?${params.toString()}`
+      `/users/listening-activity?${params.toString()}`,
+      options?.background ? { background: true } : undefined
     );
     return data;
   } catch (error) {
@@ -88,7 +93,8 @@ export const getKnownWordsActivity = async (
   period: string = 'all',
   timezoneOffsetMinutes: number | null = null,
   languageId: number | string | null = null,
-  offset: number = 0
+  offset: number = 0,
+  options?: ActivityFetchOptions
 ): Promise<KnownWordsActivityResult> => {
   try {
     const params = new URLSearchParams({ period });
@@ -102,7 +108,8 @@ export const getKnownWordsActivity = async (
       params.append('offset', String(offset));
     }
     const data = await fetchApi<KnownWordsActivityResponse>(
-      `/users/known-words-activity?${params.toString()}`
+      `/users/known-words-activity?${params.toString()}`,
+      options?.background ? { background: true } : undefined
     );
     return data;
   } catch (error) {

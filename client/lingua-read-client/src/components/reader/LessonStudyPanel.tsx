@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Dropdown, Form, InputGroup } from 'react-bootstrap';
 import { Modal } from '../SessionPortals';
 import { completeLesson, getLessonStudy, recordLessonListen, setLessonStudyCount, type LessonStudyCounts } from '../../utils/api';
+import { isOfflineAccountSession } from '../../utils/accountSession';
 import './LessonStudyPanel.css';
 
 type Props = { textId: number; bookId?: number | null; sourceRevision?: string; rereadStartedAt?: string | null; hasAudio: boolean };
@@ -23,6 +24,7 @@ function LessonStudyPanelBody({ textId, bookId, sourceRevision, rereadStartedAt,
   const currentText = useRef<number | null>(textId);
   const loadVersion = useRef(0);
   const refresh = useCallback(async () => {
+    if (navigator.onLine === false || isOfflineAccountSession()) return;
     const version = ++loadVersion.current;
     try { const value = await getLessonStudy(textId); if (currentText.current === textId && loadVersion.current === version) setCounts(value); }
     catch { /* Reading remains available when counts cannot be loaded. */ }

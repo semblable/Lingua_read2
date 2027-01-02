@@ -2,7 +2,8 @@ import { fetchApi } from './client';
 import { studyIntent, notifyStudyChange } from '../studyIntent';
 
 export type LessonStudyCounts = { readCount: number; listenCount: number };
-export const getLessonStudy = (textId: number | string) => fetchApi<LessonStudyCounts>(`/lesson-study/${textId}`);
+export const getLessonStudy = (textId: number | string) =>
+  fetchApi<LessonStudyCounts>(`/lesson-study/${textId}`, { suppressAuthRedirect: true, background: true });
 export async function setLessonStudyCount(textId: number | string, sourceRevision: string,
   kind: 'read' | 'listen', count: number, expectedCount: number) {
   if (!navigator.onLine) throw new Error('Connect to change a lesson total.');

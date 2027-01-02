@@ -176,7 +176,7 @@ describe('multi-user security & isolation regressions', () => {
     ]);
   });
 
-  test('SessionGuard hides content synchronously on background hide, blocks capture keydown while checking, and keeps TermsImport state across unavailable', async () => {
+  test('SessionGuard hides content synchronously on pagehide/bfcache return, blocks capture keydown while checking, and keeps TermsImport state across unavailable', async () => {
     let resolveAuth!: (v: unknown) => void;
     const authPending = new Promise(r => { resolveAuth = r; });
     const authStatusMock = vi.fn().mockReturnValue(authPending);
@@ -216,12 +216,11 @@ describe('multi-user security & isolation regressions', () => {
     const input = screen.getByLabelText('draft') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'edited-before-outage' } });
 
-    // Trigger background tab hide + keydown capture BEFORE offlineCheck outage activates.
+    // Trigger pagehide/pageshow bfcache return + keydown capture BEFORE offlineCheck outage activates.
+    const pageShowPersisted = Object.assign(new Event('pageshow'), { persisted: true });
     act(() => {
-      setDocumentHidden(true);
-      document.dispatchEvent(new Event('visibilitychange'));
-      setDocumentHidden(false);
-      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('pagehide'));
+      window.dispatchEvent(pageShowPersisted);
     });
 
     expect(input.closest('[hidden]')).not.toBeNull();
@@ -713,7 +712,7 @@ describe('multi-user security & isolation regressions', () => {
     }
   });
 
-  test('SessionGuard clears contentRef.hidden after fast batched visibilitychange hide and immediate recheck', async () => {
+  test('SessionGuard clears contentRef.hidden after fast batched pagehide and immediate pageshow recheck', async () => {
     let resolveStatus!: (value: unknown) => void;
     const authStatusMock = vi.fn(() => new Promise(resolve => { resolveStatus = resolve; }));
     vi.doMock('../utils/api/auth', () => ({
@@ -739,15 +738,13 @@ describe('multi-user security & isolation regressions', () => {
 
     const wrapper = container.firstElementChild as HTMLElement;
     await act(async () => {
-      setDocumentHidden(true);
-      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('pagehide'));
     });
     expect(wrapper.hidden).toBe(true);
     expect(wrapper.inert).toBe(true);
 
     await act(async () => {
-      setDocumentHidden(false);
-      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       resolveStatus({
         authenticated: true,
         account: {
@@ -765,5 +762,232 @@ describe('multi-user security & isolation regressions', () => {
 
     expect(wrapper.hidden).toBe(false);
     expect(wrapper.inert).toBe(false);
+  });
+
+  test('SessionGuard keeps reader visible during tab switch, focus, and periodic recheck, coalesces visibilitychange + focus, and still locks on revocation', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const cancelSpeechMock = vi.fn();
+    vi.doMock('../utils/browserTts', () => ({ cancelSpeech: cancelSpeechMock }));
+
+    let resolveStatus!: (value: unknown) => void;
+    const authStatusMock = vi.fn(() => new Promise(resolve => { resolveStatus = resolve; }));
+    vi.doMock('../utils/api/auth', () => ({
+      authStatus: authStatusMock,
+      AuthStatusUnavailable: class extends Error {},
+      serverNow: () => Date.now(),
+    }));
+
+    const sessionMod = await import('../utils/accountSession');
+    sessionMod.bindAccount({
+      accountMode: 'online',
+      setupState: 'ready',
+      isAuthenticated: true,
+      userId: 'user-1',
+      sessionContext: 'ctx-visible',
+      capabilities: ['study'],
+    });
+    const { SessionGuard } = await import('../components/Accounts');
+    const { container } = render(
+      <SessionGuard>
+        <div>reader-visible</div>
+      </SessionGuard>
+    );
+
+    const wrapper = container.firstElementChild as HTMLElement;
+    const validAccount = {
+      authenticated: true,
+      account: {
+        accountMode: 'online',
+        setupState: 'ready',
+        needsSetup: false,
+        isAuthenticated: true,
+        userId: 'user-1',
+        sessionContext: 'ctx-visible',
+        capabilities: ['study'],
+      },
+    };
+
+    // Initial non-persisted pageshow should not hide or trigger an extra status check.
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
+    });
+    expect(wrapper.hidden).toBe(false);
+    expect(authStatusMock).toHaveBeenCalledTimes(0);
+
+    // Tab switch away and back + immediate focus: content never blanks and only one status request runs.
+    act(() => {
+      setDocumentHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(wrapper.hidden).toBe(false);
+    expect(wrapper.inert).toBe(false);
+    expect(cancelSpeechMock).not.toHaveBeenCalled();
+    expect(authStatusMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveStatus(validAccount);
+      await Promise.resolve();
+    });
+
+    // Focus firing right after visibilitychange settled is also deduplicated.
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.hidden).toBe(false);
+
+    // After the dedupe window, Alt+Tab focus rechecks in the background without blanking.
+    vi.advanceTimersByTime(2500);
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.hidden).toBe(false);
+    expect(cancelSpeechMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveStatus(validAccount);
+      await Promise.resolve();
+    });
+
+    // 5-minute periodic recheck also stays visible while checking, then locks immediately if revoked.
+    vi.advanceTimersByTime(300000);
+    expect(authStatusMock).toHaveBeenCalledTimes(3);
+    expect(wrapper.hidden).toBe(false);
+
+    await act(async () => {
+      resolveStatus({
+        authenticated: false,
+        account: {
+          accountMode: 'online',
+          setupState: 'ready',
+          needsSetup: false,
+          isAuthenticated: false,
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('Study session closed')).toBeVisible();
+    expect(cancelSpeechMock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  test('SessionGuard enforces background expiry past 5m while hidden, hides on return after deadline expiry, and honors forced rechecks over dedupe/in-flight checks', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const now = Date.parse('2026-12-14T12:00:00Z');
+    vi.setSystemTime(now);
+    const cancelSpeechMock = vi.fn();
+    vi.doMock('../utils/browserTts', () => ({ cancelSpeech: cancelSpeechMock }));
+
+    const pendingResolvers: Array<(value: unknown) => void> = [];
+    const authStatusMock = vi.fn(() => new Promise(resolve => { pendingResolvers.push(resolve); }));
+    vi.doMock('../utils/api/auth', () => ({
+      authStatus: authStatusMock,
+      AuthStatusUnavailable: class extends Error {},
+      serverNow: () => Date.now(),
+    }));
+
+    const sessionMod = await import('../utils/accountSession');
+    const makeSharedSession = (idleMs: number) => ({
+      accountMode: 'shared-local' as const,
+      setupState: 'ready',
+      isAuthenticated: true,
+      userId: 'user-1',
+      sessionContext: 'ctx-shared',
+      idleExpiresAt: new Date(Date.now() + idleMs).toISOString(),
+      capabilities: ['study'],
+    });
+    sessionMod.bindAccount(makeSharedSession(10 * 60_000));
+    const { SessionGuard } = await import('../components/Accounts');
+
+    // 1) Mount hidden with a valid session: stays unhidden, no eager status call until visible.
+    setDocumentHidden(true);
+    const { container, unmount } = render(
+      <SessionGuard>
+        <div>shared-reader</div>
+      </SessionGuard>
+    );
+    const wrapper = container.firstElementChild as HTMLElement;
+    expect(wrapper.hidden).toBe(false);
+    expect(authStatusMock).toHaveBeenCalledTimes(0);
+
+    // First becoming visible rechecks in background without blanking.
+    act(() => {
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(wrapper.hidden).toBe(false);
+    expect(authStatusMock).toHaveBeenCalledTimes(1);
+
+    // credentials-changed while a background check is in flight forces a new request and ignores the stale 200.
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: sessionMod.credentialsChangedEvent, newValue: 'cred-1' }));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      pendingResolvers[0]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pendingResolvers[1]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      await Promise.resolve();
+    });
+    expect(wrapper.hidden).toBe(false);
+
+    // credentials-changed while hidden invalidates the 2s dedupe window so returning rechecks immediately.
+    act(() => {
+      setDocumentHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new StorageEvent('storage', { key: sessionMod.credentialsChangedEvent, newValue: 'cred-2' }));
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(authStatusMock).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      pendingResolvers[2]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      await Promise.resolve();
+    });
+
+    // 2) Returning after OS sleep past the local deadline hides content during verification,
+    //    and unhides if the server confirms a slid session.
+    act(() => {
+      setDocumentHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    act(() => {
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(wrapper.hidden).toBe(true);
+    expect(authStatusMock).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      pendingResolvers[3]({ authenticated: true, account: makeSharedSession(10 * 60_000) });
+      await Promise.resolve();
+    });
+    expect(wrapper.hidden).toBe(false);
+
+    // 3) Hidden tab survives the 5m tick and still expires at its 10m deadline while hidden.
+    act(() => {
+      setDocumentHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    expect(screen.queryByText('Study session closed')).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    expect(screen.getByText('Study session closed')).toBeVisible();
+    expect(cancelSpeechMock).toHaveBeenCalled();
+
+    unmount();
+    vi.useRealTimers();
   });
 });

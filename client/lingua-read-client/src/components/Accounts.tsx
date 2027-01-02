@@ -195,11 +195,21 @@ export function AccountGate({ error }: { error?: string }) {
   </>);
 }
 
+function isSessionDeadlineExpired() {
+  const session = accountSession();
+  if (!session) return true;
+  const now = serverNow();
+  const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt]
+    .map(d => Date.parse(d || ''))
+    .filter(Number.isFinite);
+  return deadlines.some(d => d <= now);
+}
+
 export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [locked, setLocked] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [unconfirmedLogout, setUnconfirmedLogout] = useState(false);
-  const [checking, setChecking] = useState(() => typeof document !== 'undefined' && document.hidden);
+  const [checking, setChecking] = useState(() => typeof document !== 'undefined' && document.hidden && isSessionDeadlineExpired());
   const [offlineCheck, setOfflineCheck] = useState(false);
   const [retryingOffline, setRetryingOffline] = useState(false);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
@@ -242,6 +252,9 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     let alive = true;
     let retired = false;
     let request = 0;
+    let inFlightRequest = 0;
+    let lastVerifiedAt = -Infinity;
+    let lastVerifiedWallAt = -Infinity;
     let timeout = 0;
     const blockContent = (block: boolean) => {
       // Apply before React commits, including on pagehide before a history snapshot.
@@ -249,14 +262,10 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       content.inert = block;
       setChecking(block);
     };
-    const deadlineExpired = () => {
-      const session = accountSession();
-      if (!session) return true;
-      const now = serverNow();
-      const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt]
-        .map(d => Date.parse(d || ''))
-        .filter(Number.isFinite);
-      return deadlines.some(d => d <= now);
+    const recentlyVerified = () => {
+      const monotonicAge = performance.now() - lastVerifiedAt;
+      const wallAge = Date.now() - lastVerifiedWallAt;
+      return !isSessionDeadlineExpired() && monotonicAge >= 0 && monotonicAge < 2000 && wallAge >= 0 && wallAge < 2000;
     };
     const hide = () => {
       ++request;
@@ -274,14 +283,31 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       setOfflineCheck(true);
       setRetryingOffline(false);
     };
-    const recheck = async () => {
+    const recheck = async ({ hideFirst = false, force = false } = {}) => {
       if (retired) return;
-      hide();
-      const current = request;
+      if (force) {
+        lastVerifiedAt = -Infinity;
+        lastVerifiedWallAt = -Infinity;
+      }
       if (document.hidden) {
-        if (deadlineExpired()) denyAccountSession();
+        if (hideFirst) hide();
+        else if (force) ++request;
+        if (isSessionDeadlineExpired()) denyAccountSession();
+        else if (force) {
+          const session = accountSession();
+          if (session) schedule(session);
+        }
         return;
       }
+      if (!force && !hideFirst) {
+        // Coalesce back-to-back visibilitychange + focus events into a single status check.
+        if (inFlightRequest !== 0 && inFlightRequest === request) return;
+        if (!content.hidden && recentlyVerified()) return;
+      }
+      if (hideFirst) hide();
+      else ++request;
+      const current = request;
+      inFlightRequest = current;
       try {
         const result = await authStatus();
         if (!alive || request !== current) return;
@@ -291,43 +317,56 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
             result.account.userId !== session?.userId || result.account.accountMode !== session?.accountMode)
           return invalidateAccount();
         bindAccount(result.account);
+        lastVerifiedAt = performance.now();
+        lastVerifiedWallAt = Date.now();
         schedule(result.account, true);
         setOfflineCheck(false);
         setRetryingOffline(false);
         blockContent(false);
       } catch (error) {
         if (!alive || request !== current) return;
-        if (error instanceof AuthStatusUnavailable && !deadlineExpired()) {
+        if (error instanceof AuthStatusUnavailable && !isSessionDeadlineExpired()) {
           unavailable();
           return;
         }
-        if (deadlineExpired()) denyAccountSession();
+        if (isSessionDeadlineExpired()) denyAccountSession();
         else invalidateAccount();
+      } finally {
+        if (inFlightRequest === current) inFlightRequest = 0;
       }
     };
     function schedule(session: NonNullable<ReturnType<typeof accountSession>>, justVerified = false) {
       const now = serverNow();
       const deadlines = [session.idleExpiresAt, session.absoluteExpiresAt].map(d => Date.parse(d || '')).filter(Number.isFinite);
       const earliestDeadline = deadlines.length > 0 ? Math.min(...deadlines) : Infinity;
-      const targetAt = Math.min(earliestDeadline, now + 300000);
+      const targetAt = document.hidden ? earliestDeadline : Math.min(earliestDeadline, now + 300000);
       clearTimeout(timeout);
+      if (!Number.isFinite(targetAt)) return;
       const rawDelay = targetAt - now;
-      // Avoid a 1s blanking loop when client/server clock skew leaves a freshly verified session past local deadline.
-      const delay = rawDelay > 0 ? rawDelay : (justVerified ? 60000 : 1000);
-      timeout = window.setTimeout(() => void recheck(), delay);
+      // Avoid a 1s recheck loop when client/server clock skew leaves a freshly verified session past local deadline,
+      // and clamp long deadlines so a 90-day timeout cannot overflow the 32-bit timer limit.
+      const delay = Math.min(rawDelay > 0 ? rawDelay : (justVerified ? 60000 : 1000), 86_400_000);
+      timeout = window.setTimeout(() => void recheck({ force: true }), delay);
     }
     const onVisibilityChange = () => {
-      if (document.hidden) hide();
-      else void recheck();
+      if (document.hidden) {
+        if (isSessionDeadlineExpired()) denyAccountSession();
+      } else {
+        void recheck({ hideFirst: isSessionDeadlineExpired() });
+      }
     };
-    const manualRecheck = () => { void recheck(); };
+    const backgroundRecheck = () => { void recheck({ hideFirst: isSessionDeadlineExpired() }); };
+    const forcedRecheck = () => { void recheck({ force: true }); };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || content.hidden) void recheck({ hideFirst: true, force: true });
+    };
     const storage = (e: StorageEvent) => {
       if (e.key === sessionEvent || e.key === lockedContext) invalidateAccount();
-      if (e.key === credentialsChanged) void recheck();
+      if (e.key === credentialsChanged) void recheck({ force: true });
     };
     const stopChannel = subscribeAccountEvents(type => {
       if (type === 'session-changed') invalidateAccount();
-      else if (type === 'credentials-changed') void recheck();
+      else if (type === 'credentials-changed') void recheck({ force: true });
     });
     const blockInteraction = (event: Event) => {
       if (content.isConnected && content.hidden && (!(event.target instanceof Node) || !retryPanel.current?.contains(event.target))) {
@@ -335,8 +374,8 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       }
     };
     const events = { 'linguaread:locked': lock,
-      'linguaread:recheck': manualRecheck, 'linguaread:unavailable': unavailable, storage,
-      pagehide: hide, pageshow: manualRecheck, focus: manualRecheck, online: manualRecheck, offline: unavailable,
+      'linguaread:recheck': forcedRecheck, 'linguaread:unavailable': unavailable, storage,
+      pagehide: hide, pageshow: onPageShow, focus: backgroundRecheck, online: forcedRecheck, offline: unavailable,
       pointerdown: noteActivity, keydown: noteActivity };
     window.addEventListener('keydown', blockInteraction, true);
     window.addEventListener('keyup', blockInteraction, true);
@@ -344,7 +383,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     for (const [name, handler] of Object.entries(events)) window.addEventListener(name, handler as EventListener);
     document.addEventListener('visibilitychange', onVisibilityChange);
     schedule(accountSession()!);
-    if (document.hidden) void recheck();
+    if (document.hidden && isSessionDeadlineExpired()) denyAccountSession();
     return () => {
       alive = false;
       clearTimeout(timeout);

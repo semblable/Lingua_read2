@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, ListGroup } from 'react-bootstrap';
-import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, denyAccountSession, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
+import { accountSession, announceChange, announceCredentialsChanged, bindAccount, can, credentialsChangedEvent, invalidateAccount, lockedContext, noteActivity, sessionEvent, subscribeAccountEvents } from '../utils/accountSession';
 import { accountRequest, signOutAccount, type Profile } from '../utils/api/accounts';
 import { authStatus, AuthStatusUnavailable, serverNow } from '../utils/api/auth';
 import { cancelSpeech } from '../utils/browserTts';
@@ -294,7 +294,9 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
       if (document.hidden) {
         if (hideFirst) hide();
         else if (force) ++request;
-        if (isSessionDeadlineExpired()) denyAccountSession();
+        // Another tab may have extended the idle deadline. Lock this tab on
+        // local expiry, but leave device-wide revocation to a confirmed denial.
+        if (isSessionDeadlineExpired()) invalidateAccount();
         else if (force) {
           const session = accountSession();
           if (session) schedule(session);
@@ -337,8 +339,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
           unavailable();
           return;
         }
-        if (isSessionDeadlineExpired()) denyAccountSession();
-        else invalidateAccount();
+        invalidateAccount();
       } finally {
         if (inFlightRequest === current) inFlightRequest = 0;
       }
@@ -359,7 +360,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     }
     const onVisibilityChange = () => {
       if (document.hidden) {
-        if (isSessionDeadlineExpired()) denyAccountSession();
+        if (isSessionDeadlineExpired()) invalidateAccount();
       } else {
         void recheck();
       }
@@ -392,7 +393,7 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     for (const [name, handler] of Object.entries(events)) window.addEventListener(name, handler as EventListener);
     document.addEventListener('visibilitychange', onVisibilityChange);
     schedule(accountSession()!);
-    if (document.hidden && isSessionDeadlineExpired()) denyAccountSession();
+    if (document.hidden && isSessionDeadlineExpired()) invalidateAccount();
     return () => {
       alive = false;
       clearTimeout(timeout);

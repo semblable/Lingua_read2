@@ -46,6 +46,13 @@ The
 also creates the edit through a real previous-release UI. Unset the variable
 to return to the single-owner test.
 
+To run just the offline font check, use `npm run test:app -- profiles-reader-fonts`
+with `LINGUA_VERIFY_MODE=shared-local`. The test uses the real service worker
+and encrypted chapter cache. It clears Chromium's HTTP cache before the first
+offline read and inspects rendered glyphs through the Chrome DevTools Protocol.
+It also checks that a connection change does not automatically end the offline
+session or move the passage when the selected font becomes available.
+
 ## Online accounts
 
 Set `LINGUA_VERIFY_MODE=online` and run `npm run test:app`. The online overlay

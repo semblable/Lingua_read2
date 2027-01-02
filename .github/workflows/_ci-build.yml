@@ -219,24 +219,58 @@ jobs:
       PLAYWRIGHT_SHARD: '2'
     steps: *chromium_steps
 
+  ci_reader:
+    name: Reader in Firefox and WebKit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: client/lingua-read-client
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: client/lingua-read-client/package-lock.json
+      - run: npm ci --legacy-peer-deps
+      - run: npx playwright install --with-deps firefox webkit
+      - run: npm run test:reader
+
+      - name: Upload reader failure diagnostics by project
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reader-browser-failures-attempt-${{ github.run_attempt }}
+          path: |
+            client/lingua-read-client/test-results/reader-report/
+            client/lingua-read-client/test-results/reader/
+          if-no-files-found: ignore
+          retention-days: 14
+
   ci_client:
     # Preserve the required check name and fail it even when a dependency is skipped.
     name: Test client
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: [ci_client_checks, ci_chromium_1, ci_chromium_2]
+    needs: [ci_client_checks, ci_chromium_1, ci_chromium_2, ci_reader]
     if: ${{ always() }}
     steps:
-      - name: Require client checks and both Chromium shards to pass
+      - name: Require client checks and all browser jobs to pass
         env:
           CLIENT_CHECKS_RESULT: ${{ needs.ci_client_checks.result }}
           CHROMIUM_1_RESULT: ${{ needs.ci_chromium_1.result }}
           CHROMIUM_2_RESULT: ${{ needs.ci_chromium_2.result }}
+          READER_RESULT: ${{ needs.ci_reader.result }}
         run: |
           echo "Client checks: $CLIENT_CHECKS_RESULT"
           echo "Chromium shard 1: $CHROMIUM_1_RESULT"
           echo "Chromium shard 2: $CHROMIUM_2_RESULT"
-          test "$CLIENT_CHECKS_RESULT" = success && test "$CHROMIUM_1_RESULT" = success && test "$CHROMIUM_2_RESULT" = success
+          echo "Firefox and WebKit reader: $READER_RESULT"
+          test "$CLIENT_CHECKS_RESULT" = success
+          test "$CHROMIUM_1_RESULT" = success
+          test "$CHROMIUM_2_RESULT" = success
+          test "$READER_RESULT" = success
 
   ci_app_smoke:
     name: Test production app persistence

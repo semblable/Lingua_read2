@@ -2249,7 +2249,8 @@ export const styles: Record<string, React.CSSProperties> = {
     padding: '0 2px',
     margin: '0 1px',
     borderRadius: '3px',
-    transition: 'all 0.2s ease',
+    // Animate status colors only. Font and line metrics must settle before Aa restores the passage.
+    transition: 'background-color 0.2s ease, color 0.2s ease',
     userSelect: 'text',
     WebkitUserSelect: 'text',
     WebkitTouchCallout: 'default'

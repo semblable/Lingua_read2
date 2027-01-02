@@ -16,6 +16,26 @@ These checks mount components in an isolated fixture. For the production app's
 authentication, upload, persisted reviews and offline replay, run
 `npm run test:app`; see [the app smoke guide](../app-smoke/README.md).
 
+## Reader in Firefox and WebKit
+
+```powershell
+npx playwright install firefox webkit
+npm run test:reader
+```
+
+On Linux add `--with-deps` to the install command. Run this separately from
+`test:browser` because both use port 4175. The [reader configuration](../playwright.reader.config.ts)
+selects the six `@reader-cross-browser` cases at 1280 px in Firefox and WebKit
+and at 390 px with touch emulation in WebKit. Use
+`npm run test:reader -- --project=webkit-390` to isolate that profile.
+WebKit emulation does not establish Safari or physical device coverage.
+
+The PR and staging workflows run these checks in a dedicated job. Failure
+screenshots and traces are grouped by project under `test-results/reader/`.
+Open the report with `npx playwright show-report test-results/reader-report`.
+
+## Chromium projects
+
 The default run includes both production-component fixtures and the isolated
 interaction experiment. Select either group explicitly, or audit discovery:
 

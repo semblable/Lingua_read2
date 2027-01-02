@@ -111,4 +111,39 @@ describe('background requests do not dispatch linguaread:unavailable', () => {
       window.removeEventListener('linguaread:unavailable', unavailable);
     }
   });
+
+  test('stats activity helpers forward background: true, suppress linguaread:unavailable, and return non-empty { error }', async () => {
+    await bindOnlineAccount();
+    const { getReadingActivity, getListeningActivity, getKnownWordsActivity } = await import('../utils/api/stats');
+    const unavailable = vi.fn();
+    window.addEventListener('linguaread:unavailable', unavailable);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError(''))
+      .mockResolvedValueOnce(new Response('bad gateway', { status: 502 }))
+      .mockResolvedValueOnce(new Response('gateway timeout', { status: 504 }))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const reading = await getReadingActivity('all', 0, null, 0, { background: true });
+      const listening = await getListeningActivity('all', 0, null, 0, { background: true });
+      const known = await getKnownWordsActivity('all', 0, null, 0, { background: true });
+
+      expect(unavailable).not.toHaveBeenCalled();
+      expect(reading).toEqual({ error: 'Failed to load reading activity' });
+      expect(listening).toEqual({ error: expect.stringMatching(/\S/) });
+      expect(known).toEqual({ error: expect.stringMatching(/\S/) });
+      for (let i = 0; i < 3; i++) {
+        expect((fetchMock.mock.calls[i][1]?.headers as Record<string, string>)['X-LinguaRead-Activity']).toBeUndefined();
+      }
+
+      const foreground = await getReadingActivity('all', 0, null, 0);
+      expect(foreground).toEqual({ error: expect.stringMatching(/\S/) });
+      expect(unavailable).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('linguaread:unavailable', unavailable);
+    }
+  });
 });

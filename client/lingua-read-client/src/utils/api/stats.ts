@@ -52,7 +52,7 @@ export const getReadingActivity = async (
     return data;
   } catch (error) {
     console.error('Error getting reading activity:', error);
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: (error instanceof Error ? error.message : String(error)) || 'Failed to load reading activity' };
   }
 };
 
@@ -83,7 +83,7 @@ export const getListeningActivity = async (
     return data;
   } catch (error) {
     console.error('Error getting listening activity:', error);
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: (error instanceof Error ? error.message : String(error)) || 'Failed to load listening activity' };
   }
 };
 
@@ -114,7 +114,7 @@ export const getKnownWordsActivity = async (
     return data;
   } catch (error) {
     console.error('Error getting known-words activity:', error);
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: (error instanceof Error ? error.message : String(error)) || 'Failed to load known-words activity' };
   }
 };
 

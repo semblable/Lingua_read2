@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isOfflineAccountSession } from '../utils/accountSession';
 import {
   getKnownWordsActivity,
   getListeningActivity,
@@ -242,7 +243,7 @@ export const useStatisticsData = ({
 
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false && !isOfflineAccountSession()) {
         void loadActivity({ background: true });
       }
     };

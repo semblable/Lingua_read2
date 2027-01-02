@@ -313,4 +313,57 @@ describe('useStatisticsData', () => {
       onLineSpy.mockRestore();
     }
   });
+
+  test('partial background error updates healthy metrics while preserving failed metric, and filter change supersedes in-flight background refresh', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result, rerender } = renderHook(
+      ({ period, languageId }) => useStatisticsData({ period, languageId }),
+      { initialProps: { period: 'last_week', languageId: 'all' as number | string } }
+    );
+    await waitFor(() => expect(result.current.loadingActivity).toBe(false));
+
+    // Partial error on visibilitychange: reading fails (preserved at 500), listening updates to 900.
+    mockedGetReadingActivity.mockResolvedValue({ error: 'timeout' });
+    mockedGetListeningActivity.mockResolvedValue({
+      ...listeningResponse,
+      totalListeningSeconds: 900,
+    } as unknown as ListeningResult);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(result.current.readingActivity.totalWordsRead).toBe(500);
+    expect(result.current.listeningActivity.totalListeningSeconds).toBe(900);
+    expect(mockedGetListeningActivity.mock.calls.at(-1)?.[4]).toEqual({ background: true });
+    expect(mockedGetKnownWordsActivity.mock.calls.at(-1)?.[4]).toEqual({ background: true });
+
+    // Filter change while a background refresh is in flight shows loading and ignores stale background result.
+    let resolveStaleBg!: (value: ReadingResult) => void;
+    mockedGetReadingActivity
+      .mockReturnValueOnce(new Promise(resolve => { resolveStaleBg = resolve; }))
+      .mockResolvedValueOnce(readingResponse as unknown as ReadingResult);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    mockedGetReadingActivity.mockResolvedValue({
+      ...readingResponse,
+      totalWordsRead: 1200,
+    } as unknown as ReadingResult);
+    rerender({ period: 'all', languageId: 1 });
+    expect(result.current.loadingActivity).toBe(true);
+    await waitFor(() => expect(result.current.loadingActivity).toBe(false));
+    expect(result.current.readingActivity.totalWordsRead).toBe(1200);
+
+    await act(async () => {
+      resolveStaleBg({
+        ...readingResponse,
+        totalWordsRead: 9999,
+      } as unknown as ReadingResult);
+      await Promise.resolve();
+    });
+    expect(result.current.readingActivity.totalWordsRead).toBe(1200);
+    consoleSpy.mockRestore();
+  });
 });

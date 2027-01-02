@@ -1201,6 +1201,8 @@ body:is(.dark-theme, .classic-dark-theme) .word-info-panel .btn.word-info-delete
 
 @media (prefers-reduced-motion: reduce) {
   .text-content, .audio-transcript-container { scroll-behavior: auto; }
+  /* Even the global 0.01ms transition defers reflow past the Aa scroll adjustment. */
+  .reader-main-surface-inner, .text-content, .text-content * { transition-duration: 0s !important; }
 }
 
 /* --- Bookmark Styles --- */

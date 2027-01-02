@@ -280,6 +280,37 @@ test('indentation and paragraph spacing visibly change modern text lessons', asy
   await page.screenshot({ path: info.outputPath('reader-paragraph-spacing.png') });
 });
 
+for (const mode of ['classic', 'modern']) {
+  test(`Aa keeps the visible passage in a long ${mode} lesson`, async ({ page, openLayout }) => {
+    if (page.viewportSize()!.width === 390) await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const paragraph = 'Éloïse suit la rivière. Le soleil éclaire les petites maisons. Les maisons bordent la rivière. Éloïse regarde le soleil et continue sa promenade.';
+    await page.route('**/api/texts/801*', route => route.fulfill({ json: {
+      textId: 801, title: 'Une promenade', languageId: 21, languageCode: 'fr', words: [],
+      content: Array(50).fill(paragraph).join('\n\n'),
+    } }));
+    await openLayout(`texts/801?redesign=1&mode=${mode}`);
+    const word = page.locator('.text-content .clickable-word').nth(600);
+    await expect(word).toBeAttached({ timeout: 15_000 });
+    await openTools(page);
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+    const font = page.getByRole('combobox', { name: 'Font family' });
+    await page.evaluate(() => document.fonts.ready);
+    await word.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const position = () => word.evaluate(node => node.getBoundingClientRect().top);
+    const before = await position();
+    expect(before).toBeGreaterThan(200);
+    expect(before).toBeLessThan(page.viewportSize()!.height - 100);
+    await font.selectOption('eb-garamond');
+    await expect(word).toHaveCSS('font-family', /^"EB Garamond Variable"/);
+    await page.evaluate(() => document.fonts.ready);
+    await expect.poll(async () => Math.abs(await position() - before), { timeout: 2000 }).toBeLessThan(80);
+    const afterFont = await position();
+    await page.getByRole('button', { name: 'Increase text size', exact: true }).click();
+    await expect(page.locator('.text-content')).toHaveCSS('font-size', '20px');
+    await expect.poll(async () => Math.abs(await position() - afterFont), { timeout: 2000 }).toBeLessThan(80);
+  });
+}
+
 test('Aa changes the lesson font in place and resets to Literata', async ({ page, openLayout, appearanceWrites }) => {
   await openLayout('texts/801?redesign=1');
   await openTools(page);
